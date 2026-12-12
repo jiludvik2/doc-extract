@@ -8,7 +8,7 @@ All empirical findings below exclude `archive/` and `skills/**/evaluations/` pat
 
 | Repository / Subsystem | Branch and Commit SHA | Inspected Source Paths |
 | :--- | :--- | :--- |
-| `agentic-skills` | `main` @ `d95b8238d0291fa7a7ad6c03f2707a92f1e22276` | `agentic-skills/tools/doc-extract/doc_extract.py`, `agentic-skills/skills/data-engineering/infer-document-schema/references/document-extraction.md`, `agentic-skills/skills/personal-productivity/deck-builder/scripts/extract_docx.py`, `agentic-skills/skills/personal-productivity/deck-builder/scripts/dump_deck.py` |
+| `agentic-skills` | `main` @ `d95b8238d0291fa7a7ad6c03f2707a92f1e22276` | `agentic-skills/tools/doc-extract/doc_extract.py`, `agentic-skills/skills/data-engineering/infer-document-schema/references/document-extraction.md`, `agentic-skills/skills/personal-productivity/deck-builder/scripts/extract_docx.py`, `agentic-skills/skills/personal-productivity/deck-builder/scripts/dump_deck.py`, `agentic-skills/skills/personal-productivity/deck-builder/scripts/deliver.py` |
 | `deck-builder2` | `cleanup-obsolete-material` @ `394a462af80c2f15a837044625fc237c54e79ffc` | Stress-tested presentation and document fixtures (`observable-work-draft.pptx`, `golden.pptx`, `ebrd-master.pptx`, `handout.docx`) |
 | `llm-quant-factory` (`MarketData`) | `ae8c9cc67813359c862d9b71c79af3d79462e546` (`main` @ `ed8032b7a3a7339054f306aff818be97468f0b02`) | `MarketData/src/marketdata/fca_nsm/text_extract.py`, `MarketData/docs/adr/0048-historical-notice-pdf-text-extraction.md`, Bronze NSM corpus scans |
 | `llm-quant-factory` (`SecurityEvidence`) | `ae8c9cc67813359c862d9b71c79af3d79462e546` (`main` @ `ed8032b7a3a7339054f306aff818be97468f0b02`) | `SecurityEvidence/src/security_evidence/gateway/extraction.py`, `html_shell.py`, `pdf_extract.py`, `SecurityEvidence/docs/adr/0021-document-extraction-libraries.md`, `SecurityEvidence/docs/adr/0023-document-conversion-by-format.md`, `SecurityEvidence/docs/research/adr-0021-extraction-options.md`, `SecurityEvidence/docs/design/design-007-single-adaptive-agent-continuity-assessment.md` |
@@ -18,9 +18,9 @@ All empirical findings below exclude `archive/` and `skills/**/evaluations/` pat
 ## 2. Corpus Scale Scanned
 
 - **MarketData Bronze NSM scan:** 37,068 HTML files, 2,062 PDFs, 410 ZIP archives, 168 DOCXs, 34 legacy `.doc` binaries, 127 XLSXs, 108 XHTMLs, 24 standalone XML files, and over 30,847 extensionless native response blobs (with 55 of a 415-file sampled subset gzip-wrapped at rest).
-- **SecurityEvidence gateway corpus:** 404 HTML shell blobs, 67 browser capture receipts, Barclays 494-page and Seplat 508-page prospectus PDFs, and multi-section continuation DOCX and XLSX fixtures.
+- **SecurityEvidence gateway corpus:** 404 HTML shell blobs, 67 browser capture receipts, Barclays 494-page and Seplat 508-page prospectus PDFs, and multi-section continuation DOCX (including `two-sections.docx`) and XLSX fixtures.
 - **funding-data prospectus corpus:** 412 EBRD prospectus PDFs plus `tiny.pdf` under source PDF storage.
-- **deck-builder2 and agentic-skills fixtures:** `observable-work-draft.pptx`, `golden.pptx`, `ebrd-master.pptx`, `handout.docx`, storyboard DOCXs, and `two-sections.docx`.
+- **deck-builder2 and agentic-skills fixtures:** `observable-work-draft.pptx`, `golden.pptx`, `ebrd-master.pptx`, `handout.docx`, and storyboard DOCXs.
 
 ## 3. Format-Specific Technical Edge Cases and Implementation Evidence
 

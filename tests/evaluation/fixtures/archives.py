@@ -1,0 +1,280 @@
+"""Deterministic synthetic fixtures for encoding, compression, sniffing, and archives."""
+
+from __future__ import annotations
+
+import io
+import stat
+import struct
+import tarfile
+import zipfile
+from collections.abc import Callable
+
+from tests.evaluation.fixtures._containers import (
+    FIXED_ZIP_TIME,
+    build_gzip_bytes,
+    build_zip_bytes,
+)
+
+_MINIMAL_PDF = (
+    b"%PDF-1.4\n"
+    b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
+    b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
+    b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\n"
+    b"xref\n0 4\n"
+    b"0000000000 65535 f \n"
+    b"0000000009 00000 n \n"
+    b"0000000056 00000 n \n"
+    b"0000000105 00000 n \n"
+    b"trailer<</Size 4/Root 1 0 R>>\nstartxref\n171\n%%EOF\n"
+)
+
+
+def text_valid_utf8() -> bytes:
+    """Clean UTF-8 plain text containing multi-byte currency symbols."""
+    return "Regular UTF-8 notice: £125,000.00 principal — verified.\n".encode()
+
+
+def text_invalid_utf8() -> bytes:
+    """Plain text containing invalid UTF-8 sequences that must fail without U+FFFD."""
+    return b"Valid prefix\n\x80\xffInvalid continuation bytes\n"
+
+
+def text_binary_hint_404() -> bytes:
+    """Plain-text HTTP error body sent with a binary hint (e.g. .pdf)."""
+    return b"404 Not Found\nAccess Denied by Origin Firewall\n"
+
+
+def html_utf16_spoof() -> bytes:
+    """Un-BOMed UTF-16LE markup paired with an incompatible narrow 8-bit charset hint."""
+    header = '<meta charset="us-ascii"><p>Spoofed UTF-16LE notice GBP 100</p>'
+    return header.encode("utf-16-le")
+
+
+def html_cp1252_fallback() -> bytes:
+    """Valid Windows-1252 markup lacking UTF-8 validity and multi-byte NUL patterns."""
+    return (
+        b"<!doctype html><html><body>"
+        b"<p>Dividend amount: \xa31.25 per share \x96 declared.</p>"
+        b"</body></html>"
+    )
+
+
+def html_us_ascii_utf8_pound() -> bytes:
+    """HTML declaring charset=us-ascii while embedding valid UTF-8 pound signs."""
+    return (
+        b'<!doctype html><html><head><meta charset="us-ascii"></head>'
+        b"<body><p>Consolidated fee cap: \xc2\xa3250,000 per annum.</p></body></html>"
+    )
+
+
+def xml_doctype_reject() -> bytes:
+    """Standalone generic XML carrying a forbidden DOCTYPE entity declaration."""
+    return (
+        b'<?xml version="1.0" encoding="utf-8"?>\n'
+        b'<!DOCTYPE report [<!ENTITY secret "leak">]>\n'
+        b"<ExtractivesReport><Item>&secret;</Item></ExtractivesReport>\n"
+    )
+
+
+def xhtml_doctype_admit() -> bytes:
+    """Valid XHTML iXBRL-style document starting with a benign HTML DOCTYPE prolog."""
+    return (
+        b"<!DOCTYPE html>\n"
+        b'<html xmlns="http://www.w3.org/1999/xhtml"><head><title>Filing</title></head>'
+        b"<body><p>Admitted XHTML body 100.00</p></body></html>\n"
+    )
+
+
+def legacy_doc_ole2() -> bytes:
+    """Legacy binary OLE2 compound document header (.doc, policy-disallowed)."""
+    return b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + (b"\x00" * 504)
+
+
+def macro_xlsm() -> bytes:
+    """Macro-enabled .xlsm OOXML container carrying xl/vbaProject.bin."""
+    return build_zip_bytes(
+        [
+            (
+                "[Content_Types].xml",
+                b'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"></Types>',
+            ),
+            ("xl/workbook.xml", b'<?xml version="1.0"?><workbook/>'),
+            ("xl/vbaProject.bin", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1MACRO"),
+        ]
+    )
+
+
+def gz_single_html() -> bytes:
+    """Single-stream gzip wrapper around valid HTML."""
+    return build_gzip_bytes(html_us_ascii_utf8_pound(), filename="notice.html")
+
+
+def gz_single_pdf() -> bytes:
+    """Single-stream gzip wrapper around a valid digital PDF."""
+    return build_gzip_bytes(_MINIMAL_PDF, filename="report.pdf")
+
+
+def gz_nested_double() -> bytes:
+    """Nested gzip-inside-gzip payload that must fail Pass 2 wrapper limit."""
+    return build_gzip_bytes(gz_single_html(), filename="nested.html.gz")
+
+
+def gz_bomb_stream() -> bytes:
+    """Compact gzip bomb expanding to 8 MiB of zeros."""
+    return build_gzip_bytes(b"0" * (8 * 1024 * 1024), filename="bomb.txt")
+
+
+def rar4_magic() -> bytes:
+    """Minimal RAR4 signature payload."""
+    return b"Rar!\x1a\x07\x00" + (b"\x00" * 32)
+
+
+def rar5_magic() -> bytes:
+    """Minimal RAR5 signature payload."""
+    return b"Rar!\x1a\x07\x01\x00" + (b"\x00" * 32)
+
+
+def tar_archive() -> bytes:
+    """Minimal POSIX tar archive generated deterministically."""
+    buf = io.BytesIO()
+    content = b"Tar member content\n"
+    with tarfile.open(fileobj=buf, mode="w") as tf:
+        info = tarfile.TarInfo(name="notice.txt")
+        info.size = len(content)
+        info.mtime = 0
+        tf.addfile(info, io.BytesIO(content))
+    return buf.getvalue()
+
+
+def gz_wrapping_rar() -> bytes:
+    """Gzip stream wrapping a RAR5 archive (routes Pass 2 -> unsupported_archive)."""
+    return build_gzip_bytes(rar5_magic(), filename="archive.rar")
+
+
+def gz_wrapping_tar() -> bytes:
+    """Gzip stream wrapping a tar archive (routes Pass 2 -> unsupported_archive)."""
+    return build_gzip_bytes(tar_archive(), filename="bundle.tar")
+
+
+def zip_general_multi() -> bytes:
+    """Flat multi-file ZIP combining PDF and HTML documents."""
+    return build_zip_bytes(
+        [
+            ("docs/announcement.html", html_us_ascii_utf8_pound()),
+            ("docs/pricing.pdf", _MINIMAL_PDF),
+        ]
+    )
+
+
+def zip_esef_canonical() -> bytes:
+    """ESEF ZIP bundling META-INF catalog, canonical report XHTML, and viewer duplicate."""
+    return build_zip_bytes(
+        [
+            ("META-INF/catalog.xml", b'<?xml version="1.0"?><catalog/>'),
+            (
+                "reports/company-T01.xhtml",
+                b"<!DOCTYPE html><html><body><p>Canonical ESEF T01 Report</p></body></html>",
+            ),
+            (
+                "reports/company_viewer.html",
+                b"<!DOCTYPE html><html><body><p>Viewer Wrapper Copy</p></body></html>",
+            ),
+        ]
+    )
+
+
+def zip_zero_entry() -> bytes:
+    """Syntactically valid ZIP archive containing zero member entries."""
+    return build_zip_bytes([])
+
+
+def zip_partial_encrypted() -> bytes:
+    """Multi-file ZIP where one member carries bit-0 general-purpose encryption flag."""
+    raw = bytearray(
+        build_zip_bytes(
+            [
+                ("public.txt", b"Public note\n"),
+                ("secret.txt", b"Encrypted note placeholder\n"),
+            ],
+            compress_type=zipfile.ZIP_STORED,
+        )
+    )
+    marker = b"secret.txt"
+    first = raw.find(marker)
+    second = raw.find(marker, first + len(marker))
+    # Set bit 0 (encrypted) in local file header (+6) and central directory (+8).
+    local_hdr = raw.rfind(b"PK\x03\x04", 0, first)
+    cd_hdr = raw.rfind(b"PK\x01\x02", 0, second)
+    local_flags = struct.unpack_from("<H", raw, local_hdr + 6)[0] | 0x0001
+    cd_flags = struct.unpack_from("<H", raw, cd_hdr + 8)[0] | 0x0001
+    struct.pack_into("<H", raw, local_hdr + 6, local_flags)
+    struct.pack_into("<H", raw, cd_hdr + 8, cd_flags)
+    return bytes(raw)
+
+
+def zip_traversal_path() -> bytes:
+    """ZIP archive containing a parent-directory traversal member path."""
+    return build_zip_bytes([("../escape.txt", b"traversal\n")])
+
+
+def zip_symlink_entry() -> bytes:
+    """ZIP archive containing a POSIX symlink member entry."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode="w") as archive:
+        info = zipfile.ZipInfo(filename="link.txt", date_time=FIXED_ZIP_TIME)
+        info.create_system = 3
+        info.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(info, b"/etc/passwd")
+    return buf.getvalue()
+
+
+def zip_case_collision() -> bytes:
+    """ZIP archive containing two entries differing only by ASCII case."""
+    return build_zip_bytes(
+        [
+            ("Report.xml", b"<Report>upper</Report>"),
+            ("report.xml", b"<Report>lower</Report>"),
+        ]
+    )
+
+
+def zip_forged_bomb() -> bytes:
+    """ZIP whose headers claim 64 bytes while the DEFLATE stream expands to 2 MiB."""
+    true_size = 2 * 1024 * 1024
+    raw = bytearray(build_zip_bytes([("payload.txt", b"0" * true_size)]))
+    local_hdr = raw.find(b"PK\x03\x04")
+    cd_hdr = raw.find(b"PK\x01\x02")
+    struct.pack_into("<I", raw, local_hdr + 22, 64)
+    struct.pack_into("<I", raw, cd_hdr + 24, 64)
+    return bytes(raw)
+
+
+ARCHIVE_FIXTURES: dict[str, Callable[[], bytes]] = {
+    "text_valid_utf8": text_valid_utf8,
+    "text_invalid_utf8": text_invalid_utf8,
+    "text_binary_hint_404": text_binary_hint_404,
+    "html_utf16_spoof": html_utf16_spoof,
+    "html_cp1252_fallback": html_cp1252_fallback,
+    "html_us_ascii_utf8_pound": html_us_ascii_utf8_pound,
+    "xml_doctype_reject": xml_doctype_reject,
+    "xhtml_doctype_admit": xhtml_doctype_admit,
+    "legacy_doc_ole2": legacy_doc_ole2,
+    "macro_xlsm": macro_xlsm,
+    "gz_single_html": gz_single_html,
+    "gz_single_pdf": gz_single_pdf,
+    "gz_nested_double": gz_nested_double,
+    "gz_bomb_stream": gz_bomb_stream,
+    "gz_wrapping_rar": gz_wrapping_rar,
+    "gz_wrapping_tar": gz_wrapping_tar,
+    "zip_general_multi": zip_general_multi,
+    "zip_esef_canonical": zip_esef_canonical,
+    "zip_zero_entry": zip_zero_entry,
+    "zip_partial_encrypted": zip_partial_encrypted,
+    "zip_traversal_path": zip_traversal_path,
+    "zip_symlink_entry": zip_symlink_entry,
+    "zip_case_collision": zip_case_collision,
+    "zip_forged_bomb": zip_forged_bomb,
+    "rar4_magic": rar4_magic,
+    "rar5_magic": rar5_magic,
+    "tar_archive": tar_archive,
+}

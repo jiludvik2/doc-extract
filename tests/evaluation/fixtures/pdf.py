@@ -1,0 +1,330 @@
+"""Deterministic synthetic PDF 1.4 fixture builders covering fidelity and safety cases."""
+
+from __future__ import annotations
+
+import zlib
+from collections.abc import Callable, Sequence
+
+_TINY_GRAY_JPEG_HEX = (
+    "ffd8ffe000104a46494600010101006000600000ffdb00430002010101010102"
+    "0101010202020202040302020202050404030406050606060506060607090806"
+    "0709070606080b08090a0a0a0a0a06080b0c0b0a0c090a0a0affc2000b080001"
+    "000101011100ffc40014000100000000000000000000000000000000ffda0008"
+    "0101000000017fffc400141001000000000000000000000000000000ffda0008"
+    "0101000105027fffc400141001000000000000000000000000000000ffda0008"
+    "010100063f027fffc400141001000000000000000000000000000000ffda0008"
+    "010100013f217fffda00080101000000107fffc4001410010000000000000000"
+    "000000000000ffda0008010100013f107fffd9"
+)
+
+_TINY_GRAY_JPEG = bytes.fromhex(_TINY_GRAY_JPEG_HEX)
+_TINY_FLATE_PIXEL = zlib.compress(b"\x80", level=9)
+
+
+def _pdf_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def _build_pdf(objects: Sequence[bytes], *, root_obj: int = 1) -> bytes:
+    """Assemble valid PDF 1.4 bytes with exact object byte offsets and xref."""
+    chunks: list[bytes] = [b"%PDF-1.4\n"]
+    offsets: list[int] = [0]
+    cursor = len(chunks[0])
+    for index, body in enumerate(objects, start=1):
+        entry = f"{index} 0 obj\n".encode("ascii") + body + b"\nendobj\n"
+        offsets.append(cursor)
+        chunks.append(entry)
+        cursor += len(entry)
+    xref_offset = cursor
+    total_objs = len(objects) + 1
+    xref_lines = [
+        f"xref\n0 {total_objs}\n0000000000 65535 f \n".encode("ascii"),
+        *(f"{offset:010d} 00000 n \n".encode("ascii") for offset in offsets[1:]),
+    ]
+    trailer = (
+        f"trailer\n<</Size {total_objs}/Root {root_obj} 0 R>>\n"
+        f"startxref\n{xref_offset}\n%%EOF\n"
+    ).encode("ascii")
+    return b"".join([*chunks, *xref_lines, trailer])
+
+
+def _font_obj() -> bytes:
+    return b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"
+
+
+def _stream_obj(content: bytes, *, extra_dict: str = "") -> bytes:
+    header = f"<</Length {len(content)}{extra_dict}>>\nstream\n".encode("ascii")
+    return header + content + b"\nendstream"
+
+
+def _simple_page_pdf(
+    content_stream: bytes,
+    *,
+    annots_ref: str = "",
+    xobjects_ref: str = "",
+    names_ref: str = "",
+    extra_objs: Sequence[bytes] = (),
+) -> bytes:
+    resources = "/Font<</F1 4 0 R>>" + xobjects_ref
+    page_dict = f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<{resources}>>/Contents 5 0 R{annots_ref}>>"
+    catalog = f"<</Type/Catalog/Pages 2 0 R{names_ref}>>".encode("ascii")
+    base: list[bytes] = [
+        catalog,
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        page_dict.encode("ascii"),
+        _font_obj(),
+        content_stream,
+    ]
+    return _build_pdf([*base, *extra_objs])
+
+
+def _text_block(lines: Sequence[tuple[int, int, str]]) -> bytes:
+    ops = [b"BT /F1 11 Tf"]
+    for x, y, text in lines:
+        ops.append(f"1 0 0 1 {x} {y} Tm ({_pdf_escape(text)}) Tj".encode("latin-1"))
+    ops.append(b"ET")
+    return b"\n".join(ops)
+
+
+def pdf_two_column_summary() -> bytes:
+    """EBRD-style two-column SUMMARY OF THE NOTES keeping label-value pairs aligned."""
+    stream = _text_block(
+        [
+            (72, 740, "PRICING SUPPLEMENT"),
+            (72, 720, "SUMMARY OF THE NOTES"),
+            (72, 690, "1 Specified Currency:"),
+            (280, 690, "EUR"),
+            (72, 670, "2 Aggregate Nominal Amount:"),
+            (280, 670, "EUR 25,000,000"),
+            (72, 650, "3 Issue Date:"),
+            (280, 650, "1 August 2025"),
+            (72, 630, "ISIN:"),
+            (280, 630, "XS3030091329"),
+        ]
+    )
+    return _simple_page_pdf(_stream_obj(stream))
+
+
+def pdf_split_table_multipage() -> bytes:
+    """Two-page PDF splitting one logical terms table across physical pages 1 and 2."""
+    p1 = _stream_obj(
+        _text_block(
+            [
+                (72, 740, "PROVISIONS RELATING TO REDEMPTION"),
+                (72, 90, "23 Final Redemption Amount of each Note:"),
+                (300, 90, "See Formula Note where the"),
+            ]
+        )
+    )
+    p2 = _stream_obj(
+        _text_block(
+            [
+                (300, 740, "index applies to redemption amount"),
+                (72, 710, "24 Early Redemption Amount:"),
+                (300, 710, "100.00 per cent."),
+            ]
+        )
+    )
+    objects: list[bytes] = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 6 0 R>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 7 0 R>>",
+        _font_obj(),
+        p1,
+        p2,
+    ]
+    return _build_pdf(objects)
+
+
+def pdf_zero_page_tiny() -> bytes:
+    """Exact 69-byte degenerate PDF with zero pages matching funding-data tiny.pdf."""
+    return b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
+
+
+def _image_xobject(
+    data: bytes,
+    *,
+    width: int = 1,
+    height: int = 1,
+    filter_name: str,
+) -> bytes:
+    header = (
+        f"<</Type/XObject/Subtype/Image/Width {width}/Height {height}"
+        f"/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/{filter_name}/Length {len(data)}>>\nstream\n"
+    ).encode("ascii")
+    return header + data + b"\nendstream"
+
+
+def pdf_letterhead_scan() -> bytes:
+    """Scanned PDF with small digital letterhead over a >=50% DCTDecode raster XObject."""
+    content = (
+        b"q 580 0 0 700 16 20 cm /Im1 Do Q\n"
+        + _text_block([(72, 760, "Company Letterhead")])
+        + b"\n"
+    )
+    img_obj = _image_xobject(_TINY_GRAY_JPEG, filter_name="DCTDecode")
+    return _simple_page_pdf(
+        _stream_obj(content),
+        xobjects_ref="/XObject<</Im1 6 0 R>>",
+        extra_objs=[img_obj],
+    )
+
+
+def pdf_inline_raster_formula() -> bytes:
+    """Digital prospectus page with ~1.7% page-area inline raster SOFR formula image."""
+    content = (
+        _text_block(
+            [
+                (
+                    72,
+                    700,
+                    "Compounded SOFR will be calculated by the Calculation Agent as follows:",
+                ),
+                (72, 600, "Where d means the number of calendar days."),
+            ]
+        )
+        + b"\nq 190 0 0 43 72 640 cm /ImF1 Do Q\n"
+    )
+    img_obj = _image_xobject(_TINY_FLATE_PIXEL, filter_name="FlateDecode")
+    return _simple_page_pdf(
+        _stream_obj(content),
+        xobjects_ref="/XObject<</ImF1 6 0 R>>",
+        extra_objs=[img_obj],
+    )
+
+
+def pdf_strikeout_annotation() -> bytes:
+    """Digital PDF with StrikeOut annotation crossing out 'UK ' in underlying bytes."""
+    content = _text_block(
+        [(72, 720, "UK MiFIR product governance / Eligible counterparties")]
+    )
+    annot = (
+        b"<</Type/Annot/Subtype/StrikeOut/Rect[72 715 90 732]"
+        b"/QuadPoints[72 732 90 732 72 715 90 715]/T(REVIEWER)/Subj(Cross-Out)>>"
+    )
+    return _simple_page_pdf(
+        _stream_obj(content),
+        annots_ref="/Annots[6 0 R]",
+        extra_objs=[annot],
+    )
+
+
+def pdf_tiled_signatures() -> bytes:
+    """Digital PDF page embedding 90 tiny signature strip placements of one XObject."""
+    placements = [
+        f"q 6 0 0 1 {72 + (i % 15) * 8} {120 + (i // 15) * 4} cm /ImSig Do Q".encode(
+            "ascii"
+        )
+        for i in range(90)
+    ]
+    content = (
+        _text_block([(72, 720, "Signed on behalf of the Issuer:")])
+        + b"\n"
+        + b"\n".join(placements)
+    )
+    img_obj = _image_xobject(_TINY_FLATE_PIXEL, filter_name="FlateDecode")
+    return _simple_page_pdf(
+        _stream_obj(content),
+        xobjects_ref="/XObject<</ImSig 6 0 R>>",
+        extra_objs=[img_obj],
+    )
+
+
+def pdf_subword_uri_links() -> bytes:
+    """Digital PDF carrying 200 sub-word Link/URI annotations without splitting words."""
+    content = _text_block(
+        [(72, 720, "European Bank for Reconstruction and Development")]
+    )
+    link_refs = " ".join(f"{6 + i} 0 R" for i in range(200))
+    annots = [
+        (
+            f"<</Type/Annot/Subtype/Link/Rect[{72 + i} 715 {73 + i} 730]"
+            f"/A<</S/URI/URI(https://originmarkets.com/?tags=content_tag_{i:03d})>>>>"
+        ).encode("ascii")
+        for i in range(200)
+    ]
+    return _simple_page_pdf(
+        _stream_obj(content),
+        annots_ref=f"/Annots[{link_refs}]",
+        extra_objs=annots,
+    )
+
+
+def pdf_disallowed_filter() -> bytes:
+    """PDF using a disallowed custom stream filter that must fail closed."""
+    content = _stream_obj(
+        _text_block([(72, 720, "Hidden")]), extra_dict="/Filter/CustomBombDecode"
+    )
+    return _simple_page_pdf(content)
+
+
+def pdf_flate_bomb_65mib() -> bytes:
+    """PDF whose FlateDecode stream expands to 65 MiB (> 64 MiB decoded budget)."""
+    compressed = zlib.compress(b" " * (65 * 1024 * 1024), level=1)
+    content = _stream_obj(compressed, extra_dict="/Filter/FlateDecode")
+    return _simple_page_pdf(content)
+
+
+def pdf_embedded_attachment() -> bytes:
+    """Digital PDF carrying a single-hop /EmbeddedFiles attachment descriptor."""
+    content = _stream_obj(_text_block([(72, 720, "Base Pricing Supplement Document")]))
+    filespec = b"<</Type/Filespec/F(terms.txt)/EF<</F 7 0 R>>>>"
+    embedded = _stream_obj(b"Attached terms payload\n", extra_dict="/Type/EmbeddedFile")
+    names_tree = b"<</EmbeddedFiles<</Names[(terms.txt) 6 0 R]>>>>"
+    return _simple_page_pdf(
+        content,
+        names_ref="/Names 8 0 R",
+        extra_objs=[filespec, embedded, names_tree],
+    )
+
+
+def pdf_scale_100p() -> bytes:
+    """Deterministic 100-page digital PDF for throughput and memory scaling baselines."""
+    page_objs: list[bytes] = []
+    stream_objs: list[bytes] = []
+    kids: list[str] = []
+    first_page_id = 4
+    first_stream_id = first_page_id + 100
+    for idx in range(100):
+        page_id = first_page_id + idx
+        stream_id = first_stream_id + idx
+        kids.append(f"{page_id} 0 R")
+        page_objs.append(
+            f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents {stream_id} 0 R>>".encode(
+                "ascii"
+            )
+        )
+        rows = [
+            (
+                72,
+                740 - r * 18,
+                f"Page {idx + 1} Row {r + 1}: Amount {1000 + idx * 10 + r}.00 GBP",
+            )
+            for r in range(8)
+        ]
+        stream_objs.append(_stream_obj(_text_block(rows)))
+    objects: list[bytes] = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        f"<</Type/Pages/Kids[{' '.join(kids)}]/Count 100>>".encode("ascii"),
+        _font_obj(),
+        *page_objs,
+        *stream_objs,
+    ]
+    return _build_pdf(objects)
+
+
+PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
+    "pdf_two_column_summary": pdf_two_column_summary,
+    "pdf_split_table_multipage": pdf_split_table_multipage,
+    "pdf_zero_page_tiny": pdf_zero_page_tiny,
+    "pdf_letterhead_scan": pdf_letterhead_scan,
+    "pdf_inline_raster_formula": pdf_inline_raster_formula,
+    "pdf_strikeout_annotation": pdf_strikeout_annotation,
+    "pdf_tiled_signatures": pdf_tiled_signatures,
+    "pdf_subword_uri_links": pdf_subword_uri_links,
+    "pdf_disallowed_filter": pdf_disallowed_filter,
+    "pdf_flate_bomb_65mib": pdf_flate_bomb_65mib,
+    "pdf_embedded_attachment": pdf_embedded_attachment,
+    "pdf_scale_100p": pdf_scale_100p,
+}

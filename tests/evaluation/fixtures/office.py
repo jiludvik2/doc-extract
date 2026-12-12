@@ -1,0 +1,634 @@
+"""Deterministic synthetic DOCX, XLSX, and PPTX fixtures for fidelity and scale."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+from tests.evaluation.fixtures._containers import build_zip_bytes
+
+_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+_OFFICE_DOC_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+_CT_NS = "http://schemas.openxmlformats.org/package/2006/content-types"
+
+_W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+_MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+_R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+_SS_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+_P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+_A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+_C_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+_A16_NS = "http://schemas.microsoft.com/office/drawing/2014/main"
+
+_TINY_1PX_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
+    "890000000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082"
+)
+
+
+def _root_rels(target: str) -> bytes:
+    xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?>'
+        f'<Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/officeDocument" Target="{target}"/>'
+        f"</Relationships>"
+    )
+    return xml.encode("utf-8")
+
+
+def _wrap_xlsx(
+    workbook_xml: str,
+    workbook_rels: str,
+    sheets: list[tuple[str, str]],
+    *,
+    extra_entries: list[tuple[str, bytes]] | None = None,
+    extra_overrides: str = "",
+) -> bytes:
+    sheet_cts = "".join(
+        f'<Override PartName="/xl/{name}" '
+        f'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        for name, _ in sheets
+    )
+    ct = (
+        f'<?xml version="1.0" encoding="UTF-8"?>'
+        f'<Types xmlns="{_CT_NS}">'
+        f'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        f'<Default Extension="xml" ContentType="application/xml"/>'
+        f'<Override PartName="/xl/workbook.xml" '
+        f'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        f"{sheet_cts}{extra_overrides}</Types>"
+    )
+    entries: list[tuple[str, bytes]] = [
+        ("[Content_Types].xml", ct.encode("utf-8")),
+        ("_rels/.rels", _root_rels("xl/workbook.xml")),
+        ("xl/workbook.xml", workbook_xml.encode("utf-8")),
+        ("xl/_rels/workbook.xml.rels", workbook_rels.encode("utf-8")),
+        *[(f"xl/{name}", xml.encode("utf-8")) for name, xml in sheets],
+    ]
+    if extra_entries:
+        entries.extend(extra_entries)
+    return build_zip_bytes(entries)
+
+
+def _xlsx_swapped_book(*, swapped: bool) -> bytes:
+    # Alpha: formula =10/200 (cached 0.05, fmt 0%) vs Beta: literal 0.05 (fmt "£"0.00)
+    a_style, b_style = ("1", "2") if not swapped else ("2", "1")
+    a_cell = (
+        f'<c r="A1" s="{a_style}"><f>10/200</f><v>0.05</v></c>'
+        if not swapped
+        else f'<c r="A1" s="{a_style}"><v>0.05</v></c>'
+    )
+    b_cell = (
+        f'<c r="A1" s="{b_style}"><v>0.05</v></c>'
+        if not swapped
+        else f'<c r="A1" s="{b_style}"><f>10/200</f><v>0.05</v></c>'
+    )
+    styles = (
+        f'<?xml version="1.0"?><styleSheet xmlns="{_SS_NS}">'
+        f'<numFmts count="2"><numFmt numFmtId="164" formatCode="0%"/><numFmt numFmtId="165" formatCode="&quot;£&quot;0.00"/></numFmts>'
+        f'<fonts count="1"><font/></fonts>'
+        f'<fills count="1"><fill><patternFill patternType="none"/></fill></fills>'
+        f'<borders count="1"><border/></borders>'
+        f'<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/></cellXfs>'
+        f"</styleSheet>"
+    )
+    sheet1 = (
+        f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>'
+        f'<row r="1">{a_cell}'
+        f'<c r="B1" t="inlineStr"><is><t>00123</t></is></c>'
+        f'<c r="C1"><v>123</v></c></row>'
+        f'<row r="2"><c r="A2" t="inlineStr"><is><t>Not Applicable</t></is></c></row>'
+        f"</sheetData></worksheet>"
+    )
+    sheet2 = (
+        f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>'
+        f'<row r="1">{b_cell}</row>'
+        f"</sheetData></worksheet>"
+    )
+    wb = (
+        f'<?xml version="1.0"?><workbook xmlns="{_SS_NS}" xmlns:r="{_R_NS}"><sheets>'
+        f'<sheet name="Alpha" sheetId="1" r:id="rId1"/>'
+        f'<sheet name="Beta" sheetId="2" r:id="rId2"/>'
+        f"</sheets></workbook>"
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f'<Relationship Id="rId2" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet2.xml"/>'
+        f'<Relationship Id="rId3" Type="{_OFFICE_DOC_REL}/styles" Target="styles.xml"/>'
+        f"</Relationships>"
+    )
+    return _wrap_xlsx(
+        wb,
+        rels,
+        [("worksheets/sheet1.xml", sheet1), ("worksheets/sheet2.xml", sheet2)],
+        extra_entries=[("xl/styles.xml", styles.encode("utf-8"))],
+        extra_overrides=(
+            '<Override PartName="/xl/styles.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        ),
+    )
+
+
+def xlsx_swapped_book_a() -> bytes:
+    """XLSX book A pairing formula 10/200 (0%) on Alpha with literal £0.05 on Beta."""
+    return _xlsx_swapped_book(swapped=False)
+
+
+def xlsx_swapped_book_b() -> bytes:
+    """XLSX book B swapping Alpha and Beta values while keeping identical floats."""
+    return _xlsx_swapped_book(swapped=True)
+
+
+def _xlsx_date_fixture(*, epoch_1904: bool) -> bytes:
+    styles = (
+        f'<?xml version="1.0"?><styleSheet xmlns="{_SS_NS}">'
+        f'<numFmts count="1"><numFmt numFmtId="164" formatCode="d\\ mmmm\\ yyyy"/></numFmts>'
+        f'<fonts count="1"><font/></fonts>'
+        f'<fills count="1"><fill><patternFill patternType="none"/></fill></fills>'
+        f'<borders count="1"><border/></borders>'
+        f'<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="164"/></cellXfs></styleSheet>'
+    )
+    wb_pr = '<workbookPr date1904="1"/>' if epoch_1904 else '<workbookPr date1904="0"/>'
+    wb = (
+        f'<?xml version="1.0"?><workbook xmlns="{_SS_NS}" xmlns:r="{_R_NS}">{wb_pr}'
+        f'<sheets><sheet name="Dates" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    )
+    sheet = (
+        f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>'
+        f'<row r="1"><c r="A1" s="1"><v>59</v></c><c r="B1" s="1"><v>60</v></c></row>'
+        f'<row r="2"><c r="A2" s="1"><f>60+0.5</f><v>60.5</v></c><c r="B2" s="1"><v>45658</v></c></row>'
+        f"</sheetData></worksheet>"
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f'<Relationship Id="rId2" Type="{_OFFICE_DOC_REL}/styles" Target="styles.xml"/>'
+        f"</Relationships>"
+    )
+    return _wrap_xlsx(
+        wb,
+        rels,
+        [("worksheets/sheet1.xml", sheet)],
+        extra_entries=[("xl/styles.xml", styles.encode("utf-8"))],
+        extra_overrides=(
+            '<Override PartName="/xl/styles.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        ),
+    )
+
+
+def xlsx_date_epochs() -> bytes:
+    """1900-epoch workbook containing serials 59, 60 (fictitious leap day), 60.5, and 45658."""
+    return _xlsx_date_fixture(epoch_1904=False)
+
+
+def xlsx_date_epoch_1904() -> bytes:
+    """1904-epoch workbook where serial 60 maps to 1 March 1904."""
+    return _xlsx_date_fixture(epoch_1904=True)
+
+
+def xlsx_visibility_and_comments() -> bytes:
+    """Workbook mixing visible, hidden, and veryHidden sheets plus legacy cell comments."""
+    wb = (
+        f'<?xml version="1.0"?><workbook xmlns="{_SS_NS}" xmlns:r="{_R_NS}"><sheets>'
+        f'<sheet name="Summary" sheetId="1" state="visible" r:id="rId1"/>'
+        f'<sheet name="Rate" sheetId="2" state="hidden" r:id="rId2"/>'
+        f'<sheet name="InternalCalc" sheetId="3" state="veryHidden" r:id="rId3"/>'
+        f"</sheets></workbook>"
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f'<Relationship Id="rId2" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet2.xml"/>'
+        f'<Relationship Id="rId3" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet3.xml"/>'
+        f"</Relationships>"
+    )
+    s1 = f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>PublicMetric</t></is></c></row><row r="2"><c r="B2"><v>42.5</v></c></row></sheetData></worksheet>'
+    s2 = f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>HiddenRateValue</t></is></c></row></sheetData></worksheet>'
+    s3 = f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>VeryHiddenSecretValue</t></is></c></row></sheetData></worksheet>'
+    s1_rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/comments" Target="../comments1.xml"/>'
+        f"</Relationships>"
+    )
+    comments = (
+        f'<?xml version="1.0"?><comments xmlns="{_SS_NS}">'
+        f"<authors><author>Analyst</author></authors>"
+        f'<commentList><comment ref="B2" authorId="0"><text><t>Provisional audited estimate</t></text></comment></commentList>'
+        f"</comments>"
+    )
+    return _wrap_xlsx(
+        wb,
+        rels,
+        [
+            ("worksheets/sheet1.xml", s1),
+            ("worksheets/sheet2.xml", s2),
+            ("worksheets/sheet3.xml", s3),
+        ],
+        extra_entries=[
+            ("xl/worksheets/_rels/sheet1.xml.rels", s1_rels.encode("utf-8")),
+            ("xl/comments1.xml", comments.encode("utf-8")),
+        ],
+        extra_overrides=(
+            '<Override PartName="/xl/comments1.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.comments+xml"/>'
+        ),
+    )
+
+
+def xlsx_inflated_dimension_and_labels() -> bytes:
+    """Workbook declaring XFD1048576 inflated dimension alongside sensitivity LabelInfo."""
+    wb = (
+        f'<?xml version="1.0"?><workbook xmlns="{_SS_NS}" xmlns:r="{_R_NS}"><sheets>'
+        f'<sheet name="Instrument" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f"</Relationships>"
+    )
+    sheet = (
+        f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}">'
+        f'<dimension ref="A1:XFD1048576"/>'
+        f'<sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>ISIN</t></is></c>'
+        f'<c r="B1" t="inlineStr"><is><t>GB00BMH19X50</t></is></c></row></sheetData></worksheet>'
+    )
+    label_xml = b'<?xml version="1.0"?><clbl:labelList xmlns:clbl="http://schemas.microsoft.com/office/2020/mipLabelMetadata"><clbl:label id="CONFIDENTIAL" enabled="1" name="Confidential"/></clbl:labelList>'
+    return _wrap_xlsx(
+        wb,
+        rels,
+        [("worksheets/sheet1.xml", sheet)],
+        extra_entries=[("docMetadata/LabelInfo.xml", label_xml)],
+    )
+
+
+def xlsx_xxe_doctype() -> bytes:
+    """Workbook carrying a forbidden DOCTYPE inside xl/workbook.xml."""
+    wb = '<?xml version="1.0"?><!DOCTYPE workbook [<!ENTITY e "x">]><workbook/>'
+    rels = f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}"/>'
+    return _wrap_xlsx(
+        wb,
+        rels,
+        [
+            (
+                "worksheets/sheet1.xml",
+                f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"/>',
+            )
+        ],
+    )
+
+
+def xlsx_scale_5000_rows() -> bytes:
+    """Deterministic 5,000-row x 10-column (50,000 cells) workbook for scale tests."""
+    wb = (
+        f'<?xml version="1.0"?><workbook xmlns="{_SS_NS}" xmlns:r="{_R_NS}"><sheets>'
+        f'<sheet name="Instruments" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f"</Relationships>"
+    )
+    cols = "ABCDEFGHIJ"
+    row_xml: list[str] = []
+    for r in range(1, 5001):
+        cells = "".join(
+            f'<c r="{cols[c]}{r}"><v>{r * 10 + c}</v></c>' for c in range(10)
+        )
+        row_xml.append(f'<row r="{r}">{cells}</row>')
+    sheet = f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>{"".join(row_xml)}</sheetData></worksheet>'
+    return _wrap_xlsx(wb, rels, [("worksheets/sheet1.xml", sheet)])
+
+
+def _wrap_docx(
+    document_xml: str,
+    doc_rels: str,
+    *,
+    extra_entries: list[tuple[str, bytes]] | None = None,
+    extra_overrides: str = "",
+) -> bytes:
+    ct = (
+        f'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="{_CT_NS}">'
+        f'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        f'<Default Extension="xml" ContentType="application/xml"/>'
+        f'<Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>'
+        f'<Override PartName="/word/document.xml" '
+        f'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        f"{extra_overrides}</Types>"
+    )
+    entries: list[tuple[str, bytes]] = [
+        ("[Content_Types].xml", ct.encode("utf-8")),
+        ("_rels/.rels", _root_rels("word/document.xml")),
+        ("word/document.xml", document_xml.encode("utf-8")),
+        ("word/_rels/document.xml.rels", doc_rels.encode("utf-8")),
+    ]
+    if extra_entries:
+        entries.extend(extra_entries)
+    return build_zip_bytes(entries)
+
+
+def docx_two_sections_inverted_headers() -> bytes:
+    """Multi-section DOCX inverting header2/header1 numbering with nested cell table."""
+    doc = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{_W_NS}" xmlns:r="{_R_NS}"><w:body>'
+        f"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>250</w:t></w:r></w:p>"
+        f"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>NestedCellPence</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+        f"</w:tc></w:tr></w:tbl>"
+        f"<w:p><w:pPr><w:sectPr>"
+        f'<w:headerReference w:type="default" r:id="rIdHdr2"/>'
+        f'<w:footerReference w:type="default" r:id="rIdFtr2"/>'
+        f"</w:sectPr></w:pPr><w:r><w:t>Section One End</w:t></w:r></w:p>"
+        f"<w:tbl><w:tr><w:tc><w:p><w:r><w:t>250</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+        f'<w:sectPr><w:headerReference w:type="default" r:id="rIdHdr1"/>'
+        f'<w:footerReference w:type="default" r:id="rIdFtr1"/></w:sectPr>'
+        f"</w:body></w:document>"
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rIdHdr1" Type="{_OFFICE_DOC_REL}/header" Target="header1.xml"/>'
+        f'<Relationship Id="rIdHdr2" Type="{_OFFICE_DOC_REL}/header" Target="header2.xml"/>'
+        f'<Relationship Id="rIdFtr1" Type="{_OFFICE_DOC_REL}/footer" Target="footer1.xml"/>'
+        f'<Relationship Id="rIdFtr2" Type="{_OFFICE_DOC_REL}/footer" Target="footer2.xml"/>'
+        f"</Relationships>"
+    )
+    hdr1 = f'<?xml version="1.0"?><w:hdr xmlns:w="{_W_NS}"><w:p><w:r><w:t>Amounts in pounds</w:t></w:r></w:p></w:hdr>'
+    hdr2 = f'<?xml version="1.0"?><w:hdr xmlns:w="{_W_NS}"><w:p><w:r><w:t>Amounts in pence</w:t></w:r></w:p></w:hdr>'
+    ftr1 = f'<?xml version="1.0"?><w:ftr xmlns:w="{_W_NS}"><w:p><w:r><w:t>Audited figures</w:t></w:r></w:p></w:ftr>'
+    ftr2 = f'<?xml version="1.0"?><w:ftr xmlns:w="{_W_NS}"><w:p><w:r><w:t>Provisional figures</w:t></w:r></w:p></w:ftr>'
+    overrides = (
+        '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>'
+        '<Override PartName="/word/header2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>'
+        '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>'
+        '<Override PartName="/word/footer2.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>'
+    )
+    return _wrap_docx(
+        doc,
+        rels,
+        extra_entries=[
+            ("word/header1.xml", hdr1.encode("utf-8")),
+            ("word/header2.xml", hdr2.encode("utf-8")),
+            ("word/footer1.xml", ftr1.encode("utf-8")),
+            ("word/footer2.xml", ftr2.encode("utf-8")),
+        ],
+        extra_overrides=overrides,
+    )
+
+
+def docx_tracked_revisions() -> bytes:
+    """DOCX carrying w:ins and w:del tracked changes for clean view suppression."""
+    doc = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{_W_NS}"><w:body>'
+        f"<w:p><w:r><w:t>Rate clause: </w:t></w:r>"
+        f'<w:del w:id="1" w:author="Ed"><w:r><w:delText>Original coupon 4.00%</w:delText></w:r></w:del>'
+        f'<w:ins w:id="2" w:author="Ed"><w:r><w:t>Amended coupon 5.25%</w:t></w:r></w:ins>'
+        f"</w:p></w:body></w:document>"
+    )
+    return _wrap_docx(doc, f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}"/>')
+
+
+def docx_alternate_content_and_separators() -> bytes:
+    """DOCX mixing mc:AlternateContent Choice/Fallback with separator-only footnotes."""
+    doc = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{_W_NS}" xmlns:mc="{_MC_NS}"><w:body>'
+        f'<mc:AlternateContent><mc:Choice Requires="wps">'
+        f"<w:p><w:r><w:t>Call Notice Box</w:t></w:r></w:p></mc:Choice>"
+        f"<mc:Fallback><w:p><w:r><w:t>Call Notice Box</w:t></w:r></w:p></mc:Fallback>"
+        f"</mc:AlternateContent></w:body></w:document>"
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/footnotes" Target="footnotes.xml"/>'
+        f"</Relationships>"
+    )
+    footnotes = (
+        f'<?xml version="1.0"?><w:footnotes xmlns:w="{_W_NS}">'
+        f'<w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote>'
+        f'<w:footnote w:type="continuationSeparator" w:id="0"><w:p/></w:footnote>'
+        f"</w:footnotes>"
+    )
+    return _wrap_docx(
+        doc,
+        rels,
+        extra_entries=[("word/footnotes.xml", footnotes.encode("utf-8"))],
+        extra_overrides=(
+            '<Override PartName="/word/footnotes.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml"/>'
+        ),
+    )
+
+
+def docx_embedded_xlsx() -> bytes:
+    """DOCX hosting an embedded schedule.xlsx under word/embeddings/."""
+    doc = f'<?xml version="1.0"?><w:document xmlns:w="{_W_NS}"><w:body><w:p><w:r><w:t>Host DOCX referencing schedule workbook.</w:t></w:r></w:p></w:body></w:document>'
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/package" Target="embeddings/schedule.xlsx"/>'
+        f"</Relationships>"
+    )
+    return _wrap_docx(
+        doc,
+        rels,
+        extra_entries=[("word/embeddings/schedule.xlsx", xlsx_swapped_book_a())],
+    )
+
+
+def docx_xxe_doctype() -> bytes:
+    """DOCX whose word/document.xml declares a forbidden DOCTYPE entity."""
+    doc = '<?xml version="1.0"?><!DOCTYPE document [<!ENTITY xxe "leak">]><w:document/>'
+    return _wrap_docx(doc, f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}"/>')
+
+
+def docx_zip_bomb_17mib() -> bytes:
+    """DOCX containing a 17 MiB padding XML member exceeding the 16 MiB OOXML member cap."""
+    doc = f'<?xml version="1.0"?><w:document xmlns:w="{_W_NS}"><w:body><w:p><w:r><w:t>OK</w:t></w:r></w:p></w:body></w:document>'
+    rels = f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}"/>'
+    bomb_xml = b"<padding>" + (b" " * (17 * 1024 * 1024)) + b"</padding>"
+    return _wrap_docx(doc, rels, extra_entries=[("word/media/padding.xml", bomb_xml)])
+
+
+def _wrap_pptx(
+    pres_xml: str,
+    pres_rels: str,
+    extra_entries: list[tuple[str, bytes]],
+    extra_overrides: str,
+    *,
+    app_xml: str = '<?xml version="1.0"?><Properties><Slides>1</Slides></Properties>',
+) -> bytes:
+    ct = (
+        f'<?xml version="1.0" encoding="UTF-8"?><Types xmlns="{_CT_NS}">'
+        f'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        f'<Default Extension="xml" ContentType="application/xml"/>'
+        f'<Default Extension="png" ContentType="image/png"/>'
+        f'<Default Extension="svg" ContentType="image/svg+xml"/>'
+        f'<Default Extension="xlsx" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"/>'
+        f'<Override PartName="/ppt/presentation.xml" '
+        f'ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+        f'<Override PartName="/docProps/app.xml" '
+        f'ContentType="application/vnd.openxmlformats-officedocument.extended-properties+xml"/>'
+        f"{extra_overrides}</Types>"
+    )
+    entries: list[tuple[str, bytes]] = [
+        ("[Content_Types].xml", ct.encode("utf-8")),
+        ("_rels/.rels", _root_rels("ppt/presentation.xml")),
+        ("docProps/app.xml", app_xml.encode("utf-8")),
+        ("ppt/presentation.xml", pres_xml.encode("utf-8")),
+        ("ppt/_rels/presentation.xml.rels", pres_rels.encode("utf-8")),
+        *extra_entries,
+    ]
+    return build_zip_bytes(entries)
+
+
+def pptx_slides_hidden_labels_stale_meta() -> bytes:
+    """Rich PPTX with visible/hidden slides, display label '9', grpSp, uFill, cxnSp, svgBlip, notes, stale app.xml."""
+    pres = (
+        f'<?xml version="1.0"?><p:presentation xmlns:p="{_P_NS}" xmlns:r="{_R_NS}" xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main">'
+        f'<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdM1"/></p:sldMasterIdLst>'
+        f'<p:sldIdLst><p:sldId id="256" r:id="rIdS1"/><p:sldId id="257" r:id="rIdS2"/></p:sldIdLst>'
+        f'<p:extLst><p:ext><p14:sectionLst><p14:section name="S1"><p14:sldIdLst><p14:sldId id="9999"/></p14:sldIdLst></p14:section></p14:sectionLst></p:ext></p:extLst>'
+        f"</p:presentation>"
+    )
+    pres_rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rIdM1" Type="{_OFFICE_DOC_REL}/slideMaster" Target="slideMasters/slideMaster1.xml"/>'
+        f'<Relationship Id="rIdS1" Type="{_OFFICE_DOC_REL}/slide" Target="slides/slide1.xml"/>'
+        f'<Relationship Id="rIdS2" Type="{_OFFICE_DOC_REL}/slide" Target="slides/slide2.xml"/>'
+        f"</Relationships>"
+    )
+    slide1 = (
+        f'<?xml version="1.0"?><p:sld xmlns:p="{_P_NS}" xmlns:a="{_A_NS}" xmlns:r="{_R_NS}" xmlns:a16="{_A16_NS}">'
+        f'<p:cSld><p:spTree><p:grpSp><p:sp><p:txBody><a:p><a:r><a:rPr><a:uFill><a:solidFill><a:srgbClr val="FF0000"/></a:solidFill></a:uFill></a:rPr>'
+        f"<a:t>Grouped Key Finding</a:t></a:r></a:p></p:txBody></p:sp></p:grpSp>"
+        f"<p:cxnSp><p:spPr/></p:cxnSp>"
+        f'<p:pic><p:blipFill><a:blip r:embed="rIdPng"><a:extLst><a:ext uri="{{96DAC541-7B7A-43D3-8B79-37D633B846F1}}"><a16:svgBlip r:embed="rIdSvg"/></a:ext></a:extLst></a:blip></p:blipFill></p:pic>'
+        f"</p:spTree></p:cSld></p:sld>"
+    )
+    slide2 = (
+        f'<?xml version="1.0"?><p:sld show="0" xmlns:p="{_P_NS}" xmlns:a="{_A_NS}">'
+        f"<p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>9 Hidden Appendix Slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>"
+    )
+    s1_rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rIdNote1" Type="{_OFFICE_DOC_REL}/notesSlide" Target="../notesSlides/notesSlide1.xml"/>'
+        f'<Relationship Id="rIdPng" Type="{_OFFICE_DOC_REL}/image" Target="../media/icon1.png"/>'
+        f'<Relationship Id="rIdSvg" Type="{_OFFICE_DOC_REL}/image" Target="../media/icon1.svg"/>'
+        f"</Relationships>"
+    )
+    notes1 = f'<?xml version="1.0"?><p:notes xmlns:p="{_P_NS}" xmlns:a="{_A_NS}"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Speaker note context</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>'
+    master1 = f'<?xml version="1.0"?><p:sldMaster xmlns:p="{_P_NS}" xmlns:a="{_A_NS}"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Master Confidential Chrome</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sldMaster>'
+    extra = [
+        ("ppt/slideMasters/slideMaster1.xml", master1.encode("utf-8")),
+        ("ppt/slides/slide1.xml", slide1.encode("utf-8")),
+        ("ppt/slides/_rels/slide1.xml.rels", s1_rels.encode("utf-8")),
+        ("ppt/slides/slide2.xml", slide2.encode("utf-8")),
+        ("ppt/notesSlides/notesSlide1.xml", notes1.encode("utf-8")),
+        ("ppt/media/icon1.png", _TINY_1PX_PNG),
+        (
+            "ppt/media/icon1.svg",
+            b'<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>',
+        ),
+    ]
+    overrides = (
+        '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>'
+        '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+        '<Override PartName="/ppt/slides/slide2.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+        '<Override PartName="/ppt/notesSlides/notesSlide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>'
+    )
+    return _wrap_pptx(
+        pres,
+        pres_rels,
+        extra,
+        overrides,
+        app_xml='<?xml version="1.0"?><Properties><Slides>14</Slides></Properties>',
+    )
+
+
+def pptx_zero_slide_master() -> bytes:
+    """Zero-slide PPTX master template carrying layout boilerplate only."""
+    pres = (
+        f'<?xml version="1.0"?><p:presentation xmlns:p="{_P_NS}" xmlns:r="{_R_NS}">'
+        f'<p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rIdM1"/></p:sldMasterIdLst>'
+        f"</p:presentation>"
+    )
+    pres_rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rIdM1" Type="{_OFFICE_DOC_REL}/slideMaster" Target="slideMasters/slideMaster1.xml"/>'
+        f"</Relationships>"
+    )
+    master1 = f'<?xml version="1.0"?><p:sldMaster xmlns:p="{_P_NS}" xmlns:a="{_A_NS}"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>EBRD Master Layout Header</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sldMaster>'
+    return _wrap_pptx(
+        pres,
+        pres_rels,
+        [("ppt/slideMasters/slideMaster1.xml", master1.encode("utf-8"))],
+        '<Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>',
+        app_xml='<?xml version="1.0"?><Properties><Slides>0</Slides></Properties>',
+    )
+
+
+def pptx_chart_and_smartart() -> bytes:
+    """PPTX holding a native chart backed by embeddings/chart1.xlsx plus SmartArt XML."""
+    pres = (
+        f'<?xml version="1.0"?><p:presentation xmlns:p="{_P_NS}" xmlns:r="{_R_NS}">'
+        f'<p:sldIdLst><p:sldId id="256" r:id="rIdS1"/></p:sldIdLst></p:presentation>'
+    )
+    pres_rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rIdS1" Type="{_OFFICE_DOC_REL}/slide" Target="slides/slide1.xml"/>'
+        f"</Relationships>"
+    )
+    slide1 = f'<?xml version="1.0"?><p:sld xmlns:p="{_P_NS}" xmlns:a="{_A_NS}"><p:cSld><p:spTree><p:sp><p:txBody><a:p><a:r><a:t>Revenue Chart Slide</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>'
+    s1_rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rIdC1" Type="{_OFFICE_DOC_REL}/chart" Target="../charts/chart1.xml"/>'
+        f'<Relationship Id="rIdD1" Type="{_OFFICE_DOC_REL}/diagramData" Target="../diagrams/data1.xml"/>'
+        f"</Relationships>"
+    )
+    chart1 = (
+        f'<?xml version="1.0"?><c:chartSpace xmlns:c="{_C_NS}" xmlns:r="{_R_NS}"><c:chart><c:plotArea><c:barChart>'
+        f'<c:ser><c:cat><c:strRef><c:strCache><c:pt idx="0"><c:v>2025</c:v></c:pt></c:strCache></c:strRef></c:cat>'
+        f'<c:val><c:numRef><c:numCache><c:pt idx="0"><c:v>125.5</c:v></c:pt></c:numCache></c:numRef></c:val>'
+        f"</c:ser></c:barChart></c:plotArea></c:chart>"
+        f'<c:externalData r:id="rIdXlsx"/></c:chartSpace>'
+    )
+    chart1_rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rIdXlsx" Type="{_OFFICE_DOC_REL}/package" Target="../embeddings/chart1.xlsx"/>'
+        f"</Relationships>"
+    )
+    diagram_xml = b'<?xml version="1.0"?><dgm:dataModel xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram"><dgm:ptLst><dgm:pt modelId="1"><dgm:t>Step A</dgm:t></dgm:pt></dgm:ptLst></dgm:dataModel>'
+    extra = [
+        ("ppt/slides/slide1.xml", slide1.encode("utf-8")),
+        ("ppt/slides/_rels/slide1.xml.rels", s1_rels.encode("utf-8")),
+        ("ppt/charts/chart1.xml", chart1.encode("utf-8")),
+        ("ppt/charts/_rels/chart1.xml.rels", chart1_rels.encode("utf-8")),
+        ("ppt/embeddings/chart1.xlsx", xlsx_swapped_book_a()),
+        ("ppt/diagrams/data1.xml", diagram_xml),
+    ]
+    overrides = (
+        '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+        '<Override PartName="/ppt/charts/chart1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.chart+xml"/>'
+        '<Override PartName="/ppt/diagrams/data1.xml" ContentType="application/vnd.openxmlformats-officedocument.drawingml.diagramData+xml"/>'
+    )
+    return _wrap_pptx(pres, pres_rels, extra, overrides)
+
+
+OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
+    "docx_two_sections_inverted_headers": docx_two_sections_inverted_headers,
+    "docx_tracked_revisions": docx_tracked_revisions,
+    "docx_alternate_content_and_separators": docx_alternate_content_and_separators,
+    "docx_embedded_xlsx": docx_embedded_xlsx,
+    "docx_xxe_doctype": docx_xxe_doctype,
+    "docx_zip_bomb_17mib": docx_zip_bomb_17mib,
+    "xlsx_swapped_book_a": xlsx_swapped_book_a,
+    "xlsx_swapped_book_b": xlsx_swapped_book_b,
+    "xlsx_date_epochs": xlsx_date_epochs,
+    "xlsx_date_epoch_1904": xlsx_date_epoch_1904,
+    "xlsx_visibility_and_comments": xlsx_visibility_and_comments,
+    "xlsx_inflated_dimension_and_labels": xlsx_inflated_dimension_and_labels,
+    "xlsx_xxe_doctype": xlsx_xxe_doctype,
+    "xlsx_scale_5000_rows": xlsx_scale_5000_rows,
+    "pptx_slides_hidden_labels_stale_meta": pptx_slides_hidden_labels_stale_meta,
+    "pptx_zero_slide_master": pptx_zero_slide_master,
+    "pptx_chart_and_smartart": pptx_chart_and_smartart,
+}

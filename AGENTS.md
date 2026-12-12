@@ -4,7 +4,12 @@ Universal Git and PR rules (single checkout, no worktrees, implementation author
 
 ## Scope and standards
 
-- **Standards profile:** `Production` ([profiles.md#production](https://github.com/jiludvik2/engineering-standards/blob/44da31d266f3c05591f7c562988188193/audit-codebase/references/profiles.md#production), pinned to `jiludvik2/engineering-standards@44da31d266f3c05591f7c562988188193`), with zero recorded exceptions.
+- **Standards profile:** `Production` ([profiles.md#production](https://github.com/jiludvik2/engineering-standards/blob/44da31d266f3c05591f7c5629886f03988188193/audit-codebase/references/profiles.md#production), pinned to `jiludvik2/engineering-standards@44da31d266f3c05591f7c5629886f03988188193`), subject to the temporary bootstrap transitions recorded below.
+- **Bootstrap transition exceptions (must close before tagging `v0.1.0` / implementing Wave 1 untrusted-document extractors):**
+  - `SETUP-R04`: `.security/betterleaks/` baseline config/wrapper and local secret-scan invocation are not yet added; CI currently runs pinned `betterleaks` `1.10.1` directly without `.security/betterleaks/`.
+  - `SETUP-R10`: `deslop-please` architectural lint is not yet wired into `.github/workflows/ci.yml`.
+  - `SETUP-R11` / `VERIFY-R07`: `repo-hygiene` strict and PR diff checks run locally during review and are not yet wired into `.github/workflows/ci.yml`.
+  - `VERIFY-R11`: Remote branch protection / ruleset enforcement on public `main` is not yet configured; currently mitigated by blocking PR CI (`checks`) plus local `git-delivery` `ci-ready` and `merge-check` gates.
 - **Scope:** `src/doc_extract/`, `tests/`, `docs/`, CI, and packaging metadata (`pyproject.toml`, `uv.lock`). Format extraction only: hardened file/ZIP/XML I/O, sniffing/charset decoding, DOCX/XLSX/HTML/PDF extractors, provenance/omission contracts, and the thin `doc-extract` CLI (no domain semantics, network acquisition/scrapers, or storage layers).
 
 ## Preflight & Delivery artifacts
@@ -14,7 +19,9 @@ Universal Git and PR rules (single checkout, no worktrees, implementation author
 
 ## Required local checks and delivery gates
 
-Run all of the following before committing or pushing:
+**Prerequisites:** `Python >=3.11` and `uv`, plus external user-installed CLIs `repo-hygiene` and `git-delivery` on `PATH` (and Preflight's external `check_artifact.py` script from the Preflight skill checkout when validating governing documents under `docs/`).
+
+Run all of the following from the repository root before committing or pushing:
 
 ```sh
 uv sync --locked

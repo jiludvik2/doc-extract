@@ -4,394 +4,430 @@ id: REQUIREMENTS-001
 status: proposed
 ---
 
-# REQUIREMENTS-001: Shared document extraction
+# REQUIREMENTS-001: Shared Single-Document Extraction
+
+> [!NOTE]
+> Document `status: proposed`. This brief defines intended product behavior and the generalised single-document domain model before architecture design and implementation. Pre-requirements repository files (`README.md`, `AGENTS.md`, and `src/doc_extract/cli.py`) still reflect the initial `v0.0.1` bootstrap scaffold and remain untouched until an accepted design phase updates them.
 
 ## Purpose, problem, and intended outcome
 
-### Problem statement
+Across the operator's active repositories, five independent pipelines (`agentic-skills`, `MarketData`, `SecurityEvidence`, `funding-data`, and `signal-works`) reimplement format sniffing, archive and XML safety checks, PDF text and table extraction, Word inspection, spreadsheet parsing, slide inspection, and HTML static DOM sanitization. Because each consumer solved only its immediate bug list, three systemic defects recur across them:
 
-Five active repositories rebuild document extraction, sanitization, and text serialization logic separately across PDF, Word (DOCX), Excel (XLSX), HTML, XHTML, ESEF ZIP, and plain text. This duplication produces three concrete failures observed in repository code and architecture records:
+1. **Silently degraded or corrupted extractions.** Multi-column PDF reading order collapses without warning, inline raster formulas and PDF strikeout annotations vanish silently inside text streams, OOXML headers from one section carry incorrect unit qualifiers into another, Excel number formats diverge from raw numeric cells or date epochs, and inline XBRL numeric tags lose scale, negative signs, or `fixed-zero` transforms when reduced to flat text.
+2. **Siloed and over-nested representations.** Document pipelines model prose files, slide decks, spreadsheets, and HTML pages through incompatible structures or attempt implicit recursive expansion of archives and embedded files, duplicating safety guards while obscuring provenance and byte-level or codepoint-level citation extents.
+3. **Fragmented security and static-HTML gaps.** XML entity expansion guards protect some paths while third-party parsers bypass them, owner-permissions-only PDFs fail alongside locked files in strict consumers, fixed-canvas (`pdf2htmlEX`) HTML bloats output with megabytes of inline base64 fonts, and React Streaming SSR payloads, declarative Shadow DOM, `<noscript>` fallbacks, and obfuscated contacts behave inconsistently across extractors.
 
-1. **Inconsistent untrusted-input guards.** Newer code validates file types and bounds ZIP decompression, while two workbook readers in `MarketData` still call unbounded XML parsing directly on raw archive entries.
-2. **Silent quantitative meaning loss in generic converters.** On December 2, 2026, `SecurityEvidence` proved that generic Markdown conversion erased material distinctions across ordinary regulatory fixtures. Swapping a calculated `5%` formula (`=10/200`) with a literal `£0.05` amount and a leading-zero text identifier (`"00123"`) with an integer (`123`) produced byte-identical Markdown digests, while generic Word conversion dropped section headers and footers that gave numeric table values their units and provisional status.
-3. **Non-reusable packaging.** A hardened local extractor already exists in `agentic-skills`, but its non-package distribution prevents in-process imports, forcing other repositories to reimplement extraction and another skill to copy its DOCX logic verbatim.
-
-### Intended outcome
-
-`doc-extract` will deliver an importable Python package and a thin CLI that convert untrusted bytes or regular local files into bounded, repeatable, high-fidelity representations with explicit provenance and omission disclosure. Consuming repositories will replace duplicated format readers and safety checks with `doc-extract` while retaining HTTP downloads, browser automation, OCR execution, domain semantics, and durable storage inside each consumer.
-
-### Authority and classification of statements
-
-This brief is an initial proposal (`status: proposed`) awaiting human acceptance. It separates three statement kinds:
-
-1. **Observed baseline facts** record inspected code and benchmarks from consuming repositories as non-governing context.
-2. **Proposed requirements (`REQ-001-001` through `REQ-001-019`)** state intended observable obligations independently of Python packages, internal APIs, or storage designs.
-3. **Open product decisions (`OPD-1` through `OPD-7`)** expose unresolved cross-repository policy conflicts with concrete options rather than inventing unapproved defaults.
+**Intended outcome:** Establish one hardened, deterministic, offline single-document extraction library and thin single-file CLI entry point (`doc-extract`) grounded in a single unified flat conceptual model (`ExtractionResult`: either `Document` or terminal `ExtractionFailure`). Every supported input yields either a typed `ExtractionFailure` or a lossless `Document` aggregate combining ordered logical units, orthogonal pagination, structured section-scoped attachments, rich inline and numeric overlays, detachable single-hop `EmbeddedArtifact` descriptors, granular `CoverageGap` diagnostics, separated `declared` vs `computed` metadata, and source-span-mapped views. Consumers retain full ownership of HTTP and browser acquisition, multi-file corpus traversal and manifests, second-hop artifact traversal, domain admissibility gates, and downstream LLM extraction.
 
 ## Users, consuming systems, and scope boundaries
 
-### Actors and consuming systems
+### Primary users and consuming systems
 
-- **In-process library callers** in `MarketData`, `SecurityEvidence`, `funding-data`, `signal-works`, and Python skills pass byte buffers or regular local file paths within existing ingestion, gateway, and schema pipelines.
-- **CLI operators and skill workflows** invoke single-file extraction (`file`) to inspect one local file or directory corpus caching (`corpus`) to build a local manifest-indexed cache.
+| Consumer System | Primary Inputs | Core Capabilities Needed from `doc-extract` | Capabilities Owned by Consumer |
+| :--- | :--- | :--- | :--- |
+| `agentic-skills` (`tools/doc-extract`, `infer-document-schema`) | Single PDF, DOCX, PPTX, XLSX, HTML, XML, or plain text file path or raw bytes | Normalized logical reading order, explicit omission diagnostics, regular-file path validation, projection views without corpus traversal | Directory walking, `conversion-manifest.json`, cache management, stratified sampling, schema inference |
+| `agentic-skills` (`deck-builder`) | Read-only PPTX and DOCX paths or bytes | Slide order, hidden slides, masters and layouts, recursive grouped shapes, tables, native chart series plus detachable `.xlsx`, speaker notes, dual PNG+SVG grouping, tracked changes and comments | Deck creation, visual rendering, screenshot inspection, styling feedback |
+| `llm-quant-factory` (`MarketData`: FCA NSM and Historical Research) | Raw bytes with declared media type for PDF, DOCX, XLSX, HTML, XHTML, iXBRL, XML, and ESEF ZIP | Format sniffing, `ix:nonFraction` scale, sign, `fixed-zero`, and `continuation` telemetry, fixed-canvas `pdf2htmlEX` handling, table row isolation, single-hop ESEF member inventory plus member byte extraction | NSM filing admissibility, HTTP transport gunzipping, company and identifier matching, LSE JSON API extraction, market database persistence |
+| `llm-quant-factory` (`SecurityEvidence` Gateway) | Raw bytes (`pdf`, `docx`, `xlsx`, `html`, `browser_rendered_dom`, plain text) | Contiguous UTF-8 citation byte extents excluding synthetic framing, owner-permissions PDF admission, section-scoped DOCX headers and footers, XLSX unexecuted formulas and format types, fail-closed `fail_on_unusable` mode, offline safety caps | HTTP and Playwright or TinyFish fetching, SSRF egress control, publisher use-declaration and empty-archive gates, passage chunking, SQLite attempt stores |
+| `funding-data` | Financial prospectus PDF paths or raw bytes | Accurate reading-order plain-text projection without Markdown syntax noise, inline raster math and table structure preservation, inline annotation awareness | Tier-3 LLM extraction and judging, bond schema mapping, DuckDB persistence, sidecar text caching |
+| `signal-works` | Downloaded article HTML and `browser_rendered_dom` bytes with media hints | Static landmark tagging separating `article_main` from site chrome, `primary_article` projection view, passive RFC-8259 JSON metadata extraction (`ld+json`), author and publication metadata, `needs_render` escalation on script shells and JS challenge blocks | HTTP or Scrapling fetching, RSS discovery, Medium or LinkedIn paywall detection, article front-matter storage |
 
-### Responsibility boundary (Priority 4 view)
+### Explicit exclusions (out of scope)
 
-| Activity area | Owned by `doc-extract` | Owned by consuming system or operator |
-| --- | --- | --- |
-| Source input access | Reading regular local files safely without following symlinks and accepting caller-supplied byte buffers. | HTTP requests, redirects, IP pinning, authentication, Playwright browser runs, and anti-bot handling. |
-| Admission and safety bounds | Byte-signature inspection, format conflict rejection, archive and XML bounds, decoded PDF stream caps, and monotonic deadlines. | Download size limits, network timeouts, URL allowlists, and OS or container sandboxing. |
-| Format fidelity and extraction | Deterministic conversion of plain text, DOCX, XLSX, HTML, XHTML, ESEF ZIP, and born-digital PDF into typed payloads or text views. | Domain claim extraction, company-name matching, index eligibility, issuer declaration gates, and LLM prompting. |
-| OCR and unreadable visuals | Detecting empty-text or raster-dominated PDF pages, classifying `needs_ocr` when allowed by caller policy, and attaching page diagnostics. | Deciding when OCR runs, calling an external OCR or vision service, and storing OCR text. |
-| HTML mode selection | Providing distinct full-document modes (text or Markdown) and a main-article mode with metadata and title signals. | Selecting the mode suited to filings versus web articles, running full DOM declaration gates, and evaluating paywall shells. |
-| Provenance and caching | Emitting immutable provenance, digests, coverage warnings, and optional atomic local CLI caches. | Long-term blob storage, databases, cross-document temporal merging, and application audit logs. |
+1. **Corpus management and caching:** Recursive directory traversal, `conversion-manifest.json` generation, incremental mtime or hash caches, sidecar directory staging, and atomic directory swaps remain completely outside `doc-extract`.
+2. **Self-driven multi-hop recursion:** Parsing embedded OOXML files (`word/embeddings/`, `ppt/embeddings/`), PDF file attachments, HTML `<iframe srcdoc>`, or child files inside an ESEF ZIP automatically inside one extraction call is excluded. Callers inspect returned `EmbeddedArtifact` descriptors and explicitly invoke the bounded member byte reader followed by a second `doc-extract` call.
+3. **Network transfers, transport decoding, JS execution, and rendering:** HTTP fetching, DNS resolution, HTTP `Content-Encoding` gunzipping of transport streams, JavaScript execution, headless browser automation, OCR engines, and visual PPTX or DOCX creation remain outside `doc-extract`.
+4. **Consumer domain policy:** Publisher clickwrap and use-declaration detection, cookie modal dismissal, paywall detection, and domain empty-result checks (`"No results match your search criteria"`) belong to callers.
+5. **Pre-requirements repository files note:** Existing bootstrap docs use older scope text (`README.md` mentions `corpus`, while both `README.md` and `AGENTS.md` predate PPTX and XML support), and `src/doc_extract/cli.py` currently only parses `--version` and `--help`. Updating those repository files is outside this `status: proposed` requirements brief and occurs only after an accepted design phase.
 
-### Explicit exclusions
+## Conceptual domain model
 
-`doc-extract` will exclude all of the following capabilities:
-
-- Network transport, HTTP clients, cookie jars, headless browsers, and anti-bot challenge solvers.
-- OCR execution on scanned documents and remote LLM or cloud conversion API calls during extraction.
-- Heavyweight neural layout models as default extractors for born-digital documents.
-- Domain semantics such as corporate-name resolution, listing assertions, publisher access-gate enforcement, or EBRD schema prompts.
-- PowerPoint authoring or rendering, audio and video transcription, and application databases.
-
-### Open-world admission and classification properties
-
-1. **Single-snapshot scope.** Every library call evaluates one immutable byte buffer or regular file snapshot, and every `corpus` command evaluates one directory snapshot. Correlating facts across dated captures stays in consumers.
-2. **Fail-closed burden of proof.** Safety, format validity, and completeness require positive checks before admitting data or reporting `succeeded`. Ambiguous signatures, resource cap breaches, and unrecognized destinations fail closed.
-3. **High recall on omissions over silent false `succeeded` reports.** Reporting a `partial`, `needs_ocr`, or explicit `failed` result when elements or pages lack usable text is preferred over silently returning `succeeded` when units, section qualifications, or scanned pages are missing.
-
-## Conceptual domain model (local to REQUIREMENTS-001)
-
-This repository has no separate domain glossary because no other governing artifact shares these terms yet. Keep these definitions local here until another independent concern reuses them. The diagram below is a UML-style conceptual class diagram defining domain meaning, not a storage schema or Python API specification.
+`doc-extract` models every invocation outcome through one flat single-hop union (`ExtractionResult`) returning either a typed `ExtractionFailure` or a `Document` aggregate without branching between incompatible prose-document and spreadsheet payload silos.
 
 ```mermaid
 classDiagram
-  class SourceInput {
-    sourceKind: bytes or regularPath
-    mediaTypeHint: String
-    filenameHint: String
-    sourceSha256: String
-  }
-  class ExtractionRequest {
-    mode: ExtractionMode
-    profile: CallerProfile
-  }
-  class ExtractionBudget {
-    maxInputBytes: Int
-    maxArchiveEntries: Int
-    maxMemberBytes: Int
-    maxTotalExpandedBytes: Int
-    maxExpansionRatio: Int
-    maxWorkbookSheets: Int
-    maxVisitedCells: Int
-    maxDecodedPdfBytes: Int
-    maxOutputBytes: Int
-    deadlineSeconds: Float
-  }
-  class ExtractionResult {
-    status: OutcomeStatus
-  }
-  class ProvenanceRecord {
-    extractorName: String
-    extractorVersion: String
-    backendVersions: String
-    modeAndProfile: String
-    budgetFingerprint: String
-    contractVersion: String
-  }
-  class CoverageWarning {
-    severity: String
-    code: String
-    location: String
-    detail: String
-  }
-  class DocumentPayload {
-    textOrMarkdown: String
-    documentTitle: String
-    resolvedEncoding: String
-    author: String
-    publishedDate: String
-  }
-  class PageSpan {
-    pageNumber: Int
-    utf8StartByte: Int
-    utf8EndByte: Int
-    usableText: Bool
-    issueReason: String
-  }
-  class SectionArtifact {
-    sectionIndex: Int
-    utf8StartByte: Int
-    utf8EndByte: Int
-    headers: String
-    footers: String
-  }
-  class WorkbookPayload {
-    calendarSystem: String
-    createdAt: String
-    modifiedAt: String
-  }
-  class Sheet {
-    name: String
-    path: String
-    sheetIndex: Int
-  }
-  class TypedCell {
-    coordinate: String
-    dataType: String
-    rawValue: String
-    formula: String
-    cachedValue: String
-    numberFormat: String
-    dateSerial: Float
-  }
-  class CorpusCacheRun {
-    manifestPath: String
-    succeededCount: Int
-    failedCount: Int
-  }
-  class CorpusManifestEntry {
-    sourcePath: String
-    sourceSha256: String
-    outputPath: String
-    entryStatus: OutcomeStatus
-  }
+    class ExtractionResult {
+        +string outcomeStatus
+    }
+    class ExtractionFailure {
+        +string failureCode
+        +string detail
+        +DocumentMetadata partialMetadata
+    }
+    class Document {
+        +string docId
+        +string detectedFormat
+        +DocumentMetadata metadata
+    }
+    class DocumentMetadata {
+        +DeclaredMeta declared
+        +ComputedMeta computed
+        +GovernanceLabel[] labels
+    }
+    class DeclaredMeta {
+        +string title
+        +string[] creators
+        +string publishedAt
+        +string canonicalUri
+        +string declaredCharset
+        +string jsonLdPayloads
+    }
+    class ComputedMeta {
+        +string sha256Digest
+        +string resolvedCharset
+        +string encryptionState
+        +bool formatDisagreement
+        +string stalenessWarnings
+    }
+    class GovernanceLabel {
+        +string scheme
+        +string labelValue
+        +string sourcePart
+    }
+    class PageRecord {
+        +int pageNumber
+        +string pageKind
+        +bool usable
+        +float rasterAreaRatio
+    }
+    class PageRef {
+        +int pageNumber
+        +int unitOrder
+    }
+    class DocumentPart {
+        +string partId
+        +string partKind
+        +int orderIndex
+        +string displayLabel
+        +string visibility
+        +string layoutMode
+        +string locatorPath
+    }
+    class ContentUnit {
+        +string unitId
+        +string unitKind
+        +int orderIndex
+    }
+    class TextUnit {
+        +string textRole
+        +int headingLevel
+        +string listKind
+        +int listLevel
+    }
+    class TextSpan {
+        +string text
+        +string emphasisFlags
+        +string targetUri
+        +string revisionKind
+    }
+    class GridUnit {
+        +int rowCount
+        +int columnCount
+        +string dateEpoch
+        +int headerRows
+    }
+    class GridCell {
+        +int rowIndex
+        +int columnIndex
+        +int rowSpan
+        +int colSpan
+        +string cellPresence
+        +string valueType
+        +string rawValue
+        +string formulaText
+        +string numberFormat
+        +string displayText
+        +string displayBasis
+    }
+    class DataVisualUnit {
+        +string visualKind
+        +string chartType
+        +string categoriesJson
+        +string seriesJson
+        +string summaryText
+        +string mediaDigest
+        +string altText
+    }
+    class FormulaUnit {
+        +string notationFormat
+        +string representation
+        +string fallbackText
+    }
+    class RecordTreeUnit {
+        +string rootName
+        +string payloadFormat
+        +string recordJson
+    }
+    class ExternalOrMediaRef {
+        +string refRole
+        +string refUri
+        +string locatorPath
+    }
+    class ContextAttachment {
+        +string attachmentId
+        +string targetKind
+        +string targetId
+        +string role
+        +string parity
+        +bool inherited
+    }
+    class EmbeddedArtifact {
+        +string artifactId
+        +string anchorKind
+        +string anchorId
+        +string locatorPath
+        +string semanticRole
+        +string sniffedMediaType
+        +int byteSize
+        +string sha256Digest
+        +bool extractable
+    }
+    class StructuredFact {
+        +string factId
+        +string ixKind
+        +string conceptName
+        +string contextRef
+        +string unitRef
+        +string decimals
+        +int scalePower10
+        +string signAttr
+        +string formatSpec
+        +bool isHidden
+    }
+    class FactSpanBinding {
+        +int sequenceIndex
+        +string unitId
+        +string cellId
+        +int startOffset
+        +int endOffset
+    }
+    class CoverageGap {
+        +string gapId
+        +string gapCategory
+        +string gapCode
+        +string impact
+        +string targetId
+        +float areaRatio
+        +int itemCount
+    }
+    class SerializedView {
+        +string viewProfile
+        +string textBody
+        +string coordinateBasis
+        +string[] sourceContentSpans
+        +string[] pageExtents
+        +string syntheticMaskSummary
+    }
 
-  ExtractionRequest "1" --> "1" SourceInput : inspects
-  ExtractionRequest "1" --> "1" ExtractionBudget : bounded by
-  ExtractionRequest "1" --> "1" ExtractionResult : produces
-  ExtractionResult "1" *-- "1" ProvenanceRecord : records
-  ExtractionResult "1" *-- "0..*" CoverageWarning : discloses
-  ExtractionResult "1" o-- "0..1" DocumentPayload : yields
-  ExtractionResult "1" o-- "0..1" WorkbookPayload : yields
-  DocumentPayload "1" *-- "0..*" PageSpan : spans
-  DocumentPayload "1" *-- "0..*" SectionArtifact : binds
-  CorpusCacheRun "1" *-- "0..*" CorpusManifestEntry : writes
-  CorpusManifestEntry "0..1" --> "0..1" ExtractionResult : summarizes
-  WorkbookPayload "1" *-- "1..*" Sheet : contains
-  Sheet "1" *-- "0..*" TypedCell : holds
+    ExtractionResult <|-- ExtractionFailure
+    ExtractionResult <|-- Document
+    Document *-- DocumentMetadata
+    DocumentMetadata *-- DeclaredMeta
+    DocumentMetadata *-- ComputedMeta
+    DocumentMetadata *-- GovernanceLabel
+    Document *-- PageRecord
+    Document *-- DocumentPart
+    Document *-- ContentUnit
+    Document *-- ContextAttachment
+    Document *-- EmbeddedArtifact
+    Document *-- StructuredFact
+    Document *-- CoverageGap
+    Document *-- SerializedView
+    DocumentPart o-- ContentUnit
+    DocumentPart o-- DocumentPart
+    ContextAttachment o-- ContentUnit
+    StructuredFact *-- FactSpanBinding
+    ContentUnit <|-- TextUnit
+    ContentUnit <|-- GridUnit
+    ContentUnit <|-- DataVisualUnit
+    ContentUnit <|-- FormulaUnit
+    ContentUnit <|-- RecordTreeUnit
+    ContentUnit <|-- ExternalOrMediaRef
+    ContentUnit *-- PageRef
+    TextUnit *-- TextSpan
+    GridUnit *-- GridCell
+    GridCell o-- ContentUnit
 ```
 
 ### Term definitions
 
-- **`SourceInput`.** An immutable byte sequence or regular local file captured before digest computation alongside optional caller hints (`mediaTypeHint` and `filenameHint`) and its SHA-256 hash.
-- **`ExtractionRequest`.** Caller invocation pairing one `SourceInput` with one `ExtractionMode`, one `CallerProfile` (`profile`), and one `ExtractionBudget`.
-- **`ExtractionMode`.** Target output format selection: raw decoded text, normalized plain text, reading-order plain text, structured Markdown, structured workbook cells, or main-article extraction with metadata.
-- **`CallerProfile`.** Caller policy parameters controlling open-world behavior pending `OPD-1` through `OPD-7`: raw XML enablement, HTML sniffing over `text/plain`, zero-text visual outcome policy (`fail_on_empty`, `allow_empty_success`, or `allow_needs_ocr`), output truncation mode, and PDF representation format.
-- **`ExtractionBudget`.** Caller-configurable hard limits on raw input bytes, archive entry count and expansion, workbook sheet and cell counts, decoded PDF stream bytes, optional output bytes, and execution deadline.
-- **`ExtractionResult`.** Complete immutable return object combining one `OutcomeStatus`, one `ProvenanceRecord`, zero or more `CoverageWarning` items, and at most one `DocumentPayload` or `WorkbookPayload`.
-- **`OutcomeStatus`.** Immutable per-run classification chosen from four values: `succeeded`, `partial`, `needs_ocr`, and `failed`.
-- **`ProvenanceRecord`.** Immutable metadata identifying the extractor code, active backend versions, mode and profile, effective budget fingerprint, and output contract version.
-- **`CoverageWarning`.** Structured disclosure naming warning severity, code, location, and detail for omitted, truncated, fallback-decoded, or raster-obscured elements.
-- **`DocumentPayload`.** Extracted UTF-8 text or Markdown payload alongside optional metadata (`documentTitle`, `resolvedEncoding`, `author`, `publishedDate`), physical `PageSpan` entries, and `SectionArtifact` bindings.
-- **`PageSpan`.** Attribution mapping one 1-based physical PDF page number to its `utf8StartByte` and `utf8EndByte` offsets inside extracted UTF-8 bytes, usability flag, and issue reason when degraded.
-- **`SectionArtifact`.** Explicit structural link binding one logical DOCX section index and its UTF-8 byte slice (`utf8StartByte`, `utf8EndByte`) covering that section's paragraphs and tables to its active headers and footers.
-- **`WorkbookPayload`, `Sheet`, and `TypedCell`.** Typed spreadsheet extraction structures preserving workbook metadata and calendar (`1900` versus `1904`), ordered worksheet metadata, and cell-level formulas, cached values, data types, number formats, and raw date serials.
-- **`CorpusCacheRun` and `CorpusManifestEntry`.** One synchronous CLI directory run producing verified cache outputs and `conversion-manifest.json` rows indexing every regular or rejected source (`sourcePath`, `sourceSha256`, `outputPath`, and `entryStatus`, plus incremental cache reuse metadata if selected under `OPD-6`).
+| Concept | Definition and Core Properties | Key Invariants |
+| :--- | :--- | :--- |
+| **`ExtractionResult` and `ExtractionFailure`** | Root return union for every extraction call: either an admitted `Document` or a terminal `ExtractionFailure` carrying typed `failureCode`, human diagnostic `detail`, and available `partialMetadata`. | Terminal rejections never emit primary body units or synthetic error prose. |
+| **`Document`** | Single-hop aggregate representing one admitted source payload, holding parts, content units, orthogonal pages, structured attachments, embedded artifacts, facts, gaps, metadata, and views. | Never parses embedded child documents recursively inside one extraction call. |
+| **`PageRecord` and `PageRef`** | Orthogonal physical pagination layer (`pageNumber`, `pageKind`, `usable`, `rasterAreaRatio`) linked via ordered `PageRef` coordinates from logical `ContentUnit`s. | Separates physical page breaks (such as tables or clauses spanning pages) from logical hierarchy. |
+| **`DocumentPart`** | Logical or landmark container (`partKind`: `document_body`, `article_main`, `navigation_or_chrome`, `header_banner`, `footer_banner`, `sidebar_or_aside`, `section`, `slide`, `worksheet`, `master_or_layout`, `shadow_root`, `noscript_fallback`, `ssr_hidden_payload`, `container`, `page_canvas`) carrying `orderIndex`, `displayLabel`, `visibility`, and `layoutMode`. | Preserves zero-slide decks, `show="0"` hidden slides, 3 XLSX sheet states (`visible`, `hidden`, `very_hidden`), HTML landmark chrome classification, and author display labels independently of storage order. |
+| **`ContentUnit`** | Ordered union of six atomic shapes (`TextUnit`, `GridUnit`, `DataVisualUnit`, `FormulaUnit`, `RecordTreeUnit`, `ExternalOrMediaRef`) owned by a `DocumentPart`, `ContextAttachment`, or parent `GridCell`. | Every admitted non-structural block has exactly one deterministic parent container or cell in reading order. |
+| **`TextUnit` and `TextSpan`** | Prose headings, paragraphs, list items, code blocks, or blockquotes decomposed into formatted spans (`bold`, `italic`, `underline`, `strike`, `superscript`, `subscript`, color highlight, passive `targetUri`, `revisionKind`). | `w:del` and PDF `StrikeOut` text remain flagged and never enter clean primary body flow unattributed. |
+| **`GridUnit` and `GridCell`** | Unified tabular container for prose tables (`DOCX`, `PPTX`, `HTML`, `PDF`) and spreadsheet worksheets (`XLSX`), recording cell presence (`populated`, `empty`, `span_covered`), unexecuted formula literal, value type, format pattern, display text, display basis, workbook epoch, and ordered `nestedUnits`. | Never drops nested tables inside cells silently and never collapses distinct formulas, unrendered locales, or `"Not Applicable"` strings into ambiguous blanks or trailing empty ranges. |
+| **`DataVisualUnit` and `FormulaUnit`** | Visual entities (raster images, grouped PNG+SVG icon pairs, scalable chart metadata with `categoriesJson` and `seriesJson`, diagrams) and non-raster math (`OMML`, `MathML`, readable text fallback). | Co-located SVG and PNG assets sharing placement group into one visual unit instead of inflating omissions. SmartArt and unattached connectors trigger topology gaps. |
+| **`RecordTreeUnit` and `ExternalOrMediaRef`** | Structured semi-tabular or XML markup trees (`RecordTreeUnit`) and passive anchor references (`ExternalOrMediaRef`: content `iframe`, media link, tracking marker). | `doc-extract` never follows, fetches, or renders any external URI. |
+| **`ContextAttachment`** | Section-scoped or element-scoped peripheral container (`header`, `footer`, `footnote`, `endnote`, `speaker_notes`, `master_chrome`, `comment`, `unit_qualifier`) anchored by `targetKind`, `targetId`, `parity`, and `inherited` flag, holding ordered structured `ContentUnit`s (prose, spans, tables, and visuals). | DOCXs resolve headers and footers per section with full tabular fidelity even when internal archive filenames use inverted ordering (`header2.xml` on Section 1). |
+| **`EmbeddedArtifact`** | Single-hop descriptor anchored by `anchorKind` (`document`, `part`, `unit`) and `anchorId` for nested OOXML workbooks or documents (`word/embeddings/`), PDF `/EmbeddedFiles`, HTML `<iframe srcdoc>`, or ESEF ZIP members (`locatorPath`, `semanticRole`, `sniffedMediaType`, `byteSize`, `sha256Digest`, `extractable`). | Works identically on zero-unit `container` archives (`zip_esef`) and inline unit attachments. Every extractable child pairs with a `CoverageGap(embedded_document_not_expanded)`. |
+| **`StructuredFact` and `FactSpanBinding`** | Overlay binding iXBRL facts (`nonFraction` or `nonNumeric`), `conceptName`, `contextRef`, `unitRef`, `scalePower10`, negative `signAttr`, `formatSpec` (such as `ixt:fixed-zero`), and `isHidden` across ordered `FactSpanBinding`s (`sequenceIndex`, `unitId`, `cellId`, `startOffset`, `endOffset`). | Captures arbitrary multi-block `continuation` chains accurately and disambiguates multiple inline facts sharing one paragraph or table cell while excluding `<ix:exclude>` subtrees. |
+| **`CoverageGap`** | Machine-readable omission, degradation, suppression summary, or limit notification (`gapCategory`, `gapCode`, `impact`, target ID, optional area ratio or count). | Replaces synthetic body strings (`"[No text extracted]"` is banned from primary text). Always flags unique inline body-flow rasters and `StrikeOut` annotations regardless of page area while consolidating repetitive micro-assets. |
+| **`DocumentMetadata`** | Strict partition of untrusted author `DeclaredMeta` (title, creators, published date, canonical URL, charset, passive JSON-LD), extractor `ComputedMeta` (digests, resolved charset, encryption state, format disagreement, staleness warnings), and enterprise `GovernanceLabel` records. | Author claims (such as stale `app.xml` slide counts or misleading `<dimension>` bounds) never overwrite extractor-measured reality. |
+| **`SerializedView`** | Consumer-selectable text projection (`canonical_structured`, `plain_reading_order`, `markdown`, `primary_article`) carrying `coordinateBasis` (`utf8_bytes` or `unicode_codepoints`), excluding synthetic framing from `sourceContentSpans` and aligned `pageExtents`. | Byte spans never split multi-byte UTF-8 characters. `plain_reading_order` omits Markdown markers (`#`, `**`). `primary_article` filters HTML chrome (`navigation_or_chrome`, headers, footers, asides) via deterministic landmark and density rules. |
+
+### Format-to-Model mapping across supported formats
+
+| Format | `DocumentPart` Kinds | Primary `ContentUnit` Kinds | `ContextAttachment` and Overlays | `EmbeddedArtifact` Sources |
+| :--- | :--- | :--- | :--- | :--- |
+| **PDF** | `document_body`, `page_canvas` (linked to `PageRecord`) | `TextUnit`, `GridUnit`, `DataVisualUnit`, `FormulaUnit`, `ExternalOrMediaRef` | `comment`, `unit_qualifier`, `StrikeOut` and redaction overlays in `CoverageGap` | PDF `/EmbeddedFiles` specs |
+| **DOCX** | `document_body`, `section` | `TextUnit`, `GridUnit` (nested cell `ContentUnit`s), `DataVisualUnit`, `FormulaUnit` (OMML) | Section-scoped `header`, `footer` (6 parity slots plus `inherited`, with nested tables), `footnote`, `endnote`, `comment`, `w:ins` and `w:del` spans | `word/embeddings/*`, linked external `.rels` flagged passive |
+| **PPTX** | `slide` (`visible` or `hidden`), `master_or_layout` | `TextUnit` (color and underline spans), `GridUnit`, `DataVisualUnit` (grouped PNG+SVG, native chart series), `FormulaUnit` | `speaker_notes`, `master_chrome` (deduplicated from slide flow), `comment` | `ppt/embeddings/*.xlsx` (chart backing workbooks), embedded media |
+| **XLSX** | `worksheet` (`visible`, `hidden`, `very_hidden`) | `GridUnit` with full `GridCell` fidelity (formulas, types, formats, epochs) | Legacy cell comments and threaded comments anchored to `GridCell`, `header` and `footer` page setup | Embedded OLE objects or external workbook links (passive) |
+| **HTML, XHTML, and iXBRL** | `document_body`, `article_main`, `navigation_or_chrome`, `shadow_root`, `noscript_fallback`, `ssr_hidden_payload`, `page_canvas` (`pdf2htmlEX`) | `TextUnit`, `GridUnit`, `DataVisualUnit`, `FormulaUnit` (MathML), `ExternalOrMediaRef` | `StructuredFact` with `FactSpanBinding`s, passive JSON `declared` metadata and author or publication tags | `<iframe srcdoc>` payloads |
+| **ESEF ZIP container** | `container` (single-hop member list only) | Zero synthetic body text and optional `RecordTreeUnit` package manifest summary | Declared package report entrypoints vs `viewer_wrapper` flags | Canonical `.xhtml` or `.html` reports, taxonomy files, `*_viewer.html` |
+| **XML and Plain Text** | `document_body` | `RecordTreeUnit` (XML), `TextUnit` (UTF-8 plain text) | Declared XML root and encoding attributes | External XML links recorded passive without resolution |
+
+### Single-hop caller-pull symmetry across containers
+
+To eliminate recursive complexity and data loss uniformly across formats, `doc-extract` applies the identical flat contract wherever one container encloses another extractable artifact:
+
+| Nested Artifact Case | Hop-1 Output in `Document` | Hop-1 `CoverageGap` Emitted | Caller-Pull Action via `extract_member_bytes` |
+| :--- | :--- | :--- | :--- |
+| Embedded Excel workbook inside DOCX or PPTX chart | `DataVisualUnit` extracts native XML series plus `EmbeddedArtifact` anchored to slide or unit (`anchorKind = unit`) | `embedded_document_not_expanded` (on attachment unless XML series unavailable, flagged clearly) | Caller requests raw `.xlsx` bytes by `artifactId` and runs hop-2 `doc-extract` on bytes |
+| ESEF ZIP archive containing `.xhtml` and `*_viewer.html` | `Document` with `container` part enumerating members as `EmbeddedArtifact`s (`anchorKind = part`) tagging `canonical_report` vs `viewer_wrapper` | `embedded_document_not_expanded` across extractable report entries | Caller extracts canonical report member bytes and passes raw bytes to hop-2 `doc-extract` |
+| PDF `/EmbeddedFiles` attachment | Extracted host PDF units plus anchored `EmbeddedArtifact` descriptor | `embedded_document_not_expanded` with attachment metadata and SHA-256 | Caller pulls embedded bytes if policy allows recursive inspection |
+| HTML `<iframe srcdoc="...">` content frame | Host DOM extracted plus anchored `ExternalOrMediaRef` and `EmbeddedArtifact` | `embedded_document_not_expanded` (referencing inline sub-document digest) | Caller pulls normalized `srcdoc` UTF-8 bytes and passes to hop-2 `doc-extract` as HTML |
+
+```mermaid
+flowchart TD
+    In["Raw bytes or verified regular file path"] --> Admit["Normative Table 1: Sniff signature, validate security caps and encoding"]
+    Admit -->|Rejected input| Fail["Return ExtractionFailure: unsupported, locked, unsafe, or malformed"]
+    Admit -->|Admitted single package or doc| Extract["Build flat Document parts, units, attachments, facts, and gaps"]
+    Extract --> Classify["Normative Table 2: Classify yield under escalation and empty-static policies"]
+    Classify -->|Unusable under fail_on_unusable| FailUnusable["Return ExtractionFailure: unusable strict mode"]
+    Classify -->|usable, partial, needs_ocr, or needs_render| Return["Return Document with SerializedViews and EmbeddedArtifact refs"]
+    Return --> Pull["Caller optionally invokes extract_member_bytes for explicit hop 2"]
+```
 
 ## Functional and quality requirements
 
-### A. Input admission, format dispatch, and untrusted-input bounds
+### Admission, safety, and format dispatch
 
-- **REQ-001-001.** `doc-extract` must accept both in-memory bytes (with optional declared media type and filename hints) and filesystem paths. When given a filesystem path, it must capture source bytes cleanly from regular files without following symlinks, fail closed on symlinks, directories passed as single files, named pipes, sockets, and device nodes, and compute the source SHA-256 digest from the exact captured bytes passed to extraction.
-- **REQ-001-002.** `doc-extract` must resolve document format deterministically from caller hints, byte signatures, container members, and caller policy flags (`raw_xml_allowed` and `html_sniff_overrides_plain_text`) strictly per the Normative Format Admission and Dispatch Decision Table below. Incompatible declarations (such as `application/pdf` lacking a `%PDF-` signature or HTML lacking ZIP signatures declared as `docx`) must fail closed with `reject_conflict`. Non-conflicting HTML fragments (`<p>Notice</p>`) and XML-prefixed XHTML declared as HTML must dispatch as HTML cleanly. Generic `application/octet-stream` hints must dispatch by detected signature and emit an advisory generic-hint notice.
-- **REQ-001-003.** `doc-extract` must fail closed with structured diagnostics on encrypted archives or PDFs, legacy binary Office files (`.doc`, `.xls`, and `.docm` macro-enabled packages or OLE and VBA payloads even when renamed), malformed containers, and unsupported binary formats rather than guessing or returning silent empty success.
-
-#### Normative format admission and dispatch decision table (Priority 3 view)
-
-Wildcard `*` means any allowed value of that input column leaves the outcome unchanged. Input `declared_hint` splits omitted hints (`absent`) from `application/octet-stream` (`generic_octet`), plain text (`plain_text`), XML (`xml_declared`), HTML or XHTML (`html_or_xhtml`), `pdf`, `docx`, `xlsx`, generic `zip_container`, and unknown or unsupported declarations (`unsupported_declared`). Input `byte_signature` classifies raw payload bytes into `empty_bytes` (`0` bytes), binary signatures (`pdf`, `zip_docx`, `zip_xlsx`, `zip_esef`, `zip_other_or_corrupt`, `control_or_legacy_binary`), `html_or_xhtml`, `xml_markup` (`<?xml` or tag prefix not matched as HTML), and `utf_text` (valid non-control UTF text without binary headers, including HTML fragments served under `text/html`). Caller flags `raw_xml_allowed` (`true` for raw `.xml` corpus reading, `false` when standalone XML is rejected) and `html_sniff_overrides_plain_text` (`true` when untrusted HTTP text responses starting with HTML tags dispatch as HTML) resolve policy differences without overloading outputs. Hit policy `Unique` guarantees zero overlaps and zero gaps.
-
-<!-- decision-table: hit_policy=unique; inputs=declared_hint:enum(absent, generic_octet, plain_text, xml_declared, html_or_xhtml, pdf, docx, xlsx, zip_container, unsupported_declared), byte_signature:enum(empty_bytes, pdf, zip_docx, zip_xlsx, zip_esef, zip_other_or_corrupt, html_or_xhtml, xml_markup, utf_text, control_or_legacy_binary), raw_xml_allowed:bool, html_sniff_overrides_plain_text:bool; outputs=dispatch_action, advisory_hint_notice -->
-
+<!-- decision-table: hit_policy=unique; inputs=declared_hint:enum(absent, generic_octet, plain_text, xml_declared, html_or_xhtml, pdf, docx, pptx, xlsx, zip_container, unsupported_declared), byte_signature:enum(empty_bytes, pdf, zip_docx, zip_pptx, zip_xlsx, zip_esef, zip_other_or_corrupt, html_or_xhtml, xml_markup, utf_text, control_or_legacy_binary), raw_xml_allowed:bool, html_sniff_overrides_plain_text:bool; outputs=dispatch_action, advisory_hint_notice -->
 | declared_hint | byte_signature | raw_xml_allowed | html_sniff_overrides_plain_text | dispatch_action | advisory_hint_notice |
-| --- | --- | --- | --- | --- | --- |
-| unsupported_declared | * | * | * | reject_unsupported | false |
-| != unsupported_declared | control_or_legacy_binary | * | * | reject_unsupported | false |
-| != unsupported_declared | zip_other_or_corrupt | * | * | reject_unsupported_or_corrupt | false |
-| {pdf, docx, xlsx, zip_container} | empty_bytes | * | * | reject_corrupt_empty | false |
-| {absent, plain_text, xml_declared, html_or_xhtml} | empty_bytes | * | * | dispatch_empty_by_hint | false |
-| generic_octet | empty_bytes | * | * | dispatch_empty_by_policy | true |
-| {pdf, absent} | pdf | * | * | dispatch_pdf | false |
-| generic_octet | pdf | * | * | dispatch_pdf | true |
-| {plain_text, xml_declared, html_or_xhtml, docx, xlsx, zip_container} | pdf | * | * | reject_conflict | false |
-| {docx, zip_container, absent} | zip_docx | * | * | dispatch_docx | false |
-| generic_octet | zip_docx | * | * | dispatch_docx | true |
-| {plain_text, xml_declared, html_or_xhtml, pdf, xlsx} | zip_docx | * | * | reject_conflict | false |
-| {xlsx, zip_container, absent} | zip_xlsx | * | * | dispatch_xlsx | false |
-| generic_octet | zip_xlsx | * | * | dispatch_xlsx | true |
-| {plain_text, xml_declared, html_or_xhtml, pdf, docx} | zip_xlsx | * | * | reject_conflict | false |
-| {zip_container, absent} | zip_esef | * | * | dispatch_esef_zip | false |
-| generic_octet | zip_esef | * | * | dispatch_esef_zip | true |
-| {plain_text, xml_declared, html_or_xhtml, pdf, docx, xlsx} | zip_esef | * | * | reject_conflict | false |
-| {html_or_xhtml, xml_declared, absent} | html_or_xhtml | * | * | dispatch_html | false |
-| generic_octet | html_or_xhtml | * | * | dispatch_html | true |
-| plain_text | html_or_xhtml | * | true | dispatch_html | true |
-| plain_text | html_or_xhtml | * | false | dispatch_text | false |
-| {pdf, docx, xlsx, zip_container} | html_or_xhtml | * | * | reject_conflict | false |
-| html_or_xhtml | xml_markup | * | * | dispatch_html | false |
-| {absent, plain_text, xml_declared} | xml_markup | true | * | dispatch_xml_text | false |
-| generic_octet | xml_markup | true | * | dispatch_xml_text | true |
-| {absent, generic_octet, plain_text, xml_declared} | xml_markup | false | * | reject_raw_xml_disabled | false |
-| {pdf, docx, xlsx, zip_container} | xml_markup | * | * | reject_conflict | false |
-| html_or_xhtml | utf_text | * | * | dispatch_html | false |
-| {absent, plain_text} | utf_text | * | * | dispatch_text | false |
-| generic_octet | utf_text | * | * | dispatch_text | true |
-| {xml_declared, pdf, docx, xlsx, zip_container} | utf_text | * | * | reject_conflict | false |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| unsupported_declared | * | * | * | reject_unsupported_hint | reject_declared_format |
+| absent, generic_octet, plain_text, xml_declared, html_or_xhtml, pdf, docx, pptx, xlsx, zip_container | empty_bytes | * | * | reject_empty_input | failure_diagnostic |
+| absent, generic_octet, plain_text, xml_declared, html_or_xhtml, pdf, docx, pptx, xlsx, zip_container | control_or_legacy_binary | * | * | reject_binary_or_corrupt | failure_diagnostic |
+| absent, generic_octet, plain_text, xml_declared, html_or_xhtml, pdf, docx, pptx, xlsx, zip_container | zip_other_or_corrupt | * | * | reject_non_document_archive | failure_diagnostic |
+| absent, generic_octet, pdf | pdf | * | * | extract_pdf | no_advisory_notice |
+| plain_text, xml_declared, html_or_xhtml, docx, pptx, xlsx, zip_container | pdf | * | * | extract_pdf | record_hint_mismatch |
+| absent, generic_octet, docx, zip_container | zip_docx | * | * | extract_docx | no_advisory_notice |
+| plain_text, xml_declared, html_or_xhtml, pdf, pptx, xlsx | zip_docx | * | * | extract_docx | record_hint_mismatch |
+| absent, generic_octet, pptx, zip_container | zip_pptx | * | * | extract_pptx | no_advisory_notice |
+| plain_text, xml_declared, html_or_xhtml, pdf, docx, xlsx | zip_pptx | * | * | extract_pptx | record_hint_mismatch |
+| absent, generic_octet, xlsx, zip_container | zip_xlsx | * | * | extract_xlsx | no_advisory_notice |
+| plain_text, xml_declared, html_or_xhtml, pdf, docx, pptx | zip_xlsx | * | * | extract_xlsx | record_hint_mismatch |
+| absent, generic_octet, zip_container | zip_esef | * | * | extract_esef_inventory | no_advisory_notice |
+| plain_text, xml_declared, html_or_xhtml, pdf, docx, pptx, xlsx | zip_esef | * | * | extract_esef_inventory | record_hint_mismatch |
+| absent, generic_octet, html_or_xhtml | html_or_xhtml | * | * | extract_html_or_xhtml | no_advisory_notice |
+| plain_text | html_or_xhtml | * | true | extract_html_or_xhtml | record_hint_mismatch |
+| plain_text | html_or_xhtml | * | false | extract_plain_text | treat_html_as_plain_text |
+| xml_declared, pdf, docx, pptx, xlsx, zip_container | html_or_xhtml | * | * | extract_html_or_xhtml | record_hint_mismatch |
+| absent, generic_octet, xml_declared | xml_markup | true | * | extract_xml_markup | no_advisory_notice |
+| plain_text, html_or_xhtml, pdf, docx, pptx, xlsx, zip_container | xml_markup | true | * | extract_xml_markup | record_hint_mismatch |
+| absent, generic_octet, plain_text, xml_declared, html_or_xhtml, pdf, docx, pptx, xlsx, zip_container | xml_markup | false | * | reject_raw_xml_disabled | failure_diagnostic |
+| absent, generic_octet, plain_text | utf_text | * | * | extract_plain_text | no_advisory_notice |
+| xml_declared, html_or_xhtml | utf_text | * | * | extract_plain_text | record_hint_mismatch |
+| pdf, docx, pptx, xlsx, zip_container | utf_text | * | * | reject_signature_mismatch | binary_container_expected |
 
-- **REQ-001-004.** `doc-extract` must enforce caller-configurable fail-closed bounds across every stage:
-  - Raw input byte caps prior to format parsing.
-  - Archive safety: maximum entry count, actual streamed per-member and cumulative decompressed byte limits, maximum compression expansion ratio, duplicate-entry rejection across case-folded normalized names, symlink-entry rejection, encrypted-entry rejection, nested-archive rejection, and member path checks rejecting empty names, NUL bytes, leading slashes, drive prefixes, and parent-directory traversal (`..`).
-  - XML and HTML DTD safety: disabling external DTD loading, external entity expansion, network resolution, and huge XML trees across all parsers. Reject `DOCTYPE` declarations and `TargetMode="External"` relationships inside OOXML archives (`DOCX`, `XLSX`) and untrusted standalone XML paths, while allowing standard HTML5 and compliant XHTML `<!DOCTYPE html>` preambles during HTML, XHTML, and ESEF extraction (`REQ-001-009`, `REQ-001-010`) with entity and network access disabled. Passive hyperlinks in content remain inert and unfollowed.
-  - Workbook safety: worksheet count bounds (`maxWorkbookSheets`), visited-cell bounds (`maxVisitedCells`) covering populated cells beyond declared sheet dimensions, and rejection of inconsistent row or cell coordinates.
-  - PDF resource safety: cumulative decoded-stream byte limits (`maxDecodedPdfBytes`, including object streams), stream-filter allowlists rejecting unqualified filters, and monotonic execution deadlines (`deadlineSeconds`) verified before and during page processing.
-  - Caller output byte caps (`maxOutputBytes`): when configured, exceedances must fail closed (`failed` with a size-limit diagnostic) by default, and clip output cleanly with an explicit truncation warning (`partial`) only when caller-selected truncation mode is enabled.
-- **REQ-001-005.** For HTML, XHTML, and plain text, `doc-extract` must resolve character encoding deterministically from caller-declared media type charset, bounded leading `<meta>` charset declarations, strict UTF-8 decoding, and permitted single-byte fallback (`cp1252`, disclosed in `CoverageWarning`). It must reject UTF-16 and UTF-32 multi-byte sniffing traps cleanly and handle invalid or unrecognized charset labels deterministically without raising unhandled codec lookup exceptions.
+- **REQ-001-001.** *Single-document entry and determinism.* `doc-extract` shall expose an offline Python extraction API accepting either raw input bytes (with optional `declared_hint`, filename hint, and source capture context such as `browser_rendered_dom`) or a validated single regular file path while atomically refusing symbolic links, directories, FIFOs, sockets, and blocking special files without following links or blocking on open, alongside the thin single-file CLI entry point (`src/doc_extract/cli.py`), producing byte-for-byte deterministic structures, IDs, digests, and serialized views across repeat runs with zero corpus walking, manifests, caches, wall-clock timestamps, or random identifiers.
+- **REQ-001-002.** *Resource budgets and context-aware parsing security guards.* Before full extraction, every code path shall enforce configurable hard limits: maximum input byte size, maximum uncompressed ZIP payload and compression-ratio thresholds measured by counting actual decoded stream bytes (ignoring untrusted ZIP header lengths), maximum archive entry count, strict archive path normalization (rejecting `..` segments, absolute or drive-prefixed paths, NUL bytes, symlink entries, and case-insensitive duplicates), cumulative PDF decoded stream bounds covering object streams alongside text and structure stream filter allowlists scoped exclusively to streams decoded during text extraction (inspecting undecoded raster XObject dictionary metadata without decompressing image pixel streams so scanned pages still classify `needs_ocr`), and spreadsheet bounds ignoring inflated worksheet `<dimension>` headers. For XML and OOXML safety, OOXML parts and standalone generic XML (`xml_markup`) shall reject any `<!DOCTYPE>` declaration outright, whereas HTML and XHTML (`html_or_xhtml`, including valid ESEF iXBRL reports starting with `<!DOCTYPE html...>`) shall permit standard document type prologs while strictly disabling external entity resolution, external DTD fetching, network access, and inline custom entity expansions.
+- **REQ-001-003.** *Magic-byte sniffing, `zip_esef` qualification, and hint disagreement reporting.* Format selection shall follow Normative Table 1 after scanning past leading BOMs, whitespace, comments, or XML declarations when identifying HTML and XML. Non-OOXML ZIP containers qualify as `zip_esef` exclusively when valid package entries contain ESEF package manifests (`META-INF/reports.xml`, `META-INF/taxonomyPackage.xml`) or primary `.xhtml` or `.html` report files alongside schema or linkbase entries (`extract_esef_inventory`), whereas uncorrupted or corrupt non-OOXML, non-ESEF archives (`zip_other_or_corrupt`) fail closed (`reject_non_document_archive`). Raw unstripped HTTP gzip streams (`\x1f\x8b`) classify as `control_or_legacy_binary` and fail closed so HTTP transport decoding stays cleanly outside `doc-extract`. Whenever `byte_signature` differs from `declared_hint` on an admitted document, `DocumentMetadata.computed` shall record `formatDisagreement` (`declaredHint`, `sniffedFormat`), while legacy binary office files (`.doc`), macro-enabled office archives (`.docm`, `.pptm`, `.xlsm`), and mismatched binary-container claims backed by plain-text error pages fail closed.
+- **REQ-001-004.** *PDF encryption admission vs user-lock rejection.* PDFs with no encryption and PDFs carrying `/Encrypt` dictionaries where an empty user password unlocks content (`encryptionState = owner_permissions_only`) shall be admitted cleanly with `encryptionState` recorded in provenance. PDFs requiring a non-empty user password (`user_password_locked`), encrypted containers, or rights-managed packages shall fail closed with `ExtractionFailure`.
+- **REQ-001-005.** *Strict encoding decode-fallthrough and anti-spoofing.* Plain text inputs failing strict UTF-8 decoding shall fail closed rather than substituting `\ufffd`. HTML, XHTML, and XML inputs shall walk candidates strictly with `errors="strict"` in order: HTTP `Content-Type` charset parameter, byte order mark, document `<meta>` or XML declaration, strict `UTF-8`, then single-byte fallback (such as Windows-1252) solely when interleaved UTF-16 and UTF-32 byte patterns are absent. When a higher-priority narrow declaration fails strict decoding (such as `us-ascii` containing UTF-8 `£`), decoding falls through to the next strict candidate while recording every mismatch without silent replacement characters. Un-BOMed NUL-byte streams and UTF-16 or UTF-32 byte patterns paired with incompatible narrow 8-bit charset declarations shall fail closed (`invalid_encoding`), with an optional strict policy mode rejecting BOM-prefixed UTF-16 and UTF-32 inputs uniformly when required by hardened gateways.
 
-```mermaid
-flowchart TD
-  Start([Receive SourceInput and ExtractionRequest]) --> RegCheck{Valid byte buffer or regular non-symlink file?}
-  RegCheck -->|No: symlink, special file, or missing| FailAdm[Outcome: failed with admission error]
-  RegCheck -->|Yes| SigCheck{Format signature and safety bounds valid?}
-  SigCheck -->|No: conflict, encrypted, legacy, or cap hit| FailSaf[Outcome: failed with safety or conflict detail]
-  SigCheck -->|Yes| RunPath[Run single selected extractor path before deadline]
-  RunPath --> PathOk{Completed within resource and time budget?}
-  PathOk -->|No: timeout, corruption, or filter error| FailRun[Outcome: failed without silent parser fallback]
-  PathOk -->|Yes| StateSplit{Digital usable text and raster page status?}
-  StateSplit -->|Digital non-raster text complete, zero raster gaps| OmissionCheck{Any omission or truncation present?}
-  StateSplit -->|Digital text mixed with raster pages| OutPartMix[Outcome: partial with page and omission warnings]
-  StateSplit -->|Raster pages only, or sparse raster watermark, no non-raster text| OcrPolicy{Caller zero_text_policy allows needs_ocr?}
-  StateSplit -->|Zero text anywhere and zero raster gaps| EmptyOmit{Any omission or error occurred?}
-  OcrPolicy -->|Yes: allow_needs_ocr| OutOcr[Outcome: needs_ocr with page diagnostics]
-  OcrPolicy -->|No: fail_on_empty or allow_empty_success| FailOcr[Outcome: failed unusable visual or OCR disabled]
-  OmissionCheck -->|Yes| OutPartWarn[Outcome: partial with omission warnings]
-  OmissionCheck -->|No| OutSuccess[Outcome: succeeded with immutable provenance]
-  EmptyOmit -->|Yes| FailOmitEmpty[Outcome: failed with omission and error detail]
-  EmptyOmit -->|No| EmptyPolicy{Caller zero_text_policy allows empty success?}
-  EmptyPolicy -->|Yes: allow_empty_success| OutSuccessEmpty[Outcome: succeeded empty valid input]
-  EmptyPolicy -->|No: fail_on_empty or allow_needs_ocr| OutUnreadable[Outcome: failed unreadable empty input]
-```
+### Structural fidelity across formats
 
-### B. Format fidelity and veracity obligations
+- **REQ-001-006.** *Unified flat document hierarchy and orthogonal pagination.* All extracted content shall map into the generalised `Document` model separating physical pagination (`PageRecord`, `PageRef`) from logical `DocumentPart` containers (`document_body`, `article_main`, `navigation_or_chrome`, `header_banner`, `footer_banner`, `sidebar_or_aside`, `section`, `slide`, `worksheet`, `master_or_layout`, `shadow_root`, `noscript_fallback`, `ssr_hidden_payload`, `container`, `page_canvas`), preserving visibility (`visible`, `hidden`, `very_hidden`), author display labels separately from zero-based order indices, and explicit `layoutMode` without conflating wrapped page breaks with new logical tables or headings.
+- **REQ-001-007.** *Structured section-scoped attachments and parity.* DOCX, PPTX, PDF, and XLSX peripheral structures (`header`, `footer`, `footnote`, `endnote`, `speaker_notes`, `master_chrome`, `comment`, `unit_qualifier`) shall be stored as `ContextAttachment` containers owning ordered `ContentUnit`s (preserving formatting spans, embedded visuals, and nested tables cleanly) linked by exact `targetId`, `parity` (`default`, `first_page`, `even_page`), and `inherited` status, resolving DOCX section associations accurately even when archive part names are numbered inversely across sections while suppressing structural XML separators cleanly.
+- **REQ-001-008.** *Reading order, rich `TextSpan`s, revisions, and math notation.* PDF column sorting, `pdf2htmlEX` kerning spans, and DOCX flow shall reconstruct reading order accurately without repeating enclosing table ancestor text on child cells or merging separate visual columns into cross-column strings. `TextUnit`s shall retain semantic inline `TextSpan` attributes (bold, italic, underline and color emphasis tied to slide or prose styling, links, super and subscripts, `OMML` or `MathML` formulas, `w:ins` and `w:del` revision attribution), deduplicating conditional markup (`AlternateContent`) and excluding `w:del` deleted text and PDF `StrikeOut` annotations from clean default primary views.
+- **REQ-001-009.** *Unified `GridUnit` and spreadsheet veracity.* Prose tables and spreadsheet worksheets shall map into `GridUnit` and `GridCell` structures preserving row and column spans, header markers, nested `ContentUnit`s owned inside table cells without silent dropping, explicit cell presence (`populated`, `empty`, `span_covered`), unexecuted formula strings (`formulaText`) paired with `rawValue`, `valueType`, raw `numberFormat`, `displayText`, `displayBasis` (`formatted`, `raw_fallback`, `unrendered`), and `dateEpoch` (`1900` flagging serial `60` fictitious leap day vs `1904`), omitting unbounded trailing blank cells while keeping explicit sentinel text (`"Not Applicable"`) distinct from empty cells.
+- **REQ-001-010.** *Read-only PPTX slide, chart, and visual fidelity.* Presentation extraction shall traverse visible slides, `show="0"` hidden slides, and zero-slide master and layout templates in order, flattening recursive `<p:grpSp>` shapes cleanly, distinguishing slide-authored shapes from master or layout boilerplate chrome, extracting native XML charts (`chartType`, `categoriesJson`, `seriesJson`) into `DataVisualUnit` alongside attached `.xlsx` `EmbeddedArtifact`s, preserving speaker notes as `ContextAttachment`, deduplicating co-located raster-and-scalable icon pairs into single visuals, and emitting `visual_topology_unextracted` gaps for SmartArt and unattached connectors.
+- **REQ-001-011.** *ESEF and iXBRL structured numeric fidelity.* Inline XBRL markup inside XHTML or HTML shall preserve readable flow while recording aligned `StructuredFact` entries carrying `ixKind` (`nonFraction` or `nonNumeric`), `conceptName`, `contextRef`, `unitRef`, `decimals`, base-10 `scalePower10`, negative `signAttr`, `formatSpec` (explicitly handling fixed-zero formats such as `ixt:fixed-zero`), `isHidden`, and ordered `FactSpanBinding`s (`sequenceIndex`, `unitId`, `cellId`, `startOffset`, `endOffset`) capable of binding long multi-unit `continuation` chains and disambiguating multiple inline facts inside a single unit or cell while isolating `<ix:hidden>` and `<ix:header>` elements from primary prose and excluding `<ix:exclude>` subtrees from fact values.
+- **REQ-001-012.** *Eight-case strictly static HTML+JS taxonomy, landmark roles, and tolerance rules.* Without executing any scripts, HTML extraction shall keep full semantic DOM content in `Document` while classifying HTML landmark `DocumentPart`s (`article_main` vs `navigation_or_chrome`, `header_banner`, `footer_banner`, `sidebar_or_aside`) and handling all eight static scenarios cleanly: (1) preserving React Streaming SSR `<div hidden id="S:*">` payloads linked to `<template id="B:*">` markers while discarding ordinary `[hidden]` UI chrome, (2) classifying `<noscript>` three ways into substantive fallback extraction, `needs_render` JavaScript-gate escalation, or tracking suppression, (3) extracting open declarative (`template[shadowrootmode="open"]`) and pre-serialized open shadow roots while excluding closed (`template[shadowrootmode="closed"]`) or inert `<template>` blocks with omission diagnostics when script-referenced, (4) routing opt-in passive RFC-8259 JSON metadata scripts (`application/ld+json`, framework bootstrap state) solely into declared metadata, (5) separating tracking iframes from content iframes and detaching `srcdoc` attributes, (6) ingesting `browser_rendered_dom` payloads while propagating upstream capture completeness flags, (7) recording obfuscated `data-cfemail` ranges as omission `CoverageGap`s instead of emitting raw scrambled attributes, and (8) stripping `pdf2htmlEX` embedded base64 font and asset bloat cleanly while reconstructing kerning spans and tracking omitted visuals. Where HTML script markers accompany zero static readable units outside chrome, classify conservatively toward `needs_render` rather than accepting a broken shell. Domain-specific consent banners, login gates, paywalls, and empty-search tables remain strictly consumer logic.
 
-- **REQ-001-006.** For plain-text formats (`.txt`, `.md`, `.csv`, `.tsv`, `.json`, and raw `.xml` when enabled), `doc-extract` must extract decoded text deterministically while preserving literal numeric and character data and supporting caller control over line-ending normalization. Valid empty plain-text inputs remain distinguishable from binary or NUL-byte rejections.
-- **REQ-001-007.** For DOCX documents, `doc-extract` must offer caller-selectable normalized plain-text and structured Markdown modes that preserve reading order across paragraphs, direct tables, and nested tables (or emit an explicit loss warning when nested cells cannot be rendered intact without distortion), extract footnotes and endnotes, bind each `SectionArtifact` (`utf8StartByte` to `utf8EndByte`) to its active headers and footers so qualifications such as currency units or provisional status remain attributable to that section's tables and prose, and emit explicit `CoverageWarning` entries for unrepresented constructs (embedded drawings, images, objects, merged-cell approximations, equations, list-numbering approximations, unrecognized document blocks, and tracked changes or comments when excluded under `OPD-3`).
-- **REQ-001-008.** For XLSX workbooks, `doc-extract` must extract structured typed workbook payloads (plus optional caller Markdown rendering) preserving document properties (`docProps/core.xml` creation and modification timestamps when present and `1900` versus `1904` date-system calendar), ordered worksheet names and archive paths, validated cell coordinates (`A1`), raw cell values, literal formula strings paired with cached values when present, value types distinguishing text identifiers (`"00123"`) from numeric values (`123`), explicit number format strings preserving unit and percentage semantics (`5%` distinct from `£0.05`), and raw date serial numbers alongside workbook calendar context so ambiguous `1900`-calendar serials `59` and `60` do not silently collapse onto the same date. Large workbooks must support bounded streaming row iteration without loading unbounded sheets unnecessarily.
-- **REQ-001-009.** For HTML and XHTML documents, `doc-extract` must provide three separated, caller-selected modes alongside decoded page signals (`documentTitle` and `resolvedEncoding`, supporting downstream challenge-title checks without keeping consumer DOM declaration gates inside `doc-extract`):
-  - **Full-document plain text.** Retains all document headings, paragraphs, list items, and tables after removing active script, style, noscript, and inert non-rendered `<template>` blocks, with no boilerplate stripping.
-  - **Full-document Markdown.** Preserves full document structure, headings, links, lists, and tables, extracting visible notice content including open declarative shadow DOM (`<template shadowrootmode="open">`) while excluding inert templates and hidden script blocks and avoiding regulatory disclaimer removal.
-  - **Main-article extraction.** Isolates editorial article body Markdown alongside best-effort normalized metadata (`documentTitle`, `author`, and `publishedDate` omitted cleanly when missing or invalid) while distinguishing absent article body (`None`) from short extracted text.
-- **REQ-001-010.** For ESEF ZIP disclosures, `doc-extract` must apply complete archive and XML entity safety checks (`REQ-001-004`), exclude non-report metadata directories (`META-INF` and `__MACOSX`), select the primary inline-XBRL, XHTML, or HTML report member deterministically (prioritizing report directories deterministically), and apply full-document HTML extraction (`REQ-001-009`).
-- **REQ-001-011.** For born-digital PDFs, `doc-extract` must support caller-selectable text representation profiles tailored to consumer needs: clean reading-order plain text across single-column and multi-column layouts without synthetic Markdown headings or inline error sentinels, page-marked UTF-8 text emitting 1-based physical `PageSpan` records (`utf8StartByte` to `utf8EndByte`) linking every passage to its physical page, and page-headed Markdown. Across profiles, it must detect page extraction errors, empty non-raster pages, and raster-dominated pages, apply the Outcome Classification Decision Table consistently across `zero_text_policy` profiles (`needs_ocr` when OCR diagnostics are requested vs. `failed` when strict OCR-disabled rejection applies), classify mixed digital and raster or mixed digital and empty-page PDFs with usable non-raster text as `partial`, and reject wholly unreadable non-raster zero-text PDFs as `failed`.
+### Caller-pull artifacts, diagnostics, outcomes, and provenance
 
-### C. Determinism, provenance, truthful outcome classification, and failure semantics
+- **REQ-001-013.** *Single-hop `EmbeddedArtifact` and bounded member byte extraction.* Nested OOXML documents or workbooks (`word/embeddings/`, `ppt/embeddings/`), PDF `/EmbeddedFiles`, HTML `<iframe srcdoc>` payloads, and ESEF ZIP archive entries shall never auto-extract recursively inside one call. Instead `doc-extract` shall anchor each member as an `EmbeddedArtifact` (with `anchorKind` supporting `part` or `unit`, locator path, `semanticRole` such as `canonical_report` vs `viewer_wrapper`, `sniffedMediaType`, byte length, and SHA-256 digest), emit `embedded_document_not_expanded`, and provide a bounded read-only member byte extraction capability enforcing the same archive traversal, symlink, encryption, and decompression byte limits defined in `REQ-001-002` for caller-controlled second-hop extraction.
+- **REQ-001-014.** *Granular `CoverageGap`s, decorative aggregation, and non-synthetic diagnostics.* Diagnostics shall live exclusively inside structured `CoverageGap` records (`omission`, `degradation`, `suppression_summary`, `budget_limit`) never injected as placeholder prose such as `"[No text extracted]"`. Every infrequent inline body-flow raster image (such as ~1% area embedded formula graphics with fewer than 5 identical asset repeats) and every text-altering PDF annotation (`StrikeOut` and redaction annotations) shall produce an explicit `omission` `CoverageGap` regardless of page-level scanned-area ratios, favoring conservative reporting over silent formula loss, while high-repetition decorative or micro-tiled visual assets (such as repeated header logos, 1x1 tracking pixels, or tiled signature images sharing identical digests or bounds) consolidate into compact `suppression_summary` records.
 
-- **REQ-001-012.** Given identical source bytes, mode, profile, budget, and extractor version, `doc-extract` must return byte-identical extracted output with zero wall-clock timestamps, locale formatting variance, or random identifiers in extracted text. Every `ExtractionResult` (including post-admission failures) must attach an immutable `ProvenanceRecord` identifying extractor name, active backend versions, mode and profile, effective budget fingerprint, and output contract version for offline replay parity.
-- **REQ-001-013.** `doc-extract` must classify every run into `succeeded`, `partial`, `needs_ocr`, or `failed` strictly per the Normative Outcome Classification Decision Table below. Whenever outcome is not `succeeded`, it must include structured `CoverageWarning` records or page diagnostics naming affected pages, constructs, fallback encodings, or truncation bounds.
+<!-- decision-table: hit_policy=unique; inputs=admission:enum(admitted, safety_or_budget, unsupported_or_locked, malformed_or_conflict), extraction_yield:enum(complete_content, usable_with_gaps, container_inventory_only, raster_only_with_watermark, raster_only_zero_text, dynamic_shell_only, zero_content_static), other_omission_or_truncation:bool, external_escalation_policy:enum(fail_on_unusable, signal_external_needs), empty_static_allowed:bool; outputs=outcome_status, emit_content, diagnostics_required -->
+| admission | extraction_yield | other_omission_or_truncation | external_escalation_policy | empty_static_allowed | outcome_status | emit_content | diagnostics_required |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| safety_or_budget | * | * | * | * | failed_safety_or_budget | suppress_content | failure_diagnostic |
+| unsupported_or_locked | * | * | * | * | failed_unsupported_or_locked | suppress_content | failure_diagnostic |
+| malformed_or_conflict | * | * | * | * | failed_malformed_or_conflict | suppress_content | failure_diagnostic |
+| admitted | complete_content | false | * | * | usable | emit_primary_content | none_required |
+| admitted | complete_content | true | * | * | partial | emit_primary_content | omission_gap_report |
+| admitted | usable_with_gaps | * | * | * | partial | emit_primary_content | omission_gap_report |
+| admitted | container_inventory_only | * | * | * | partial | emit_container_inventory | container_inventory_gap_report |
+| admitted | raster_only_with_watermark, raster_only_zero_text | * | fail_on_unusable | * | failed_unusable | suppress_content | escalation_failure_diagnostic |
+| admitted | raster_only_with_watermark, raster_only_zero_text | * | signal_external_needs | * | needs_ocr | suppress_synthetic_body | ocr_escalation_diagnostic |
+| admitted | dynamic_shell_only | * | fail_on_unusable | * | failed_unusable | suppress_content | escalation_failure_diagnostic |
+| admitted | dynamic_shell_only | * | signal_external_needs | * | needs_render | suppress_synthetic_body | render_escalation_diagnostic |
+| admitted | zero_content_static | false | * | true | usable | emit_primary_content | empty_static_notice |
+| admitted | zero_content_static | true | * | true | partial | emit_primary_content | omission_gap_report |
+| admitted | zero_content_static | * | fail_on_unusable | false | failed_unusable | suppress_content | empty_failure_diagnostic |
+| admitted | zero_content_static | * | signal_external_needs | false | partial | suppress_synthetic_body | empty_static_gap_report |
 
-#### Normative outcome classification decision table (Priority 3 view)
-
-Wildcard `*` means any allowed value of that input column leaves the outcome unchanged. `text_coverage` partitions extracted content and raster inspection into five mutually exclusive states: `usable_without_raster` (usable text obtained, zero raster-dominated pages), `usable_plus_raster_pages` (non-raster digital pages yielded usable text, mixed with one or more raster-dominated pages), `raster_only_with_watermark` (sparse text from raster pages only, zero non-raster usable text), `raster_only_zero_text` (zero extractable text and at least one raster-dominated page), and `zero_text_no_raster` (zero extractable text and zero raster-dominated pages). Structural omissions, blank non-raster pages in multi-page PDFs, page extraction errors, and truncation set `omission_or_truncation` to `true` (`OPD-4` governs whether advisory notes such as `cp1252` fallback or generic `application/octet-stream` hints stay `none_or_advisory_only` or map to `omission_or_truncation = true`). Input `zero_text_policy` encodes caller expectation (`fail_on_empty` for `SecurityEvidence` and `MarketData`, `allow_needs_ocr` for `doc-extract` PDF OCR flagging, and `allow_empty_success` where valid zero-byte plain text or workbooks are accepted). Hit policy `Unique` guarantees zero overlaps and zero gaps.
-
-<!-- decision-table: hit_policy=unique; inputs=admission:enum(admitted, safety_or_budget, unsupported_or_encrypted, malformed_or_conflict), text_coverage:enum(usable_without_raster, usable_plus_raster_pages, raster_only_with_watermark, raster_only_zero_text, zero_text_no_raster), omission_or_truncation:bool, zero_text_policy:enum(fail_on_empty, allow_empty_success, allow_needs_ocr); outputs=outcome_status, emit_content, diagnostics_required -->
-
-| admission | text_coverage | omission_or_truncation | zero_text_policy | outcome_status | emit_content | diagnostics_required |
-| --- | --- | --- | --- | --- | --- | --- |
-| safety_or_budget | * | * | * | failed | false | error_detail |
-| unsupported_or_encrypted | * | * | * | failed | false | error_detail |
-| malformed_or_conflict | * | * | * | failed | false | error_detail |
-| admitted | usable_without_raster | false | * | succeeded | true | none_or_advisory_only |
-| admitted | usable_without_raster | true | * | partial | true | omission_warnings |
-| admitted | usable_plus_raster_pages | * | * | partial | true | page_and_omission_warnings |
-| admitted | raster_only_with_watermark | * | allow_needs_ocr | needs_ocr | true | raster_ocr_diagnostics |
-| admitted | raster_only_with_watermark | * | {fail_on_empty, allow_empty_success} | failed | false | unreadable_or_ocr_disabled_error |
-| admitted | raster_only_zero_text | * | allow_needs_ocr | needs_ocr | false | raster_ocr_diagnostics |
-| admitted | raster_only_zero_text | * | {fail_on_empty, allow_empty_success} | failed | false | unreadable_or_ocr_disabled_error |
-| admitted | zero_text_no_raster | true | * | failed | false | omission_and_error_detail |
-| admitted | zero_text_no_raster | false | allow_empty_success | succeeded | true | none_or_advisory_only |
-| admitted | zero_text_no_raster | false | {fail_on_empty, allow_needs_ocr} | failed | false | unreadable_empty_error |
-
-- **REQ-001-014.** `doc-extract` must execute one deterministic extraction path per format and caller-selected profile. When that path fails validation, hits a resource limit, rejects an unqualified stream filter, or raises a parser error, it must report `failed` with diagnostics and never retry silently using another parser or lossy mode.
-
-### D. Interfaces and dependency isolation
-
-- **REQ-001-015.** `doc-extract` must expose a strictly typed, importable in-process Python package supporting `bytes` and regular `Path` inputs. Calling the library on in-memory `bytes` must execute with zero network requests, zero subprocess launches, and zero filesystem writes.
-- **REQ-001-016.** `doc-extract` must provide a thin `file` CLI command over the library converting one regular file to stdout or a new destination file path, supporting optional structured JSON output carrying provenance, warnings, and page issues, refusing to overwrite existing or symlinked output targets by default, and returning non-zero exit codes on failures.
-- **REQ-001-017.** `doc-extract` must provide a `corpus` CLI command converting a regular local directory tree into verified outputs indexed by `conversion-manifest.json` with consistent schema parity to single-file JSON output (recording provenance, `warnings`, and `page_issues`). It must reject overlapping source and output paths, traverse source trees without following symlinks or special files (recording unsafe tree members as `failed` manifest rows), build updates in an isolated sibling staging area, validate replaceability per the Corpus Target Replaceability Decision Table below before swapping backups, restore prior caches atomically if publish fails, and return exit `0` when all files pass, `1` when any file row fails, and `2` on fatal path, refusal, or publish errors.
-
-#### Normative corpus cache target replaceability decision table (Priority 3 view)
-
-Wildcard `*` means any value of that input column leaves the outcome unchanged. `valid_doc_extract_manifest` is `true` only when the destination holds a regular non-symlink `conversion-manifest.json` whose schema, source digests, and accounted output files verify cleanly. Hit policy `Unique` guarantees zero overlaps and zero gaps.
-
-<!-- decision-table: hit_policy=unique; inputs=dest_is_symlink:bool, dest_exists:bool, dest_is_dir:bool, dest_nonempty:bool, valid_doc_extract_manifest:bool; outputs=allow_staging_swap, exit_status -->
-
-| dest_is_symlink | dest_exists | dest_is_dir | dest_nonempty | valid_doc_extract_manifest | allow_staging_swap | exit_status |
-| --- | --- | --- | --- | --- | --- | --- |
-| true | * | * | * | * | false | exit_2_symlink_refusal |
-| false | false | * | * | * | true | proceed_create_cache |
-| false | true | false | * | * | false | exit_2_not_directory |
-| false | true | true | false | * | true | proceed_replace_empty |
-| false | true | true | true | true | true | proceed_replace_cache |
-| false | true | true | true | false | false | exit_2_foreign_dir_refusal |
-
-```mermaid
-flowchart TD
-  Start([Start corpus CLI with source and output directories]) --> PathsOk{Non-symlink non-overlapping directories?}
-  PathsOk -->|No| ExitFatal[Exit 2: reject invalid or overlapping paths]
-  PathsOk -->|Yes| DestOk{Target absent, empty, or valid doc-extract manifest?}
-  DestOk -->|No: symlink, non-dir, or foreign files| ExitRefuse[Exit 2: refuse to clobber target directory]
-  DestOk -->|Yes| Scan[Walk regular files into temp staging and flag unsafe entries as failed]
-  Scan --> Process[Extract or reuse matching SHA-256 outputs per OPD-6 and write manifest]
-  Process --> Publish{Backup move, staging swap, and verification succeed?}
-  Publish -->|No: publish or verification error| Rollback[Restore backup directory, delete staging, and Exit 2]
-  Publish -->|Yes| CountFails{Any per-file failed rows in manifest?}
-  CountFails -->|Yes| DonePartial[Delete backup, print manifest path, and Exit 1]
-  CountFails -->|No| DoneClean[Delete backup, print manifest path, and Exit 0]
-```
-
-- **REQ-001-018.** Consumers needing only specific formats or profiles must be able to install isolated optional dependency extras without pulling unrelated heavy backends or native binaries. Requesting a format or profile whose optional backend is unavailable must fail closed with an actionable error naming the missing capability.
-- **REQ-001-019.** `doc-extract` must ensure all error logs, exceptions, and diagnostic fields exclude raw document body text excerpts (identifying only filename, error class, code, and physical page or section locator) so sensitive financial or client document contents do not leak into log channels, and must isolate noisy third-party parser logging so structured stdout or JSON streams stay clean.
+- **REQ-001-015.** *Outcome and escalation policy discipline with orthogonal container and empty modes.* Every extraction outcome shall follow Normative Table 2. Because `container_inventory_only` (`zip_esef`) and `empty_static_allowed` (valid zero-slide templates or intentionally blank documents) operate independently from `external_escalation_policy`, strict `fail_on_unusable` gates continue rejecting unreadable scanned PDFs (`needs_ocr`) and dynamic script shells (`needs_render`) while still returning ESEF container inventories cleanly. Burden of proof rests on text sufficiency: raster-dominated pages containing only short repeated watermarks or headers (`raster_only_with_watermark`) classify identically to zero-text scans (`needs_ocr` vs `failed_unusable`), and React Streaming SSR shells containing only placeholder fallback `<template id="B:*">` markers without populated `<div hidden id="S:*">` payloads classify identically to unhydrated JS shells (`dynamic_shell_only`).
+- **REQ-001-016.** *Declared vs computed metadata and governance labels.* `DocumentMetadata` shall strictly isolate untrusted author `DeclaredMeta` (title, creators, published date, canonical URL, declared charset, `PDF` Info and XMP, `OOXML` `core.xml` and `app.xml`, `HTML` `<meta>` and OpenGraph tags, passive JSON metadata) from extractor `ComputedMeta` (SHA-256 digests, extractor versions and profile flags, resolved encoding, unit counts, stale-property warnings when declared slide or word totals conflict with reality or dangling `<p14:sectionLst>` references exist) and enterprise `GovernanceLabel` records (`LabelInfo` properties, sensitivity XML properties).
+- **REQ-001-017.** *Projection independence, visibility filtering, and UTF-8 vs codepoint span accounting.* Core `Document` units shall avoid baking Markdown characters (`#`, `**`) into primary text, projecting deterministically on demand into selectable `SerializedView` profiles (`canonical_structured`, `plain_reading_order`, `markdown`, `primary_article`) where any synthetic structural framing (such as page markers or sheet banners) is separated cleanly from `sourceContentSpans` tracked strictly in either `utf8_bytes` (preserving contiguous non-overlapping page extents and never splitting multi-byte UTF-8 sequences) or `unicode_codepoints`. By default, readable projections (`plain_reading_order`, `markdown`, `primary_article`) exclude `w:del` revisions, `very_hidden` sheets, and `hidden` slides unless explicitly requested, recording suppressed counts in provenance, while `primary_article` filters HTML chrome (`navigation_or_chrome`, header, footer, aside) to serve primary article prose cleanly without mutating the underlying full-DOM `Document`.
+- **REQ-001-018.** *Exhaustive source accounting.* Across every admitted document, substantial source tokens and structures shall account deterministically into extracted `ContentUnit`s, `ContextAttachment`s, `DocumentMetadata`, suppressed non-content classifications (CSS styles, executable JavaScript, tracking pixels, inert templates, XBRL hidden header blocks), `EmbeddedArtifact` entries, or `CoverageGap` items.
+- **REQ-001-019.** *Strictly offline execution and zero active external dereferencing.* All format sniffing, package inspection, metadata reading, and projection passes shall run strictly offline with zero outbound network requests, subprocess launches, or local file reads triggered by URIs, DTD declarations, or external `.rels` links (`TargetMode="External"`).
+- **REQ-001-020.** *Solution-independent specification and consumer boundaries.* Normative requirements specify observable invariants, error policies, resource bounds, and data contracts independent of underlying parsing engines while respecting consumer boundaries over HTTP or browser acquisition, OCR execution, multi-file corpus orchestration, domain admissibility rules, and LLM prompting.
 
 ### Modelling coverage note
 
-Per Preflight modelling rules, this brief includes Conceptual Domain Model (Priority 1), three normative `Unique` Decision Tables for Format Dispatch, Outcome Classification, and Corpus Replaceability (Priority 3), Responsibility Boundary Matrix (Priority 4), Single-Document and Atomic Corpus Flowcharts (Priority 5), and Consumer Traceability Matrix (Supporting). Priority 2 (Statechart) did not trigger because `OutcomeStatus` values are stateless classifications computed per synchronous call and `corpus` cache swaps run as one synchronous command transaction rather than a persistent multi-event entity lifecycle (`OPD-6` covers future crash recovery if incremental state is promoted later). Priority 6 (Sequence) did not trigger because library and CLI execution runs synchronously in one local process.
+All requirements in `REQUIREMENTS-001` are captured across the flat union class model, format mapping, single-hop symmetry table, Normative Tables 1 and 2, and the single-document flow diagram without unmodeled requirements gaps. Normative Tables 1 and 2 specify exhaustive finite input domains checked for complete coverage and zero ambiguity, and no continuous performance curves require algebraic modeling at the requirements stage.
 
-## Observed baseline and consumer traceability (non-governing)
+## Observed baseline and consumer traceability
 
-This section traces inspected source files and measured limits across existing repositories. It records current observations only, not requirements. Three concrete discrepancies exist against proposed obligations above: legacy `agentic-skills` `doc_extract.py` returns `status="success"` on `.docx` files even when structural warnings appear, omits `warnings` in `corpus` manifests (`conversion-manifest.json`), and treats `.html` and `.htm` as raw `utf8-text` while rebuilding every corpus file unconditionally on each run.
+Real consumer implementations and empirically stress-tested fixtures across five source repositories ground every requirement in `REQUIREMENTS-001`:
 
-| Consuming repository and pinned SHA | Inspected files | Observed capabilities and limits | Mapped requirements |
-| --- | --- | --- | --- |
-| `agentic-skills` (`d95b8238`) | `agentic-skills/tools/doc-extract/doc_extract.py`, `agentic-skills/skills/personal-productivity/deck-builder/scripts/extract_docx.py`, `agentic-skills/skills/data-engineering/infer-document-schema/SKILL.md` | CLI-only packaging (`package = false`). Duplicated DOCX reader. `16 MiB` member and `64 MiB` total XML bounds with DTD and entity disabled. Raw `utf8-text` handling on `.html` and `.htm`. PDF `>=50%` single-image `needs-ocr` flag. Full-rebuild atomic `corpus` cache with SHA-256 manifest. | `REQ-001-001`, `REQ-001-004`, `REQ-001-006`, `REQ-001-007`, `REQ-001-011`, `REQ-001-013`, `REQ-001-015`, `REQ-001-016`, `REQ-001-017` |
-| `llm-quant-factory` `MarketData` (`a704734d`) | `MarketData/src/marketdata/fca_nsm/text_extract.py`, `MarketData/src/marketdata/historical_research/lse_reference.py`, `MarketData/src/marketdata/historical_research/notice_inputs.py`, `MarketData/src/marketdata/historical_symbols/snapshot_history.py`, `MarketData/docs/adr/0047-historical-notice-html-parser.md`, `MarketData/docs/adr/0048-historical-notice-pdf-text-extraction.md` | Bounded ESEF ZIP and DOCX part reader (`2,048` entries, `64 MiB` member, `128 MiB` total, duplicate, symlink, traversal, and `DOCTYPE` checks) failing closed on empty HTML or PDF. Three separate `.xlsx` XML readers (two lacking ZIP bounds and `DOCTYPE` guards) reading `docProps/core.xml` creation dates and validating cell coordinates. Pinned `EXTRACTOR_VERSION` replay parity. | `REQ-001-002`, `REQ-001-004`, `REQ-001-007`, `REQ-001-008`, `REQ-001-009`, `REQ-001-010`, `REQ-001-012` |
-| `llm-quant-factory` `SecurityEvidence` (`a704734d`) | `SecurityEvidence/src/security_evidence/gateway/extraction.py`, `SecurityEvidence/src/security_evidence/gateway/pdf_extract.py`, `SecurityEvidence/src/security_evidence/gateway/html_shell.py`, `SecurityEvidence/docs/adr/0021-document-extraction-libraries.md`, `SecurityEvidence/docs/adr/0023-document-conversion-by-format.md`, `SecurityEvidence/docs/design/design-007-single-adaptive-agent-continuity-assessment.md` | Untrusted `bytes` gateway (`32 MiB` PDF and `16 MiB` other raw limits, `8 MiB` ZIP member and `64 MiB` total ZIP bounds, `1,000` entries, `100:1` ratio, `20` sheets, `100,000` cells, `512,000` byte output limit, `64 MiB` decoded PDF stream cap, filter allowlist, monotonic deadlines). Proven XLSX formula, unit, and `1900` date-serial pitfalls plus section-linked DOCX headers and footers (`ADR-0023`). Physical page UTF-8 byte spans, `fail_on_empty` rejection on unreadable PDF and empty HTML, advisory `cp1252-fallback`, and strict single-parser no-fallback rule (`ADR-0023-D1`). | `REQ-001-002`, `REQ-001-003`, `REQ-001-004`, `REQ-001-005`, `REQ-001-007`, `REQ-001-008`, `REQ-001-009`, `REQ-001-011`, `REQ-001-012`, `REQ-001-013`, `REQ-001-014` |
-| `funding-data` (`769cd761`) | `funding-data/backend/src/funding_data/extract/pdf.py`, `funding-data/docs/adr/009-tier3-only-reading-order-text.md`, `funding-data/.planning/spikes/008-pdf-extraction-methods-comparison/REPORT.md` | Multi-column financial PDF reading-order plain text without Markdown headers (`30/30` curated score in `ADR-009`, `238/240` broad 30-bond score in Spike 008 `REPORT.md`). Retained `.txt` reuse by source SHA-256 sidecar (`read_retained_text`). `STANDARDS §6` prohibition on logging extracted text excerpts. | `REQ-001-011`, `REQ-001-012`, `REQ-001-015`, `REQ-001-018`, `REQ-001-019` |
-| `signal-works` (`f8e20e61`) | `signal-works/src/signal_works/content_types/article_download.py` | Main-article Markdown extraction plus normalized `title`, `author`, and `YYYY-MM-DD` publication date (`None` body distinguished from empty string), challenge-title inspection (`documentTitle`), and unknown-charset safe fallback. | `REQ-001-005`, `REQ-001-009`, `REQ-001-015`, `REQ-001-018` |
+1. **`agentic-skills` (`main` @ `d95b8238d0291fa7a7ad6c03f2707a92f1e22276`) and `deck-builder2` (`cleanup-obsolete-material` @ `394a462af80c2f15a837044625fc237c54e79ffc`):**
+   - `agentic-skills/tools/doc-extract/doc_extract.py` and `agentic-skills/skills/data-engineering/infer-document-schema/references/document-extraction.md` currently couple single-file extraction with directory traversal, `conversion-manifest.json`, and corpus swaps (separated cleanly per `REQ-001-001`, leaving `corpus` in `infer-document-schema` and other callers), use POSIX open safeguards (`O_NOFOLLOW`, `O_NONBLOCK`, `S_ISREG`) and strict UTF-8 plain text (`REQ-001-001`, `REQ-001-005`), and rely on `[No text extracted]` placeholders plus XLSX-vs-document schema splits resolved cleanly by `REQ-001-006` and `REQ-001-014`.
+   - `agentic-skills/skills/personal-productivity/deck-builder/scripts/extract_docx.py`, `agentic-skills/skills/personal-productivity/deck-builder/scripts/dump_deck.py`, and stress-tested deck fixtures (`deck-builder2` `observable-work-draft.pptx`, `golden.pptx`, `ebrd-master.pptx`, `handout.docx`) revealed `show="0"` hidden slides, 0-slide masters (`Words=2974`), `golden.pptx` `slide10.xml` display label `'9'`, stale `app.xml` totals (`Slides=14`), 54 PNG+SVG icon pairs, underline-color emphasis tied to legends, SmartArt and `<p:cxnSp>` connectors (`REQ-001-010`, `REQ-001-016`), and `separator` footnote boilerplate in `handout.docx` (`REQ-001-007`).
+
+2. **`llm-quant-factory` `MarketData` (commit `ae8c9cc67813359c862d9b71c79af3d79462e546`, `main` @ `ed8032b7a3a7339054f306aff818be97468f0b02`):**
+   - `MarketData/src/marketdata/fca_nsm/text_extract.py` and `MarketData/docs/adr/0048-historical-notice-pdf-text-extraction.md` must parse raw bytes offline across HTML, PDF, DOCX, XLSX, XML, and ESEF ZIPs. Bronze NSM stress scans across 37,068 HTMLs, 2,062 PDFs, 410 ZIPs, 168 DOCXs, 127 XLSXs, 108 XHTMLs, and 24 XMLs surfaced: `e93c247b...html` actually beginning with `%PDF-`, 55 of 415 extensionless Bronze blobs gzip-wrapped at transport (confirming transport decoding belongs outside `doc-extract`, `REQ-001-003`), 48 of 49 encrypted PDFs opening with empty user password vs 1 locked (`16f84a38...pdf`, driving `REQ-001-004`), 26.6% HTMLs declaring `us-ascii` while carrying raw UTF-8 `£` (`REQ-001-005`), 85.4% carrying Cloudflare `data-cfemail` (`REQ-001-012`), 96% of Ticker RNS announcement `94314ad5...` stored inside React `<div hidden id="S:8">` (`REQ-001-012`), `<noscript>` holding full indexes on `6ix` vs Cloudflare JS gates (`REQ-001-012`), 8,078 `ixt*:fixed-zero` converts and `scale="6" sign="-"` facts in iXBRL `051a2c61...zip` plus 3,817-fragment `ix:continuation` (`REQ-001-011`), ESEF ZIP `39d14aa8...zip` bundling canonical HTML plus viewer wrappers (`REQ-001-013`), fixed-canvas `pdf2htmlEX` archives up to 363.9 MB (`bd045912...zip`, `REQ-001-012`), 1,011 `w:ins` plus 457 `w:del` in `a2a8b5c4...docx`, 56 `mc:AlternateContent` text boxes in `1b0d6b54...docx`, 4 embedded `.xlsx` inside `dc4b0b18...docx` (`REQ-001-008`, `REQ-001-013`), 17 `veryHidden` sheets in `ecdbcd03...xlsx`, 1.52M cells in `lse-instrument-list-82.xlsx` (`REQ-001-009`), and Enterprise governance XML (`LabelInfo.xml`, `REQ-001-016`).
+
+3. **`llm-quant-factory` `SecurityEvidence` (same commit `ae8c9cc67813359c862d9b71c79af3d79462e546`):**
+   - `SecurityEvidence/src/security_evidence/gateway/extraction.py`, `html_shell.py`, `pdf_extract.py`, `SecurityEvidence/docs/adr/0021-document-conversion-by-format.md`, `SecurityEvidence/docs/adr/0023-document-conversion-by-format.md`, `SecurityEvidence/docs/research/adr-0021-extraction-options.md`, and `SecurityEvidence/docs/design/design-007-single-adaptive-agent-continuity-assessment.md` establish strict `fail_on_unusable` mode (`REQ-001-015`), stream filter allowlists and 64 MiB PDF decode limits (`REQ-001-002`), section-scoped `"pence"` vs `"pounds"` headers including reversed archive filenames (`two-sections.docx`, `REQ-001-007`), unexecuted Excel formulas and UTF-16 sniff-spoof rejection (`REQ-001-005`, `REQ-001-009`), Declarative Shadow DOM vs inert `<template>` extraction (`REQ-001-012`), and strict UTF-8 byte spans where synthetic `[Page 464]\n` headers in the 494-page Barclays PDF previously shifted `[0:10]` source extents (`REQ-001-017`). Note that `SecurityEvidence` intentionally selected pure-Python `pypdf` over native `PyMuPDF` for decoded stream control (`OPD-1`).
+
+4. **`funding-data` (`main` @ `769cd761fe9c3ac1e650c90895d2a46d0576e4ad`):**
+   - `funding-data/backend/src/funding_data/extract/pdf.py`, `funding-data/docs/adr/009-tier3-only-reading-order-text.md`, and spike `funding-data/.planning/spikes/008-pdf-extraction-methods-comparison/REPORT.md` require Markdown-free reading-order plain text across complex prospectuses (`REQ-001-017`). Empirical scans across all 412 EBRD prospectus PDFs under `funding-data` uncovered multi-page split tables (ISIN `XS2213808863`, pages 7 and 8) and clauses (`REQ-001-006`), `11.2%` (46 of 412) containing small ~1% area inline raster SOFR formulas (ISIN `US29874QEU40`, page 12, driving `REQ-001-014`), `3.6%` using `OMML` italic characters with graphic fraction rules (`REQ-001-008`), live `StrikeOut` `"UK "` annotation (ISIN `XS3111903269`, page 1, `REQ-001-014`), 90 micro-tiled signature graphics (ISIN `XS3275333477`, page 5, `REQ-001-014`), and unit qualifiers (ISIN `XS3259376534`, page 11, `REQ-001-007`). Note that `funding-data` uses reading-order `PyMuPDF` (`sort=True`), feeding `OPD-1` alongside `SecurityEvidence`.
+
+5. **`signal-works` (`fix/audit-improvements` @ `f8e20e613e4d4e5113fe9bd6e8b1cfe5c7010974`):**
+   - `signal-works/src/signal_works/content_types/article_download.py` and `signal-works/src/signal_works/metadata/metadata_lookup.py` require primary article extraction from HTML alongside `<title>`, `<meta>`, `author` and `published` date fields, OpenGraph, and JSON-LD `declared` metadata (`REQ-001-012`, `REQ-001-016`, `REQ-001-017`), plus explicit `needs_render` escalation on script shells and Cloudflare `"Just a moment"` challenges (`REQ-001-015`) while eliminating silent `errors="replace"` corruption (`REQ-001-005`).
 
 ## Open product decisions
 
-Seven policy questions conflict across existing repositories and remain unresolved pending product direction:
-
-- **OPD-1: Built-in default resource caps versus caller-required budget profiles.** Inspected repositories disagree on defaults (`16 MiB` member and `64 MiB` total XML caps in `agentic-skills`, `2,048` entries, `64 MiB` member, and `128 MiB` total in `MarketData`, and `32 MiB` PDF, `16 MiB` other raw, `1,000` ZIP entries, `8 MiB` expanded entry, `64 MiB` total expanded ZIP, `100:1` ratio, `20` sheets, `100,000` cells, and `512,000` byte output limit in `SecurityEvidence` `DESIGN-007`). Options: (a) ship conservative strict defaults matching untrusted web bounds plus explicit caller budget overrides and named local-corpus profiles, or (b) require callers to construct `ExtractionBudget` explicitly with no built-in defaults. Recommendation: Option (a), preventing accidental unbounded calls while giving trusted local corpora higher configurable caps. Settled by product owner.
-- **OPD-2: Raster-dominance detection rule on PDF pages.** `agentic-skills` triggers `image-dominated` when a single raster image covers at least `50%` of page area even when letterhead text exists, whereas `SecurityEvidence` checks usable extracted text only (`not text.strip()`). Options: (a) combine zero-usable-text and configurable raster coverage area thresholds (including cumulative raster coverage for tiled scans), or (b) check empty page text only by default with optional raster-ratio inspection. Recommendation: Option (a) with a documented configurable threshold so scanned pages carrying watermark headers still require OCR detection. Settled by product owner.
-- **OPD-3: DOCX tracked changes (`w:ins`, `w:del`) and comments handling.** `agentic-skills` and `SecurityEvidence` exclude tracked edits and comments from body text and emit warnings. Options: (a) exclude tracked changes and comments from default body text and warn explicitly in v1, or (b) expose an opt-in structured revision mode. Recommendation: Option (a) for initial delivery to keep unapproved redlines out of clean body text. Settled by product owner.
-- **OPD-4: Advisory provenance notes versus veracity omissions in `OutcomeStatus`.** `SecurityEvidence` treats `cp1252-fallback` and generic `application/octet-stream` hints as advisory coverage entries without marking an intact document `partial`, and `agentic-skills` previously returned `status="success"` even alongside DOCX missing-content warnings. Options: (a) separate `CoverageWarning.severity` into `omission` (sets `omission_or_truncation = true`, forcing `partial`) versus `advisory` (allows `succeeded` when text and tables are complete), or (b) treat every warning including fallbacks and generic MIME hints as `partial`. Recommendation: Option (a), keeping strict semantic veracity while remaining compatible with both `SecurityEvidence` and clean numbered-list documents. Settled by product owner.
-- **OPD-5: PDF text profile strategy and zero-text visual failure policy.** Consumers require incompatible PDF behaviors: `funding-data` requires clean reading-order plain text without `## Page N` headers or `[No text extracted]` sentinels, `SecurityEvidence` requires `[Page N]` UTF-8 byte spans, cumulative decoded-stream metering, and hard `failed` rejection (`fail_on_empty`) on zero-text PDFs, while `agentic-skills` emits page-headed Markdown and returns `needs_ocr` (`allow_needs_ocr`) with exit code `0`. Options: (a) expose explicit caller-selectable PDF profiles (separating representation format and `zero_text_policy`), or (b) qualify one single engine satisfying both untrusted stream limits and multi-column reading order in a downstream ADR. Recommendation: keep explicit profile selection (`CallerProfile`) at the requirement boundary and let downstream `design-solution` benchmarks establish whether one backend can satisfy both profiles. Settled by product owner and downstream ADR.
-- **OPD-6: `corpus` incremental cache reuse versus full rebuild and crash recovery scope.** Legacy `tools/doc-extract` rebuilds all corpus files every run while `funding-data` reuses retained text matching SHA-256 digests. Options: (a) support provenance-keyed incremental reuse when `sourceSha256` and `ProvenanceRecord` match an accounted cached file (plus full-rebuild flag), or (b) keep full corpus rebuild in v1. Separately settle whether interrupted `.OUTPUT.backup-...` recovery stays manual or requires crash-recovery commands. Recommendation: provenance-keyed cache reuse with safe full-rebuild fallback and manual backup-recovery runbook in v1. Settled by product owner.
-- **OPD-7: Single-file CLI overwrite opt-in, HTML normalization, and raw XML defaults.** Legacy `tools/doc-extract` rejects overwriting an existing single-file output path unconditionally and handles `.html` as raw `utf8-text`, whereas library callers need distinct HTML normalization modes and strict raw XML rejection unless enabled (`raw_xml_allowed`). Options: confirm default `file` no-clobber behavior and whether explicit overwrite opt-in is desired, confirm whitespace normalization per HTML mode, and confirm default settings for `raw_xml_allowed` and `html_sniff_overrides_plain_text`. Settled by product owner.
+- **OPD-1: Default PDF extraction engine profile (`pypdf` strict decode control vs `PyMuPDF` multi-column fidelity).**
+  `SecurityEvidence` mandates pure-Python `/Filter` allowlists and cumulative decode bounds (`REQ-001-002`) currently implemented with `pypdf`, whereas `funding-data` and `agentic-skills` depend on layout sorting and image geometry extraction (`REQ-001-008`, `REQ-001-014`) currently implemented with `PyMuPDF`. Design must decide whether `doc-extract` ships separate optional installation profiles behind one schema, runs pure-Python stream validation before layout extraction, or selects one default backend meeting all safety and fidelity gates.
+- **OPD-2: Maximum spreadsheet scale limits and streaming cell projection.**
+  Worksheets exceeding 10 MB or 1.5M cells (observed in `lse-instrument-list-82.xlsx`) risk memory exhaustion when materialized eagerly into `GridCell` lists. Design must confirm default row and cell truncation budgets, opt-in streaming or sampled projection behavior, and associated `budget_limit` `CoverageGap` fields (`REQ-001-002`, `REQ-001-009`).
+- **OPD-3: Plain-text table serialization syntax, `primary_article` extraction heuristics, and coordinate defaults.**
+  `SecurityEvidence` validates contiguous `utf8_bytes` spans, whereas `MarketData` and `agentic-skills` scripts operate on `unicode_codepoints` (`REQ-001-017`), `funding-data` rejects Markdown table fences (`REQ-001-017`), and `signal-works` relies on main-article isolation (`REQ-001-012`). Design must fix default `SerializedView` separator syntax, coordinate defaults, and exact chrome-vs-article heuristic boundaries (plus generic non-ESEF `.zip` opt-in policy).
+- **OPD-4: Opt-in scope for framework script JSON extraction beyond JSON-LD.**
+  While `application/ld+json` extraction into `declared` metadata is clear (`REQ-001-012`), large inline framework payloads such as Next.js `__NEXT_DATA__` or React Streaming SSR script payloads can weigh megabytes and contain internal routing state alongside article text. Design must specify allowlisted script types, size caps, and payload mapping into `DocumentMetadata` vs `RecordTreeUnit`.
+- **OPD-5: De-obfuscation policy for Cloudflare `data-cfemail` vs omission-only reporting.**
+  When `data-cfemail` protects contact addresses across 85.4% of NSM HTML filings, emitting an omission `CoverageGap` prevents silent data corruption (`REQ-001-012`). Product decision should confirm whether `doc-extract` strictly records the omission gap or exposes an opt-in deterministic XOR decode mode attributed explicitly in span provenance.
 
 ## Acceptance criteria and representative examples
 
-Every obligation (`REQ-001-001` through `REQ-001-019`) is exercised below across normal, boundary, failure, and real-filing cases.
-
-- **AC-01 (verifies REQ-001-001, REQ-001-015, REQ-001-016).** Submitting a symlinked file, named pipe (FIFO), or directory to single-file extraction rejects it fail-closed before reading stream contents. Passing an existing destination file path to single-file CLI output refuses overwrite by default and preserves original target bytes. Calling in-memory `bytes` extraction creates zero temporary files, subprocesses, or network sockets, and its recorded SHA-256 digest matches the captured bytes.
-- **AC-02 (verifies REQ-001-002, REQ-001-003).** Submitting valid `%PDF-` bytes labeled `text/html`, or HTML bytes labeled `application/pdf`, fails closed with `reject_conflict`. Submitting HTML fragment `<p>Notice</p>` or late-root `<!DOCTYPE html>` filing labeled `text/html` dispatches cleanly as HTML. Submitting valid HTML or PDF bytes labeled `application/octet-stream` extracts cleanly and records an advisory hint notice (keeping `succeeded` when intact under `OPD-4` Option a, or `partial` under Option b). Submitting an encrypted PDF, encrypted ZIP, legacy `.doc` or `.xls` binary, or `.docm` macro archive (even renamed `.docx`) fails closed with an unsupported or encrypted error.
-- **AC-03 (verifies REQ-001-004).** Submitting a ZIP, DOCX, or XLSX package containing `../escape.xml`, duplicate case-folded entry paths, a symlink entry, a `<!DOCTYPE ...>` declaration in OOXML parts, an external entity, a `TargetMode="External"` relationship, or a member exceeding `maxMemberBytes` or `maxTotalExpandedBytes` aborts prior to returning extracted output (`failed`). Submitting compliant `<!DOCTYPE html>` HTML5 or ESEF XHTML succeeds with external DTDs and network access disabled. Submitting an XLSX sheet exceeding `maxWorkbookSheets` or `maxVisitedCells` or whose cell coordinate row disagrees with its parent row fails closed. Submitting a PDF exceeding `maxDecodedPdfBytes`, using an unqualified stream filter, or timing out against `deadlineSeconds` aborts with `failed`. Exceeding `maxOutputBytes` fails closed (`failed`) under default bounds and attaches a truncation warning (`partial`) only when explicit truncation mode is selected.
-- **AC-04 (verifies REQ-001-005, REQ-001-006).** Extracting UTF-8 text, valid empty plain-text under `allow_empty_success`, and `cp1252` fallback bytes preserves exact literal numbers and records `cp1252` fallback in warnings when invoked. Decoding HTML carrying an unrecognized `<meta charset="invalid-test-charset">` resolves deterministically without raising unhandled `LookupError`. Submitting UTF-16 LE BOM bytes under a text profile fails closed cleanly rather than misdecoding. Submitting empty HTML `b""` under `fail_on_empty` fails closed (`failed`) rather than returning `succeeded`.
-- **AC-05 (verifies REQ-001-007, REQ-001-013, REQ-001-019).** Extracting the two-section DOCX fixture containing `250` in Section 1 (header `"Amounts are in pence"`, footer `"Provisional figures"`) and `250` in Section 2 (header `"Amounts are in pounds"`, footer `"Audited figures"`) alongside nested tables and footnotes preserves header-to-table and footer-to-table attribution bound to each section's `SectionArtifact` byte offsets and retains footnote text. Including an omitted drawing or excluded tracked `<w:ins>` element attaches a `CoverageWarning` naming the construct (`partial` when `omission`) without leaking extracted body sentences into error logs or CLI JSON stderr streams.
-- **AC-06 (verifies REQ-001-008, REQ-001-012).** Extracting the swapped XLSX fixture pair (Workbook A carrying formula `=10/200` formatted `5%` and string identifier `"00123"`, paired with Workbook B carrying literal `0.05` formatted `£0.05` and integer `123`) produces distinct structured workbook outputs retaining formula text, cached value, number format string, string type, `docProps/core.xml` timestamp metadata, and `A1` coordinates. Extracting `1900`-calendar serials `59` and `60` alongside a `1904`-calendar sheet keeps raw serials and calendar metadata distinct without collapsing serials `59` and `60` into one indistinguishable string. Repeat runs on identical inputs yield byte-identical output and matching provenance records.
-- **AC-07 (verifies REQ-001-009, REQ-001-010).** Extracting a regulatory HTML notice under full-document text and full-document Markdown retains tables, transaction ratios, open declarative shadow-root notice text, and short disclaimers without boilerplate removal and exposes `documentTitle`. Extracting a web blog HTML page under main-article mode extracts article Markdown plus `documentTitle`, `author`, and `publishedDate` metadata (`None` body when an empty JS shell has no editorial content). Extracting an ESEF ZIP package ignores `META-INF` and `__MACOSX`, selects the primary report under full archive and entity safety limits, and applies full-document HTML fidelity.
-- **AC-08 (verifies REQ-001-011, REQ-001-013, REQ-001-014).** Extracting a multi-column financial bond prospectus under the reading-order plain-text profile aligns labels and values without interleaving columns or inserting Markdown page headings. Extracting a multi-hundred-page regulatory filing under page-marked UTF-8 spans maps page-464 citations to physical page 464 via exact `utf8StartByte` and `utf8EndByte` spans. On mixed digital Page 1 plus raster Page 2, output classifies `partial` with page-level diagnostics. On a raster PDF carrying sparse watermark text on Page 1 and a blank non-raster Page 2, outcome follows `zero_text_policy` (`needs_ocr` under `allow_needs_ocr` or `failed` under `fail_on_empty`). On an all-scanned PDF or zero-text non-raster unreadable PDF, `fail_on_empty` returns `failed` without silently retrying another parser.
-- **AC-09 (verifies REQ-001-017).** Running `doc-extract corpus` over a tree containing valid files and one symlink emits `conversion-manifest.json` matching single-file JSON provenance, warnings, and page diagnostics, logs the symlink as a `failed` row, and exits `1`. Running against an unrecognized non-empty destination directory exits `2` leaving target files untouched. Injecting a publish failure during atomic cache swap restores the prior cache untouched and exits `2`. Repeat runs with valid caches exit `0` when all regular files succeed.
-- **AC-10 (verifies REQ-001-018).** Installing only core plain-text dependencies allows text extraction to succeed, while calling PDF or main-article HTML extraction without their optional extras fails closed (`failed`) with a clear diagnostic naming the missing optional backend.
+- **AC-01 (verifies REQ-001-001, REQ-001-019, REQ-001-020).** Given any supported input passed twice as identical bytes or through a validated non-symlink regular file path (while refusing symbolic links, directories, FIFOs, and special files cleanly), `doc-extract` makes zero outbound network requests, launches zero subprocesses, ignores corpus traversal and manifests completely, leaves `.rels` `TargetMode="External"` targets unfetched as passive metadata, and produces byte-identical outputs across both runs.
+- **AC-02 (verifies REQ-001-002, REQ-001-003).** Given malformed, dangerous, or mismatched inputs (a ZIP bomb with small declared size headers and excessive actual decompressed bytes, `../` or symlink ZIP entries, `<!DOCTYPE>` inside OOXML parts, raw unstripped HTTP gzip streams, non-ESEF `.zip` archives lacking ESEF markers, an HTML error page declared with a `.pdf` hint, PDF bytes declared with an HTML hint, `.doc` or `.docm` hints, plain text backed by binary signatures, or empty inputs), Normative Table 1 and resource guards return `ExtractionFailure` cleanly, record `formatDisagreement` (`declaredHint`, `sniffedFormat`) on admitted hint mismatches, and STILL admit valid XHTML+iXBRL containing `<!DOCTYPE html>` and scanned `/DCTDecode` PDFs cleanly without false security blocks.
+- **AC-03 (verifies REQ-001-004, REQ-001-005).** Given an owner-permissions-only encrypted PDF (empty user password), `doc-extract` extracts content and marks `encryptionState = owner_permissions_only`, while a user-password-locked PDF returns `ExtractionFailure`. Given non-UTF-8 plain text, it fails closed without `\ufffd` insertion, and given HTML declaring `us-ascii` containing UTF-8 currency symbols (`£`), it falls through strictly to UTF-8 and records explicit mismatch diagnostics while failing closed on un-BOMed UTF-16 or UTF-32 byte patterns disguised under narrow 8-bit charsets.
+- **AC-04 (verifies REQ-001-006, REQ-001-007, REQ-001-008).** Given a two-section DOCX having inverted archive header filenames (`header2.xml` on Section 1 holding a section header table stating `"Amounts in pence"`), `mc:AlternateContent` text boxes, `w:ins` and `w:del` tracked revisions, OMML equations, and nested tables inside `GridCell`s alongside separator footnotes, plus a multi-column financial PDF containing tables spanning page boundaries, `doc-extract` binds structured `ContextAttachment` units cleanly with section scope and parity, deduplicates `AlternateContent`, keeps nested cell units intact, excludes `w:del` from default clean views, suppresses XML separators cleanly, preserves column reading order, and links physical `PageRef` coordinates without splitting logical tables across pages.
+- **AC-05 (verifies REQ-001-009).** Given a workbook containing unexecuted formulas (`=10/200`), literal currency cells (`0.05` formatted `£0.05`), leading-zero strings (`"00123"`), `1900` date serial `60`, unrendered locale strings, explicit `"Not Applicable"` strings, threaded comments, hidden and `veryHidden` sheets, plus an inflated `<dimension>` tag (`A1:XFD1048576`), `doc-extract` preserves formulas, value types, raw format strings, `displayBasis`, and all three sheet visibility states accurately while ignoring inflated bounds.
+- **AC-06 (verifies REQ-001-010, REQ-001-016).** Given a PPTX containing visible and `show="0"` hidden slides, mismatched slide display numbers (`slide10.xml` labeled `'9'`), nested `<p:grpSp>` shapes, dual PNG+SVG icon pairs, color-emphasized underlines, native chart XML linked to an embedded `.xlsx`, SmartArt diagrams, unattached connectors, speaker notes, and stale `app.xml` slide counts alongside enterprise sensitivity labels, `doc-extract` extracts visible and hidden slides plus 0-slide masters faithfully, separates master chrome from slide text, groups dual icon pairs, records SmartArt and connector topology gaps, separates declared from computed staleness metadata, and isolates governance labels.
+- **AC-07 (verifies REQ-001-011).** Given an iXBRL XHTML filing containing `<ix:nonFraction scale="6" sign="-">` without a visual minus sign, two distinct facts inside a single cell, `ixt*:fixed-zero` dashes representing numeric `0`, a multi-page `ix:continuation` chain spanning hundreds of fragments, `<ix:hidden>` facts, and `<ix:exclude>` subtrees, `doc-extract` emits aligned `StructuredFact` entries with exact ordered `FactSpanBinding`s, scale, sign, format, stitched continuations, and excluded subtrees without silently inverting or zero-dropping numbers.
+- **AC-08 (verifies REQ-001-012).** Given all eight static HTML+JS test cases plus `pdf2htmlEX` fixed canvases and a page bearing Cloudflare `data-cfemail` plus a consumer cookie or assent modal, `doc-extract` statically preserves Streaming SSR `<div hidden id="S:*">` payloads, distinguishes all three `<noscript>` forms (substantive fallback prose vs Cloudflare or Wayback JS gates vs 0x0 trackers), extracts open declarative and serialized Shadow DOM while dropping closed (`shadowrootmode="closed"`) and inert `<template>` blocks, routes passive JSON-LD and author or publication meta safely into declared metadata, reconstructs `pdf2htmlEX` kerning spans while stripping base64 font bloat and accounting for visuals, propagates upstream capture notices for `browser_rendered_dom`, flags obfuscated emails in `CoverageGap`, tags landmark `DocumentPart`s (`article_main` vs chrome), and leaves domain assent and empty-search policies untouched for callers.
+- **AC-09 (verifies REQ-001-013, REQ-001-014, REQ-001-015).** Given nested `.xlsx` embeddings inside DOCX or PPTX, PDF `/EmbeddedFiles`, HTML `<iframe srcdoc>`, and an ESEF ZIP containing canonical HTML plus `*_viewer.html`, `doc-extract` performs zero automatic recursion, surfaces anchored `EmbeddedArtifact`s (using `part` or `unit` anchoring) with SHA-256 digests and `embedded_document_not_expanded` gaps even under strict `fail_on_unusable`, and enforces identical ZIP bomb, traversal, symlink, encryption, and invalid-ID security checks on member byte extraction. Given a PDF containing ~1% inline raster math formulas, live `StrikeOut` annotations, or 90 micro-tiled signature images, `doc-extract` preserves unique formula and `StrikeOut` `omission` gaps while aggregating repetitive tiled graphics into compact `suppression_summary` gaps without synthetic placeholder text. Given scanned watermark-only PDFs, unhydrated Streaming SSR fallback shells lacking `<div hidden id="S:*">`, or 0-slide masters (`empty_static_allowed = true`), `doc-extract` maps outcomes deterministically via Normative Table 2.
+- **AC-10 (verifies REQ-001-017, REQ-001-018).** Given a multi-page financial document, a multi-section workbook with hidden and very-hidden sheets alongside `w:del` revisions, and a scraped HTML article projected into `plain_reading_order`, `markdown`, `primary_article`, and `canonical_structured` `SerializedView`s, `plain_reading_order` contains zero Markdown headings or emphasis markers, `primary_article` excludes `<nav>` and footer chrome while full-DOM units stay intact in `Document`, default readable projections suppress `w:del` and `very_hidden` sheets cleanly with provenance notices, synthetic `[Page N]` headers never corrupt UTF-8 `sourceContentSpans` or split multi-byte UTF-8 characters, and every substantial source element resolves into primary units, attachments, metadata, non-content suppressions, `EmbeddedArtifact`s, or explicit `CoverageGap`s.

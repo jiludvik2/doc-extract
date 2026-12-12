@@ -625,6 +625,133 @@ def pptx_chart_and_smartart() -> bytes:
     return _wrap_pptx(pres, pres_rels, extra, overrides)
 
 
+def xlsx_issb_esg_databook() -> bytes:
+    """Structured ISSB IFRS S2 GHG inventory & targets workbook with hidden audit sheet."""
+    styles = (
+        f'<?xml version="1.0"?><styleSheet xmlns="{_SS_NS}">'
+        f'<numFmts count="2"><numFmt numFmtId="164" formatCode="0.0%"/><numFmt numFmtId="165" formatCode="0%"/></numFmts>'
+        f'<fonts count="1"><font/></fonts>'
+        f'<fills count="1"><fill><patternFill patternType="none"/></fill></fills>'
+        f'<borders count="1"><border/></borders>'
+        f'<cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="164"/><xf numFmtId="165"/></cellXfs>'
+        f"</styleSheet>"
+    )
+    wb = (
+        f'<?xml version="1.0"?><workbook xmlns="{_SS_NS}" xmlns:r="{_R_NS}"><sheets>'
+        f'<sheet name="GHG_Inventory" sheetId="1" r:id="rId1"/>'
+        f'<sheet name="Transition_Targets" sheetId="2" r:id="rId2"/>'
+        f'<sheet name="Restatement_Audit" sheetId="3" state="hidden" r:id="rId3"/>'
+        f"</sheets></workbook>"
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f'<Relationship Id="rId2" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet2.xml"/>'
+        f'<Relationship Id="rId3" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet3.xml"/>'
+        f'<Relationship Id="rId4" Type="{_OFFICE_DOC_REL}/styles" Target="styles.xml"/>'
+        f"</Relationships>"
+    )
+    headers = ("Metric", "ISSB_Ref", "Unit", "FY2025", "FY2024", "YoY_Formula")
+    metrics: list[tuple[str, str, str, str, str, str | None]] = [
+        (
+            "Scope 1 Gross",
+            "IFRS S2 29(a)(i)(1)",
+            "tCO2e",
+            "<v>14250</v>",
+            "<v>15800</v>",
+            "<f>(D2-E2)/E2</f><v>-0.0981</v>",
+        ),
+        (
+            "Scope 2 Location-Based",
+            "IFRS S2 29(a)(i)(2)",
+            "tCO2e",
+            "<v>38400</v>",
+            "<v>42100</v>",
+            "<f>(D3-E3)/E3</f><v>-0.0879</v>",
+        ),
+        (
+            "Scope 2 Market-Based",
+            "IFRS S2 29(a)(v)",
+            "tCO2e",
+            "<v>4120</v>",
+            "<v>6350</v>",
+            "<f>(D4-E4)/E4</f><v>-0.3512</v>",
+        ),
+        (
+            "Scope 3 Cat 15 Financed",
+            "IFRS S2 29(a)(vi)(2)",
+            "tCO2e",
+            "<v>612000</v>",
+            "<v>645500</v>",
+            "<f>(D5-E5)/E5</f><v>-0.0519</v>",
+        ),
+        (
+            "Internal Carbon Price",
+            "IFRS S2 29(e)",
+            "USD/tCO2e",
+            "<v>95</v>",
+            "<v>85</v>",
+            "<f>(D6-E6)/E6</f><v>0.1176</v>",
+        ),
+        (
+            "Climate-Linked LTIP Weight",
+            "IFRS S2 29(g)",
+            "percent",
+            '<c r="D7" s="2"><v>0.15</v></c>',
+            '<c r="E7" s="2"><v>0.10</v></c>',
+            None,
+        ),
+    ]
+    s1_body: list[str] = [
+        '<row r="1">'
+        + "".join(
+            f'<c r="{col}1" t="inlineStr"><is><t>{hdr}</t></is></c>'
+            for col, hdr in zip(("A", "B", "C", "D", "E", "F"), headers, strict=True)
+        )
+        + "</row>"
+    ]
+    for idx, (metric, ref, unit, fy25, fy24, fml) in enumerate(metrics, start=2):
+        d_cell = fy25 if fy25.startswith("<c ") else f'<c r="D{idx}">{fy25}</c>'
+        e_cell = fy24 if fy24.startswith("<c ") else f'<c r="E{idx}">{fy24}</c>'
+        f_cell = f'<c r="F{idx}" s="1">{fml}</c>' if fml is not None else ""
+        s1_body.append(
+            f'<row r="{idx}">'
+            f'<c r="A{idx}" t="inlineStr"><is><t>{metric}</t></is></c>'
+            f'<c r="B{idx}" t="inlineStr"><is><t>{ref}</t></is></c>'
+            f'<c r="C{idx}" t="inlineStr"><is><t>{unit}</t></is></c>'
+            f"{d_cell}{e_cell}{f_cell}</row>"
+        )
+    s1 = f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>{"".join(s1_body)}</sheetData></worksheet>'
+    s2 = (
+        f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>'
+        f'<row r="1"><c r="A1" t="inlineStr"><is><t>TargetMetric</t></is></c><c r="B1" t="inlineStr"><is><t>Value</t></is></c><c r="C1" t="inlineStr"><is><t>Note</t></is></c></row>'
+        f'<row r="2"><c r="A2" t="inlineStr"><is><t>Base Year</t></is></c><c r="B2"><v>2019</v></c><c r="C2" t="inlineStr"><is><t>Pre-transition baseline</t></is></c></row>'
+        f'<row r="3"><c r="A3" t="inlineStr"><is><t>Target Year</t></is></c><c r="B3"><v>2030</v></c><c r="C3" t="inlineStr"><is><t>Interim gross milestone</t></is></c></row>'
+        f'<row r="4"><c r="A4" t="inlineStr"><is><t>Gross Scope 1+2 Reduction</t></is></c><c r="B4" s="2"><v>-0.50</v></c><c r="C4" t="inlineStr"><is><t>Excludes carbon credits</t></is></c></row>'
+        f'<row r="5"><c r="A5" t="inlineStr"><is><t>Carbon Credits Retired</t></is></c><c r="B5"><v>0</v></c><c r="C5" t="inlineStr"><is><t>Literal zero offsets retired</t></is></c></row>'
+        f"</sheetData></worksheet>"
+    )
+    s3 = (
+        f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>'
+        f'<row r="1"><c r="A1" t="inlineStr"><is><t>PriorRestatement2024Hidden</t></is></c><c r="B1"><v>699999</v></c></row>'
+        f"</sheetData></worksheet>"
+    )
+    return _wrap_xlsx(
+        wb,
+        rels,
+        [
+            ("worksheets/sheet1.xml", s1),
+            ("worksheets/sheet2.xml", s2),
+            ("worksheets/sheet3.xml", s3),
+        ],
+        extra_entries=[("xl/styles.xml", styles.encode("utf-8"))],
+        extra_overrides=(
+            '<Override PartName="/xl/styles.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        ),
+    )
+
+
 OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "docx_two_sections_inverted_headers": docx_two_sections_inverted_headers,
     "docx_tracked_revisions": docx_tracked_revisions,
@@ -638,6 +765,7 @@ OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "xlsx_date_epoch_1904": xlsx_date_epoch_1904,
     "xlsx_visibility_and_comments": xlsx_visibility_and_comments,
     "xlsx_inflated_dimension_and_labels": xlsx_inflated_dimension_and_labels,
+    "xlsx_issb_esg_databook": xlsx_issb_esg_databook,
     "xlsx_xxe_doctype": xlsx_xxe_doctype,
     "xlsx_scale_5000_rows": xlsx_scale_5000_rows,
     "pptx_slides_hidden_labels_stale_meta": pptx_slides_hidden_labels_stale_meta,

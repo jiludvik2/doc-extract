@@ -253,6 +253,11 @@ def test_synthetic_pdf_xref_and_encryption_contracts() -> None:
     assert b"/ImChart" in ar_charts_pdf
     assert b"/DCTDecode" in ar_charts_pdf
 
+    issb_pdf = build_synthetic_fixture("pdf_issb_sustainability_report")
+    assert b"/Count 2" in issb_pdf
+    assert b"/ImChart" in issb_pdf
+    assert b"/DCTDecode" in issb_pdf
+
 
 def test_synthetic_archives_and_ooxml_structural_contracts() -> None:
     for key in (
@@ -271,6 +276,7 @@ def test_synthetic_archives_and_ooxml_structural_contracts() -> None:
         "xlsx_date_epoch_1904",
         "xlsx_visibility_and_comments",
         "xlsx_inflated_dimension_and_labels",
+        "xlsx_issb_esg_databook",
         "xlsx_scale_5000_rows",
         "pptx_slides_hidden_labels_stale_meta",
         "pptx_zero_slide_master",
@@ -290,6 +296,12 @@ def test_synthetic_archives_and_ooxml_structural_contracts() -> None:
         io.BytesIO(build_synthetic_fixture("docx_alternate_content_and_separators"))
     ) as zf:
         assert b"SeparatorBoilerplateMustDrop" in zf.read("word/footnotes.xml")
+
+    with zipfile.ZipFile(
+        io.BytesIO(build_synthetic_fixture("xlsx_issb_esg_databook"))
+    ) as zf:
+        assert b'state="hidden"' in zf.read("xl/workbook.xml")
+        assert b"IFRS S2 29(a)(i)(1)" in zf.read("xl/worksheets/sheet1.xml")
 
     raw_bomb = build_synthetic_fixture("zip_forged_bomb")
     with zipfile.ZipFile(io.BytesIO(raw_bomb)) as zf:

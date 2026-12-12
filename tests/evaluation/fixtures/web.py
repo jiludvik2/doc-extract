@@ -185,6 +185,58 @@ def ixbrl_signed_scaled_continuations() -> bytes:
     )
 
 
+def ixbrl_issb_sustainability() -> bytes:
+    """XHTML iXBRL carrying IFRS S2 GHG, carbon credit fixed-zero, remuneration & continuation."""
+    return (
+        b'<?xml version="1.0" encoding="utf-8"?>\n'
+        b"<!DOCTYPE html>\n"
+        b'<html xmlns="http://www.w3.org/1999/xhtml" '
+        b'xmlns:ix="http://www.xbrl.org/2013/inlineXBRL" '
+        b'xmlns:ixt="http://www.xbrl.org/inlineXBRL/transformation/2020-02-12" '
+        b'xmlns:ifrs-s2="https://xbrl.ifrs.org/taxonomy/2024-04-26/ifrs-s2">\n'
+        b"<head><title>ISSB S2 Climate Sustainability Disclosure</title></head><body>\n"
+        b"<ix:header><ix:hidden>"
+        b'<ix:nonNumeric name="ifrs-s2:InternalWorkingDraftNote" contextRef="ctx2025">'
+        b"HiddenSustainabilityTaxonomyToken</ix:nonNumeric>"
+        b"</ix:hidden></ix:header>\n"
+        b'<table aria-label="IFRS S2 Climate Metrics">'
+        b"<tr><td>Scope 1 (ktCO2e)</td><td>"
+        b'<ix:nonFraction name="ifrs-s2:GrossScope1GreenhouseGasEmissions" '
+        b'contextRef="ctx2025" unitRef="tco2e" decimals="-1" scale="3">14.25</ix:nonFraction>'
+        b"</td></tr>"
+        b"<tr><td>Scope 2 location-based (ktCO2e)</td><td>"
+        b'<ix:nonFraction name="ifrs-s2:GrossScope2LocationBasedGreenhouseGasEmissions" '
+        b'contextRef="ctx2025" unitRef="tco2e" decimals="-1" scale="3">38.40</ix:nonFraction>'
+        b"</td></tr>"
+        b"<tr><td>Scope 2 market-based (ktCO2e)</td><td>"
+        b'<ix:nonFraction name="ifrs-s2:GrossScope2MarketBasedGreenhouseGasEmissions" '
+        b'contextRef="ctx2025" unitRef="tco2e" decimals="-1" scale="3">4.12</ix:nonFraction>'
+        b"</td></tr>"
+        b"<tr><td>Scope 3 Category 15 Financed (MtCO2e)</td><td>"
+        b'<ix:nonFraction name="ifrs-s2:GrossScope3Category15FinancedEmissions" '
+        b'contextRef="ctx2025" unitRef="tco2e" decimals="-3" scale="6">0.612</ix:nonFraction>'
+        b"</td></tr>"
+        b"<tr><td>Carbon credits retired</td><td>"
+        b'<ix:nonFraction name="ifrs-s2:CarbonCreditsRetired" contextRef="ctx2025" '
+        b'unitRef="tco2e" decimals="0" format="ixt:fixed-zero">\xe2\x80\x94</ix:nonFraction>'
+        b"</td></tr>"
+        b"<tr><td>Internal carbon price (USD/tCO2e)</td><td>"
+        b'<ix:nonFraction name="ifrs-s2:InternalCarbonPricePerMetricTonneCO2e" '
+        b'contextRef="ctx2025" unitRef="usd_tco2e" decimals="0">95</ix:nonFraction>'
+        b"</td></tr>"
+        b"<tr><td>Climate-linked executive remuneration</td><td>"
+        b'<ix:nonFraction name="ifrs-s2:PercentageOfExecutiveRemunerationLinkedToClimate" '
+        b'contextRef="ctx2025" unitRef="pure" decimals="2" scale="-2">15</ix:nonFraction>%'
+        b"</td></tr>"
+        b"</table>\n"
+        b'<p><ix:nonNumeric name="ifrs-s2:ClimateScenarioAnalysisNarrative" '
+        b'contextRef="ctx2025" continuedAt="s2-cont-1">'
+        b"Scenario analysis covers IEA NZE 2050 (1.5C)</ix:nonNumeric></p>\n"
+        b'<p><ix:continuation id="s2-cont-1"> and NGFS Delayed Transition.</ix:continuation></p>\n'
+        b"</body></html>\n"
+    )
+
+
 WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_react_streaming_ssr": html_react_streaming_ssr,
     "html_unhydrated_ssr_shell": html_unhydrated_ssr_shell,
@@ -198,4 +250,5 @@ WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_cfemail_and_pdf2htmlex": html_cfemail_and_pdf2htmlex,
     "html_financial_tables_and_unclosed_head": html_financial_tables_and_unclosed_head,
     "ixbrl_signed_scaled_continuations": ixbrl_signed_scaled_continuations,
+    "ixbrl_issb_sustainability": ixbrl_issb_sustainability,
 }

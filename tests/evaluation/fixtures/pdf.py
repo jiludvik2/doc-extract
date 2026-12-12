@@ -513,6 +513,83 @@ def pdf_annual_report_figures_and_charts() -> bytes:
     )
 
 
+def pdf_issb_sustainability_report() -> bytes:
+    """Two-page synthetic ISSB IFRS S1/S2 sustainability report with vector table & raster pathway."""
+    p1 = _stream_obj(
+        _text_block(
+            [
+                (72, 750, "SUSTAINABILITY AND CLIMATE REPORT 2025 - IFRS S1 & IFRS S2"),
+                (72, 730, "Governance: Board Sustainability Committee"),
+                (
+                    72,
+                    712,
+                    "Executive remuneration linked to climate targets: 15% of 2025-2027 LTIP",
+                ),
+                (72, 686, "GHG Inventory (tCO2e, operational control, GHG Protocol)"),
+                (72, 666, "Scope / Metric"),
+                (370, 666, "2025"),
+                (460, 666, "2024"),
+                (72, 646, "Scope 1 direct emissions"),
+                (370, 646, "14,250"),
+                (460, 646, "15,800"),
+                (72, 628, "Scope 2 location-based"),
+                (370, 628, "38,400"),
+                (460, 628, "42,100"),
+                (72, 610, "Scope 2 market-based"),
+                (370, 610, "4,120"),
+                (460, 610, "6,350"),
+                (72, 592, "Scope 3 Category 15 financed emissions"),
+                (370, 592, "612,000"),
+                (460, 592, "645,500"),
+                (72, 574, "Total Scope 1, 2 (location-based) and 3"),
+                (370, 574, "664,650"),
+                (460, 574, "703,400"),
+                (72, 546, "Internal carbon price: USD 95 / tCO2e"),
+                (
+                    72,
+                    528,
+                    "Climate transition capital deployment: GBP 185.0m (18.5% of CapEx)",
+                ),
+                (
+                    72,
+                    510,
+                    "Assets vulnerable to transition risk: GBP 410.0m (9.2% of total assets)",
+                ),
+            ]
+        )
+    )
+    p2_content = (
+        _text_block(
+            [
+                (
+                    72,
+                    744,
+                    "Net-zero target: 2050 (2019 base year: 780,000 tCO2e; 2030 interim: -50% gross Scope 1 and 2)",
+                ),
+                (
+                    72,
+                    724,
+                    "Carbon credits: 0 retired in 2025; gross target excludes offsets",
+                ),
+                (
+                    72,
+                    704,
+                    "Scenarios: IEA NZE 2050 (1.5C) and NGFS Delayed Transition (2.0C)",
+                ),
+                (72, 680, "Figure 1: Emissions Pathway 2019-2050"),
+            ]
+        )
+        + b"\nq 500 0 0 520 56 140 cm /ImChart Do Q\n"
+    )
+    img_obj = _image_xobject(_TINY_GRAY_JPEG, filter_name="DCTDecode")
+    return _two_page_pdf(
+        p1,
+        _stream_obj(p2_content),
+        p2_xobjects_ref="/XObject<</ImChart 8 0 R>>",
+        extra_objs=[img_obj],
+    )
+
+
 def pdf_user_locked() -> bytes:
     """User-password-locked RC4 PDF that must fail closed."""
     return _build_encrypted_pdf(
@@ -540,4 +617,5 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_user_locked": pdf_user_locked,
     "pdf_annual_report_statements": pdf_annual_report_statements,
     "pdf_annual_report_figures_and_charts": pdf_annual_report_figures_and_charts,
+    "pdf_issb_sustainability_report": pdf_issb_sustainability_report,
 }

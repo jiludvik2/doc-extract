@@ -303,6 +303,12 @@ def test_synthetic_archives_and_ooxml_structural_contracts() -> None:
         assert b'state="hidden"' in zf.read("xl/workbook.xml")
         assert b"IFRS S2 29(a)(i)(1)" in zf.read("xl/worksheets/sheet1.xml")
 
+    ixbrl_issb = build_synthetic_fixture("ixbrl_issb_sustainability")
+    assert b'continuedAt="s2-cont-1"' in ixbrl_issb
+    assert b'id="s2-cont-1"' in ixbrl_issb
+    assert b"ixt:fixed-zero" in ixbrl_issb
+    assert b"HiddenSustainabilityTaxonomyToken" in ixbrl_issb
+
     raw_bomb = build_synthetic_fixture("zip_forged_bomb")
     with zipfile.ZipFile(io.BytesIO(raw_bomb)) as zf:
         bomb_info = zf.getinfo("payload.txt")

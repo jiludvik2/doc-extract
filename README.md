@@ -22,6 +22,16 @@ Once Wave 1+ extractors are implemented, consumers will be able to opt into only
 - `[html-article]`: main-article extraction (`trafilatura`)
 - `[cli]`: standalone `doc-extract` CLI and atomic corpus cache workflow
 
+## Repository Layout & Documentation
+
+```text
+src/doc_extract/   Importable extraction library and CLI entry point
+tests/             Unit tests and sanitized test fixtures (tests/fixtures/)
+docs/              Preflight and Delivery specifications, domain models, ADRs, designs, and verification
+```
+
+See [docs/README.md](docs/README.md) for Preflight & Delivery artifact conventions and [AGENTS.md](AGENTS.md) for repository engineering standards and delivery gates.
+
 ## Development & Verification
 
 ```sh

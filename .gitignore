@@ -8,5 +8,7 @@ dist/
 build/
 *.egg-info/
 .scratch/
+.preflight/
 .audit/
+/data/
 .DS_Store

@@ -29,17 +29,17 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
   - *When:* `doc-extract` extracts both PDFs under `signal_external_needs`.
   - *Then:* Input (a) fails closed with `ExtractionFailure`, while input (b) inspects raster XObject dictionary metadata without decompressing image pixel streams and classifies as `needs_ocr`.
 
-- **SC-06 (`Verifies: REQ-001-003`). Strict UTF-8 plain text, narrow-charset mismatch fallthrough, and UTF-16 spoofing.**
-  - *Given:* (a) Raw bytes claimed as plain text containing invalid UTF-8 sequences, (b) Bronze HTML (`26.6%` of scanned `MarketData` NSM filings) declaring `charset=us-ascii` while embedding raw UTF-8 `£` (`\xc2\xa3`), and (c) un-BOMed UTF-16 or UTF-32 byte patterns paired with a narrow 8-bit charset declaration.
+- **SC-06 (`Verifies: REQ-001-003`). Strict UTF-8 plain text, narrow-charset mismatch fallthrough, single-byte fallback, and UTF-16 spoofing.**
+  - *Given:* (a) Raw bytes claimed as plain text containing invalid UTF-8 sequences, (b) Bronze HTML (`26.6%` of scanned `MarketData` NSM filings) declaring `charset=us-ascii` while embedding raw UTF-8 `£` (`\xc2\xa3`), (c) HTML containing valid Windows-1252 (`cp1252`) single-byte characters that fail strict UTF-8 without NUL multi-byte patterns (`SecurityEvidence`), and (d) un-BOMed UTF-16 or UTF-32 byte patterns paired with a narrow 8-bit charset declaration.
   - *When:* `doc-extract` resolves encodings strictly (`errors="strict"`).
-  - *Then:* Input (a) fails closed with `ExtractionFailure` without inserting `\ufffd` (`signal-works` regression avoided), input (b) falls through strictly to `UTF-8` recording `encodingDisagreement` telemetry cleanly, and input (c) fails closed as `invalid_encoding` anti-spoof rejection.
+  - *Then:* Input (a) fails closed with `ExtractionFailure` without inserting `\ufffd` (`signal-works` regression avoided), input (b) falls through strictly to `UTF-8` recording the encoding mismatch in `DocumentMetadata` computed provenance, input (c) falls back cleanly to single-byte decoding with fallback provenance, and input (d) fails closed as `invalid_encoding` anti-spoof rejection.
 
 ## 2. Format Sniffing, Access State, Compression, and Archives
 
 - **SC-07 (`Verifies: REQ-001-003`). Binary vs HTML hint mismatch admission and disagreement telemetry.**
   - *Given:* `e93c247b...html` whose bytes begin with `%PDF-`, and `aib-original.pdf` containing WAF HTML bytes disguised with a `.pdf` hint.
   - *When:* `doc-extract` sniffs leading magic signatures past whitespace, comments, or BOMs via Normative Table 1.
-  - *Then:* Both dispatch according to sniffed bytes (`extract_pdf` and HTML extraction) and record explicit `hint_mismatch_notice` inside `DocumentMetadata.computed`.
+  - *Then:* Both dispatch according to sniffed bytes (`extract_pdf` and HTML extraction) and record explicit `hint_mismatch_notice` inside `DocumentMetadata` computed provenance.
 
 - **SC-08 (`Verifies: REQ-001-003`). Binary container hints backed by plain-text error pages.**
   - *Given:* Raw UTF-8 ASCII text `b"404 Not Found"` or `"Access Denied"` delivered with `declared_hint` set to PDF, DOCX, PPTX, XLSX, ZIP, or gzip (`incompatible_text_for_binary_hint`).
@@ -54,7 +54,7 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 - **SC-10 (`Verifies: REQ-001-003`, `REQ-001-004`). Single-stream `.gz` unwrap with matching hint and inner owner-locked PDF.**
   - *Given:* (a) Gzipped extensionless HTML blobs (`55` of `415` sampled `MarketData` Bronze files starting with `\x1f\x8b`) with absent or `.gz` hints, and (b) a `.gz`-wrapped PDF carrying only owner permissions restrictions (`report.pdf.gz`).
   - *When:* Normative Table 1 Pass 1 unwraps one bounded layer (`REQ-001-002` caps), consumes the `.gz` wrapper hint, and routes the unwrapped stream into Pass 2.
-  - *Then:* Both succeed cleanly without spurious outer-extension mismatch warnings, returning extracted content with both `compression_wrapper_notice` and (for (b)) `owner_permissions_notice` in `ComputedMeta`.
+  - *Then:* Both succeed cleanly without spurious outer-extension mismatch warnings, returning extracted content with both `compression_wrapper_notice` and (for (b)) `owner_permissions_notice` in `DocumentMetadata` computed telemetry.
 
 - **SC-11 (`Verifies: REQ-001-004`). Single-stream `.gz` failure boundaries across Pass 2.**
   - *Given:* Four malformed or disallowed wrapped inputs: `.gz` containing a second `.gz` layer (`nested.html.gz.gz`), a gzip bomb exceeding the decompressed limit, a gzip-wrapped `.rar` (`archive.rar.gz`), and a gzip-wrapped `.tar` (`bundle.tar.gz`).
@@ -100,7 +100,7 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 - **SC-19 (`Verifies: REQ-001-012`, `REQ-001-013`). Watermark-masked scans and synthetic framing isolation on 494-page PDF.**
   - *Given:* (a) Image-only scanned PDF pages carrying only 10 to 30 characters per page of repeated watermarks or running headers, and (b) the 494-page Barclays prospectus (`SecurityEvidence`) serialized with synthetic `[Page 464]\n` structural banners.
-  - *When:* Classified via Normative Table 2 and projected with UTF-8 `sourceContentSpans`.
+  - *When:* Classified via Normative Table 2 and projected with UTF-8 source-content spans.
   - *Then:* Input (a) classifies conservatively as `needs_ocr` (`signal_external_needs`) or `failed_unusable` (`fail_on_unusable`) without injecting `"[No text extracted]"`, and input (b) keeps `[Page 464]\n` synthetic banners outside source-content UTF-8 `[0:10]` spans and page extents (`contracts.py`).
 
 ## 4. DOCX Structure, Revisions, and Attachments
@@ -120,21 +120,21 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
   - *When:* Normalized into `ContentUnit`s and `ContextAttachment`s.
   - *Then:* Duplicate `AlternateContent` branches collapse into one unit (`Choice`), nested table cells retain nested `Grid` units (`ADR-0023`), and separator boilerplate drops without emitting false footnote noise.
 
-- **SC-23 (`Verifies: REQ-001-011`). Embedded Excel workbooks and charts inside DOCX.**
-  - *Given:* `dc4b0b18...docx` containing 12 charts and 4 embedded `.xlsx` files under `word/embeddings/`.
+- **SC-23 (`Verifies: REQ-001-011`). Embedded Excel workbooks in DOCX and PDF `/EmbeddedFiles` attachments.**
+  - *Given:* (a) `dc4b0b18...docx` containing 12 charts and 4 embedded `.xlsx` files under `word/embeddings/`, and (b) a PDF carrying embedded file specifications under `/EmbeddedFiles`.
   - *When:* Extracted under single-hop flat extraction.
-  - *Then:* `doc-extract` extracts the host DOCX prose and charts alongside 4 anchored `EmbeddedArtifact` descriptors (`embedded_document_not_expanded` gaps) without opening or parsing the child `.xlsx` files internally.
+  - *Then:* `doc-extract` extracts the host DOCX or PDF content and charts alongside anchored `EmbeddedArtifact` descriptors (`embedded_document_not_expanded` gaps) without opening or parsing child files internally.
 
 ## 5. PPTX Read-Only Presentations
 
 - **SC-24 (`Verifies: REQ-001-005`, `REQ-001-008`, `REQ-001-012`). Visible slides, hidden slides, display labels, and 0-slide masters.**
   - *Given:* (a) `golden.pptx` mixing visible slides, `show="0"` hidden slides, and `slide10.xml` displaying `'9'`, and (b) zero-slide master template `ebrd-master.pptx` (`Words=2974` in masters and layouts).
-  - *When:* Extracted via read-only PPTX inspection and classified under Normative Table 2.
-  - *Then:* Slide `orderIndex` stays separate from `displayLabel` (`'9'`) while preserving `hidden` visibility cleanly, and `ebrd-master.pptx` yields `usable` when `allow_empty_static = true` vs `failed_unusable` when `allow_empty_static = false` and `fail_on_unusable` is active.
+  - *When:* Extracted via read-only PPTX inspection and classified under Normative Table 2 across empty-static policies.
+  - *Then:* Slide storage order index stays separate from author display label (`'9'`) while preserving `hidden` visibility cleanly, and `ebrd-master.pptx` yields `usable` when `allow_empty_static = true`, `failed_unusable` when `allow_empty_static = false` with `fail_on_unusable`, and `partial` (suppressing synthetic body with empty-static notice) when `allow_empty_static = false` with `signal_external_needs`.
 
 - **SC-25 (`Verifies: REQ-001-008`, `REQ-001-011`). Grouped shapes, master chrome, speaker notes, and native charts with `.xlsx` embeddings.**
   - *Given:* Nested `<p:grpSp>` grouped shapes, repeated master and layout placeholder chrome, speaker notes (`deck-builder/scripts/deliver.py`), and native PPTX chart XML backed by `ppt/embeddings/*.xlsx`.
-  - *When:* Extracted into `DocumentPart`, `ContextAttachment`, `DataVisualUnit`, and `EmbeddedArtifact`.
+  - *When:* Extracted into `DocumentPart`, `ContextAttachment`, `Visual` units, and `EmbeddedArtifact`.
   - *Then:* Recursive groups flatten cleanly in slide reading order, master boilerplate isolates from slide-authored text, speaker notes bind as `ContextAttachment`s, chart categories and series extract directly, and backing `.xlsx` files expose single-hop `EmbeddedArtifact` descriptors.
 
 - **SC-26 (`Verifies: REQ-001-008`, `REQ-001-012`). Paired PNG+SVG icon consolidation, underline color emphasis, and diagram topology gaps.**
@@ -144,20 +144,20 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 - **SC-27 (`Verifies: REQ-001-013`). Stale `docProps/app.xml` metadata and dangling section lists.**
   - *Given:* `golden.pptx` carrying stale `app.xml` slide counts (`Slides=14`), mismatched declared titles, and dangling `<p14:sectionLst>` IDs (`deck-builder2`).
-  - *When:* Populating `DeclaredMeta` vs `ComputedMeta`.
-  - *Then:* Untrusted declared properties stay isolated inside `DeclaredMeta` while `ComputedMeta` reports actual measured counts alongside staleness warning disclosures.
+  - *When:* Populating declared properties vs computed telemetry inside `DocumentMetadata`.
+  - *Then:* Untrusted declared properties stay isolated from computed telemetry, which reports actual measured counts alongside staleness warning disclosures.
 
 ## 6. XLSX Spreadsheets and Enterprise Labels
 
 - **SC-28 (`Verifies: REQ-001-007`). Formulas, literals, unrendered locales, leading-zero strings, sentinels, and epochs.**
-  - *Given:* Workbooks containing unexecuted formula `=10/200` formatted `5%` next to literal `0.05` formatted `£0.05`, text `"00123"` vs integer `123`, explicit `"Not Applicable"` strings vs blank or merged cells, unrendered locale cells (`displayBasis = unrendered`), and Excel `1900` date serial `60` vs `1904` epoch workbooks (`SecurityEvidence` `ADR-0023`).
-  - *When:* Extracted into unified `Grid` structures with `data_only=False`.
+  - *Given:* Workbooks containing unexecuted formula `=10/200` formatted `5%` next to literal `0.05` formatted `£0.05`, text `"00123"` vs integer `123`, explicit `"Not Applicable"` strings vs blank or merged cells, unrendered locale cells (`unrendered` display basis), and Excel `1900` date serial `60` vs `1904` epoch workbooks (`SecurityEvidence` `ADR-0023`).
+  - *When:* Extracted into unified `Grid` structures without evaluating formulas (preserving raw formulas alongside cached values).
   - *Then:* Formula text, cached value, cell value type, raw format pattern, display basis, sentinel strings, and epoch distortion flags (`1900` fictitious leap day serial `60`) stay completely intact.
 
-- **SC-29 (`Verifies: REQ-001-005`, `REQ-001-007`, `REQ-001-013`). Sheet visibility (`visible`, `hidden`, `veryHidden`) and comments.**
-  - *Given:* Workbook `ecdbcd03...xlsx` containing 17 `veryHidden` sheets, `4fdd79f2...xlsx` with hidden rows and columns, plus legacy notes and Excel 365 threaded comments.
+- **SC-29 (`Verifies: REQ-001-005`, `REQ-001-007`, `REQ-001-013`). Sheet visibility (`visible`, `hidden`, `very_hidden`) and comments.**
+  - *Given:* Workbook `ecdbcd03...xlsx` containing 17 XML `veryHidden` sheets, `4fdd79f2...xlsx` with hidden rows and columns, plus legacy notes and Excel 365 threaded comments.
   - *When:* Extracted into `Document` and projected into default `SerializedView`s.
-  - *Then:* Core `Document` preserves all three visibility states and attaches comments to exact cell coordinates, while default readable projections suppress `hidden` and `veryHidden` sheets with explicit provenance disclosure.
+  - *Then:* Core `Document` preserves all three visibility states (`visible`, `hidden`, `very_hidden`) and attaches comments to exact cell coordinates, while default readable projections suppress `hidden` and `very_hidden` sheets with explicit disclosure notes.
 
 - **SC-30 (`Verifies: REQ-001-002`, `REQ-001-007`, `REQ-001-013`). Oversized `<dimension>` tags, 1.52M-cell scale, and governance labels.**
   - *Given:* Workbooks carrying inflated `<dimension ref="A1:XFD1048576"/>` bounds, huge `lse-instrument-list-82.xlsx` (`1.52M` cells in sheets 7 and 8 with `55.1%` of NSM workbooks having >10 MB sheets), trailing blank columns, and `LabelInfo.xml` or Boldon James sensitivity custom XML.
@@ -169,7 +169,7 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 - **SC-31 (`Verifies: REQ-001-009`). Signed, scaled, and fixed-zero `ix:nonFraction` telemetry.**
   - *Given:* ESEF filing `051a2c61...zip` containing `<ix:nonFraction scale="6" sign="-">` without visual minus signs, two distinct tagged numbers inside one table cell, and 8,078 `ixt*:fixed-zero` transforms displaying visual dash glyphs representing `0`.
   - *When:* Parsed into `StructuredFact` overlays anchored to target units and cells.
-  - *Then:* Every `StructuredFact` preserves exact `scalePower10`, negative `signAttr`, `fixed-zero` transform semantics, and per-fact span bindings without losing negative signs or dropping zeros.
+  - *Then:* Every `StructuredFact` preserves exact base-10 scale factor, sign attribute, `fixed-zero` transform semantics, and per-fact span bindings without losing negative signs or dropping zeros.
 
 - **SC-32 (`Verifies: REQ-001-009`). Long `ix:continuation` chains, `<ix:hidden>` facts, and `<ix:exclude>` subtrees.**
   - *Given:* iXBRL documents splitting multi-block narratives via up to `3,817` `ix:continuation` fragments, storing declarations inside `<ix:hidden>` or `<ix:header>`, and nesting `<ix:exclude>` noise inside tagged blocks.
@@ -190,8 +190,8 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 - **SC-35 (`Verifies: REQ-001-010`, `REQ-001-011`, `REQ-001-013`). Landmarks, passive JSON meta, inline frames, and pre-rendered DOM boundaries.**
   - *Given:* (a) An article HTML page with `<nav>`, footer chrome, author and published date tags, and `<script type="application/ld+json">` (`signal-works`), (b) tracking 1x1 `<iframe>`s (`84.6%` of NSM HTMLs) vs content `<iframe srcdoc="...">` frames, and (c) Playwright `browser_rendered_dom` (`Cadogan` `exact-rendered.html`) containing an undismissed cookie banner and `"No results match your search criteria"` caused by blocked XHR or CORS requests, or a Medium `"Member-only story"` paywall.
-  - *When:* Extracted into `Document`, `DeclaredMeta`, `EmbeddedArtifact`, and `SerializedView`.
-  - *Then:* Core `Document` keeps full semantic DOM units while `primary_article` filters navigation chrome cleanly. JSON-LD and author and published fields populate `DeclaredMeta` (zero script execution), `<iframe srcdoc>` detaches as a single-hop `EmbeddedArtifact`, upstream `browser_rendered_dom` caveats propagate cleanly, and cookie assent, empty-search, and paywall admissibility gates remain outside `doc-extract` for callers.
+  - *When:* Extracted into `Document`, `DocumentMetadata`, `EmbeddedArtifact`, and `SerializedView`.
+  - *Then:* Core `Document` keeps full semantic DOM units while `primary_article` filters navigation chrome cleanly. JSON-LD and author and published fields populate declared metadata inside `DocumentMetadata` (zero script execution), `<iframe srcdoc>` detaches as a single-hop `EmbeddedArtifact`, upstream `browser_rendered_dom` caveats propagate cleanly, and cookie assent, empty-search, and paywall admissibility gates remain outside `doc-extract` for callers.
 
 - **SC-36 (`Verifies: REQ-001-010`). Cloudflare `data-cfemail` gaps and fixed-canvas `pdf2htmlEX` archives.**
   - *Given:* HTML filings with Cloudflare `data-cfemail` obfuscated addresses (`85.4%` of NSM HTMLs) and fixed-canvas `pdf2htmlEX` pages (archives up to 363.9 MB like `bd045912...zip`) holding `<div id="pf1">` pages, 80% to 98% base64 font and image blobs, and kerning `<span class="_ _0">` tokens.
@@ -200,9 +200,9 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 ## 9. Caller-Pull Member Extraction Security, Determinism, and Offline Boundaries
 
-- **SC-37 (`Verifies: REQ-001-002`, `REQ-001-011`). Bounded `extract_member_bytes` refuses second-hop hazards.**
-  - *Given:* Caller invokes bounded member extraction on an `EmbeddedArtifact` ID matching (a) a valid `.xlsx` embedding or canonical ESEF `.xhtml` entry, (b) a member whose decompressed stream triggers ZIP bomb limits, (c) a traversal or symlink entry, (d) an encrypted member, or (e) a nonexistent `artifactId`.
-  - *When:* `extract_member_bytes` runs bounded retrieval.
+- **SC-37 (`Verifies: REQ-001-002`, `REQ-001-011`). Bounded member byte retrieval refuses second-hop hazards.**
+  - *Given:* Caller invokes bounded member byte retrieval on an `EmbeddedArtifact` identifier matching (a) a valid `.xlsx` embedding, PDF `/EmbeddedFiles` payload, or canonical ESEF `.xhtml` entry, (b) a member whose decompressed stream triggers ZIP bomb limits, (c) a traversal or symlink entry, (d) an encrypted member, or (e) a nonexistent artifact identifier.
+  - *When:* Bounded member byte retrieval runs.
   - *Then:* Case (a) returns exact verified member bytes matching the hop-1 SHA-256 digest, while cases (b) through (e) fail closed cleanly without unpacking malicious payloads or dereferencing links.
 
 - **SC-38 (`Verifies: REQ-001-001`, `REQ-001-014`). Byte determinism, exhaustive accounting, and strict offline execution.**
@@ -217,7 +217,7 @@ All empirical paths excluded `archive/` and `skills/**/evaluations/`.
 | Repository / Subsystem | Branch and Commit SHA | Inspected Source Paths |
 | :--- | :--- | :--- |
 | `agentic-skills` | `main` @ `d95b8238d0291fa7a7ad6c03f2707a92f1e22276` | `agentic-skills/tools/doc-extract/doc_extract.py`, `agentic-skills/skills/data-engineering/infer-document-schema/references/document-extraction.md`, `agentic-skills/skills/personal-productivity/deck-builder/scripts/extract_docx.py`, `agentic-skills/skills/personal-productivity/deck-builder/scripts/dump_deck.py`, `agentic-skills/skills/personal-productivity/deck-builder/scripts/deliver.py` |
-| `deck-builder2` | `cleanup-obsolete-material` @ `394a462af80c2f15a837044625fc237c54e79ffc` | Presentation and document fixtures (`observable-work-draft.pptx`, `golden.pptx`, `ebrd-master.pptx`, `handout.docx`) |
+| `deck-builder2` | `cleanup-obsolete-material` @ `394a462af80c2f15a837044625fc237c54e79ffc` | Working-tree presentation fixtures alongside committed `handout.docx` (`observable-work-draft.pptx`, `golden.pptx`, `ebrd-master.pptx`, `handout.docx`) |
 | `llm-quant-factory` (`MarketData`) | `ae8c9cc67813359c862d9b71c79af3d79462e546` (`main` @ `ed8032b7a3a7339054f306aff818be97468f0b02`) | `MarketData/src/marketdata/fca_nsm/text_extract.py`, `MarketData/docs/adr/0048-historical-notice-pdf-text-extraction.md`, Bronze NSM corpus (`37,068` HTMLs, `2,062` PDFs, `410` ZIPs, `168` DOCXs, `34` DOCs, `127` XLSXs, `108` XHTMLs, `24` XMLs, `30,847+` extensionless blobs) |
 | `llm-quant-factory` (`SecurityEvidence`) | `ae8c9cc67813359c862d9b71c79af3d79462e546` (`main` @ `ed8032b7a3a7339054f306aff818be97468f0b02`) | `SecurityEvidence/src/security_evidence/gateway/extraction.py`, `html_shell.py`, `pdf_extract.py`, `SecurityEvidence/docs/adr/0021-document-extraction-libraries.md`, `SecurityEvidence/docs/adr/0023-document-conversion-by-format.md`, `SecurityEvidence/docs/research/adr-0021-extraction-options.md`, `SecurityEvidence/docs/design/design-007-single-adaptive-agent-continuity-assessment.md` (`404` HTML blobs, `67` route receipts, Barclays 494p & Seplat 508p PDFs, `two-sections.docx`) |
 | `funding-data` | `main` @ `769cd761fe9c3ac1e650c90895d2a46d0576e4ad` | `funding-data/backend/src/funding_data/extract/pdf.py`, `funding-data/docs/adr/009-tier3-only-reading-order-text.md`, `funding-data/.planning/spikes/008-pdf-extraction-methods-comparison/REPORT.md` (`412` EBRD PDFs plus `tiny.pdf`) |

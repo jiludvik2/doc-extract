@@ -69,7 +69,7 @@ def _rw(
         decisions=tds,
         expected_outcome=outcome,
         checks=checks,
-        budget=budget or PerfBudget(max_wall_ms=3000.0, max_peak_rss_mib=256.0),
+        budget=budget or PerfBudget(max_wall_ms=3000.0, max_peak_heap_mib=256.0),
         source_repo=source_repo,
         notes=notes,
     )
@@ -546,7 +546,7 @@ _RW02_EBRD_PDFS: tuple[EvaluationCase, ...] = (
     ),
     _rw(
         "RW-02-06",
-        "US29874QEU40 page 11 inline ~1% raster SOFR calculation formula images",
+        "US29874QEU40 page 11 inline ~1% raster SOFR formula (p.11 on 25-06-2025; p.12 on 19-03-2026)",
         kind="real_world_fidelity",
         fmt="pdf",
         env_var="FUNDING_DATA_ROOT",
@@ -599,6 +599,7 @@ _RW02_EBRD_PDFS: tuple[EvaluationCase, ...] = (
                 "rw02-08-a", "contains_all", "XS3111903269", "MiFIR product governance"
             ),
             _fc("rw02-08-b", "gap_present", "strikeout_annotation"),
+            _fc("rw02-08-c", "forbids", "UK MiFIR", scope="plain_reading_order"),
         ),
         source_repo="funding-data",
         hint=".pdf",
@@ -720,11 +721,14 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         scs=("SC-19",),
         tds=("TD-1-PDF", "TD-7-SERIALIZATION"),
         outcome="usable",
-        checks=(_fc("rw03-01-a", "page_contains", "Barclays", scope="464"),),
+        checks=(
+            _fc("rw03-01-a", "page_contains", "Barclays", scope="464"),
+            _fc("rw03-01-b", "forbids", "[Page 464]", scope="source_span_sample"),
+        ),
         source_repo="SecurityEvidence",
         hint=".pdf",
         budget=PerfBudget(
-            max_wall_ms=15000.0, max_peak_rss_mib=512.0, max_decoded_bytes=67_108_864
+            max_wall_ms=15000.0, max_peak_heap_mib=512.0, max_decoded_bytes=67_108_864
         ),
     ),
     _rw(
@@ -744,7 +748,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         source_repo="SecurityEvidence",
         hint=".pdf",
         budget=PerfBudget(
-            max_wall_ms=20000.0, max_peak_rss_mib=512.0, max_decoded_bytes=67_108_864
+            max_wall_ms=20000.0, max_peak_heap_mib=512.0, max_decoded_bytes=67_108_864
         ),
     ),
     _rw(
@@ -760,10 +764,18 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         scs=("SC-19",),
         tds=("TD-1-PDF",),
         outcome="usable",
-        checks=(_fc("rw03-03-a", "page_contains", "1", scope="1"),),
+        checks=(
+            _fc(
+                "rw03-03-a",
+                "page_contains",
+                "iShares III PLC",
+                "31 December 2025",
+                scope="1",
+            ),
+        ),
         source_repo="MarketData",
         hint=".pdf",
-        budget=PerfBudget(max_wall_ms=30000.0, max_peak_rss_mib=512.0),
+        budget=PerfBudget(max_wall_ms=30000.0, max_peak_heap_mib=512.0),
     ),
     _rw(
         "RW-03-04",
@@ -1055,7 +1067,7 @@ _RW04_WEB_HTML_AND_GZ: tuple[EvaluationCase, ...] = (
         ),
         source_repo="SecurityEvidence",
         hint=".html",
-        budget=PerfBudget(max_wall_ms=3000.0, max_peak_rss_mib=256.0),
+        budget=PerfBudget(max_wall_ms=3000.0, max_peak_heap_mib=256.0),
         notes="MarkItDown hit 256 MiB OOM twice on this file; markdownify produced 4.94 MB output.",
     ),
     _rw(
@@ -1283,7 +1295,7 @@ _RW05_EXTREME_ESEF_ZIP: tuple[EvaluationCase, ...] = (
         checks=(_fc("rw05-01-a", "gap_present", "embedded_document_not_expanded"),),
         source_repo="MarketData",
         hint=".zip",
-        budget=PerfBudget(max_wall_ms=3000.0, max_peak_rss_mib=128.0),
+        budget=PerfBudget(max_wall_ms=3000.0, max_peak_heap_mib=128.0),
     ),
     _rw(
         "RW-05-02",
@@ -1465,7 +1477,7 @@ _RW06_SPREADSHEETS: tuple[EvaluationCase, ...] = (
         checks=(_fc("rw06-07-a", "gap_present", "budget_limit"),),
         source_repo="MarketData",
         hint=".xlsx",
-        budget=PerfBudget(max_wall_ms=10000.0, max_peak_rss_mib=512.0),
+        budget=PerfBudget(max_wall_ms=10000.0, max_peak_heap_mib=512.0),
     ),
     _rw(
         "RW-06-08",
@@ -1539,7 +1551,7 @@ _RW07_OFFICE_DOCS: tuple[EvaluationCase, ...] = (
     ),
     _rw(
         "RW-07-03",
-        "a2a8b5c4 real NSM DOCX carrying 5,192 w:ins insertions and 2,411 w:del deletions",
+        "a2a8b5c4 real NSM DOCX carrying 1,011 w:ins insertions and 457 w:del deletions",
         kind="real_world_fidelity",
         fmt="docx",
         env_var="LLM_QUANT_FACTORY_ROOT",
@@ -1556,7 +1568,7 @@ _RW07_OFFICE_DOCS: tuple[EvaluationCase, ...] = (
     ),
     _rw(
         "RW-07-04",
-        "1b0d6b54 real NSM DOCX duplicating 56 text boxes across mc:AlternateContent Choice/Fallback",
+        "1b0d6b54 real NSM DOCX with 5 mc:AlternateContent wrappers and 56 w:txbxContent boxes",
         kind="real_world_fidelity",
         fmt="docx",
         env_var="LLM_QUANT_FACTORY_ROOT",
@@ -1567,7 +1579,15 @@ _RW07_OFFICE_DOCS: tuple[EvaluationCase, ...] = (
         scs=("SC-22",),
         tds=("TD-3-DOCX",),
         outcome="usable",
-        checks=(_fc("rw07-04-a", "contains_all", "1"),),
+        checks=(
+            _fc("rw07-04-a", "contains_all", "EVRAZ plc", "Attendance Card"),
+            _fc(
+                "rw07-04-b",
+                "unique_occurrence",
+                "Please use a black pen.",
+                "This form is issued only to the addressee(s)",
+            ),
+        ),
         source_repo="MarketData",
         hint=".docx",
     ),
@@ -1601,7 +1621,15 @@ _RW07_OFFICE_DOCS: tuple[EvaluationCase, ...] = (
         scs=("SC-22",),
         tds=("TD-3-DOCX",),
         outcome="usable",
-        checks=(_fc("rw07-06-a", "forbids", "continuationSeparator"),),
+        checks=(
+            _fc(
+                "rw07-06-a",
+                "contains_all",
+                "Reference handout for coordinators",
+                "What a skill is",
+            ),
+            _fc("rw07-06-b", "forbids", "continuationSeparator"),
+        ),
         source_repo="deck-builder2",
         hint=".docx",
     ),

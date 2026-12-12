@@ -49,6 +49,7 @@ FactCheckKind = Literal[
     "contains_all",
     "ordered_sequence",
     "forbids",
+    "unique_occurrence",
     "page_contains",
     "metadata_equals",
     "gap_present",
@@ -75,6 +76,7 @@ class SyntheticFixtureSpec:
         "signal_external_needs"
     )
     allow_empty_static: bool = False
+    allow_standalone_xml: bool = True
 
 
 @dataclass(frozen=True)
@@ -87,6 +89,10 @@ class LocalCorpusRef:
     sha256: str
     kind: Literal["local_corpus"] = "local_corpus"
     declared_hint: str | None = None
+    escalation_policy: Literal["fail_on_unusable", "signal_external_needs"] = (
+        "signal_external_needs"
+    )
+    allow_empty_static: bool = False
 
 
 InputSource = SyntheticFixtureSpec | LocalCorpusRef
@@ -104,11 +110,30 @@ class FactCheck:
 
 
 @dataclass(frozen=True)
+class MemberRetrievalSpec:
+    """Second-hop member byte retrieval assertion attached to an evaluation case."""
+
+    artifact_path: str
+    expected_status: Literal["ok", "failure"]
+    expected_sha256: str | None = None
+    expected_error_code: str | None = None
+
+
+@dataclass(frozen=True)
+class MemberRetrievalOutput:
+    """Result of caller-invoked single-hop member byte retrieval (SC-37)."""
+
+    status: Literal["ok", "failure"]
+    member_bytes: bytes = b""
+    error_code: str | None = None
+
+
+@dataclass(frozen=True)
 class PerfBudget:
     """Resource and repeatability envelope for a single evaluation case."""
 
     max_wall_ms: float | None = None
-    max_peak_rss_mib: float | None = None
+    max_peak_heap_mib: float | None = None
     max_output_bytes: int | None = None
     max_decoded_bytes: int | None = None
     min_repeat_runs: int = 2
@@ -130,6 +155,7 @@ class EvaluationCase:
     checks: tuple[FactCheck, ...]
     budget: PerfBudget
     source_repo: str
+    member_checks: tuple[MemberRetrievalSpec, ...] = ()
     notes: str = ""
 
 
@@ -155,6 +181,16 @@ class CandidateAdapter(Protocol):
 
     def extract(self, payload: bytes, *, case: EvaluationCase) -> CandidateOutput:
         """Run offline extraction on ``payload`` governed by ``case`` settings."""
+        ...
+
+    def extract_member(
+        self,
+        payload: bytes,
+        *,
+        artifact_path: str,
+        case: EvaluationCase,
+    ) -> MemberRetrievalOutput:
+        """Retrieve bounded bytes for a single hop-1 ``EmbeddedArtifact`` path."""
         ...
 
 

@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+import struct
 import zlib
 from collections.abc import Callable, Sequence
+
+_PDF_PADDING = bytes.fromhex(
+    "28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a"
+)
+_ENCRYPT_FILE_ID = b"doc-extract-ev01"
 
 _TINY_GRAY_JPEG_HEX = (
     "ffd8ffe000104a46494600010101006000600000ffdb00430002010101010102"
@@ -25,7 +32,13 @@ def _pdf_escape(text: str) -> str:
     return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
 
 
-def _build_pdf(objects: Sequence[bytes], *, root_obj: int = 1) -> bytes:
+def build_pdf(
+    objects: Sequence[bytes],
+    *,
+    root_obj: int = 1,
+    encrypt_obj: int | None = None,
+    file_id: bytes | None = None,
+) -> bytes:
     """Assemble valid PDF 1.4 bytes with exact object byte offsets and xref."""
     chunks: list[bytes] = [b"%PDF-1.4\n"]
     offsets: list[int] = [0]
@@ -41,11 +54,64 @@ def _build_pdf(objects: Sequence[bytes], *, root_obj: int = 1) -> bytes:
         f"xref\n0 {total_objs}\n0000000000 65535 f \n".encode("ascii"),
         *(f"{offset:010d} 00000 n \n".encode("ascii") for offset in offsets[1:]),
     ]
+    encrypt_entry = f"/Encrypt {encrypt_obj} 0 R" if encrypt_obj is not None else ""
+    id_entry = f"/ID[<{file_id.hex()}><{file_id.hex()}>]" if file_id is not None else ""
     trailer = (
-        f"trailer\n<</Size {total_objs}/Root {root_obj} 0 R>>\n"
+        f"trailer\n<</Size {total_objs}/Root {root_obj} 0 R{encrypt_entry}{id_entry}>>\n"
         f"startxref\n{xref_offset}\n%%EOF\n"
     ).encode("ascii")
     return b"".join([*chunks, *xref_lines, trailer])
+
+
+def _rc4(key: bytes, data: bytes) -> bytes:
+    s = list(range(256))
+    j = 0
+    for i in range(256):
+        j = (j + s[i] + key[i % len(key)]) & 0xFF
+        s[i], s[j] = s[j], s[i]
+    out = bytearray(len(data))
+    i = 0
+    j = 0
+    for idx, byte in enumerate(data):
+        i = (i + 1) & 0xFF
+        j = (j + s[i]) & 0xFF
+        s[i], s[j] = s[j], s[i]
+        out[idx] = byte ^ s[(s[i] + s[j]) & 0xFF]
+    return bytes(out)
+
+
+def _pad_pdf_pw(password: bytes) -> bytes:
+    return (password + _PDF_PADDING)[:32]
+
+
+def _build_encrypted_pdf(text: str, *, user_pw: bytes, owner_pw: bytes) -> bytes:
+    """Build a deterministic ISO 32000-1 /V 1 /R 2 (40-bit RC4) encrypted PDF."""
+    perm = -4
+    owner_key = _rc4(
+        hashlib.md5(_pad_pdf_pw(owner_pw or user_pw)).digest()[:5],
+        _pad_pdf_pw(user_pw),
+    )
+    file_key = hashlib.md5(
+        _pad_pdf_pw(user_pw) + owner_key + struct.pack("<i", perm) + _ENCRYPT_FILE_ID
+    ).digest()[:5]
+    user_key = _rc4(file_key, _PDF_PADDING)
+    obj_key = hashlib.md5(file_key + (5).to_bytes(3, "little") + b"\x00\x00").digest()[
+        :10
+    ]
+    encrypted_stream = _rc4(obj_key, _text_block([(72, 720, text)]))
+    encrypt_dict = (
+        f"<</Filter/Standard/V 1/R 2/Length 40/P {perm}"
+        f"/O<{owner_key.hex()}>/U<{user_key.hex()}>>>"
+    ).encode("ascii")
+    objects: list[bytes] = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+        _font_obj(),
+        _stream_obj(encrypted_stream),
+        encrypt_dict,
+    ]
+    return build_pdf(objects, encrypt_obj=6, file_id=_ENCRYPT_FILE_ID)
 
 
 def _font_obj() -> bytes:
@@ -75,7 +141,7 @@ def _simple_page_pdf(
         _font_obj(),
         content_stream,
     ]
-    return _build_pdf([*base, *extra_objs])
+    return build_pdf([*base, *extra_objs])
 
 
 def _text_block(lines: Sequence[tuple[int, int, str]]) -> bytes:
@@ -134,7 +200,7 @@ def pdf_split_table_multipage() -> bytes:
         p1,
         p2,
     ]
-    return _build_pdf(objects)
+    return build_pdf(objects)
 
 
 def pdf_zero_page_tiny() -> bytes:
@@ -311,7 +377,32 @@ def pdf_scale_100p() -> bytes:
         *page_objs,
         *stream_objs,
     ]
-    return _build_pdf(objects)
+    return build_pdf(objects)
+
+
+def pdf_minimal_digital() -> bytes:
+    """Clean 1-page valid digital PDF with exact xref/startxref offsets."""
+    return _simple_page_pdf(
+        _stream_obj(_text_block([(72, 720, "Minimal digital PDF body")]))
+    )
+
+
+def pdf_owner_encrypted() -> bytes:
+    """Owner-permissions-only RC4 PDF unlockable with empty user password."""
+    return _build_encrypted_pdf(
+        "Owner-restricted disclosure text",
+        user_pw=b"",
+        owner_pw=b"owner-secret",
+    )
+
+
+def pdf_user_locked() -> bytes:
+    """User-password-locked RC4 PDF that must fail closed."""
+    return _build_encrypted_pdf(
+        "User-locked secret text",
+        user_pw=b"user-secret",
+        owner_pw=b"owner-secret",
+    )
 
 
 PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
@@ -327,4 +418,7 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_flate_bomb_65mib": pdf_flate_bomb_65mib,
     "pdf_embedded_attachment": pdf_embedded_attachment,
     "pdf_scale_100p": pdf_scale_100p,
+    "pdf_minimal_digital": pdf_minimal_digital,
+    "pdf_owner_encrypted": pdf_owner_encrypted,
+    "pdf_user_locked": pdf_user_locked,
 }

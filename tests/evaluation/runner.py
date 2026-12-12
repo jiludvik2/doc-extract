@@ -25,9 +25,18 @@ from tests.evaluation.models import (
     EvaluationCase,
     FactCheck,
     LocalCorpusRef,
+    MemberRetrievalSpec,
     PerfBudget,
     SyntheticFixtureSpec,
 )
+
+CorpusStatus = Literal[
+    "ok",
+    "missing_env",
+    "missing_file",
+    "size_mismatch",
+    "hash_mismatch",
+]
 
 
 def _normalize_ws(text: str) -> str:
@@ -40,19 +49,14 @@ def _contains_token(haystack: str, needle: str) -> bool:
     return _normalize_ws(needle) in _normalize_ws(haystack)
 
 
-def _scope_text(output: CandidateOutput, scope: str | None) -> str:
-    if scope is not None and scope in output.metadata:
-        return output.metadata[scope]
-    return output.primary_text
-
-
-CorpusStatus = Literal[
-    "ok",
-    "missing_env",
-    "missing_file",
-    "size_mismatch",
-    "hash_mismatch",
-]
+def _resolve_scope_text(
+    output: CandidateOutput, scope: str | None
+) -> tuple[str | None, str]:
+    if scope is None:
+        return output.primary_text, ""
+    if scope not in output.metadata:
+        return None, f"missing scope {scope!r} in output.metadata"
+    return output.metadata[scope], ""
 
 
 def _inspect_local_ref(
@@ -120,7 +124,9 @@ def verify_local_corpora(
 
 
 def _check_contains_all(output: CandidateOutput, check: FactCheck) -> CheckOutcome:
-    haystack = _scope_text(output, check.scope)
+    haystack, err = _resolve_scope_text(output, check.scope)
+    if haystack is None:
+        return CheckOutcome(check.check_id, False, err)
     missing = [tok for tok in check.values if not _contains_token(haystack, tok)]
     if missing:
         return CheckOutcome(check.check_id, False, f"missing: {missing}")
@@ -128,7 +134,10 @@ def _check_contains_all(output: CandidateOutput, check: FactCheck) -> CheckOutco
 
 
 def _check_ordered_sequence(output: CandidateOutput, check: FactCheck) -> CheckOutcome:
-    norm_hay = _normalize_ws(_scope_text(output, check.scope))
+    haystack, err = _resolve_scope_text(output, check.scope)
+    if haystack is None:
+        return CheckOutcome(check.check_id, False, err)
+    norm_hay = _normalize_ws(haystack)
     pos = 0
     for token in check.values:
         norm_tok = _normalize_ws(token)
@@ -142,10 +151,29 @@ def _check_ordered_sequence(output: CandidateOutput, check: FactCheck) -> CheckO
 
 
 def _check_forbids(output: CandidateOutput, check: FactCheck) -> CheckOutcome:
-    haystack = _scope_text(output, check.scope)
+    haystack, err = _resolve_scope_text(output, check.scope)
+    if haystack is None:
+        return CheckOutcome(check.check_id, False, err)
     present = [tok for tok in check.values if _contains_token(haystack, tok)]
     if present:
         return CheckOutcome(check.check_id, False, f"forbidden_present: {present}")
+    return CheckOutcome(check.check_id, True, "ok")
+
+
+def _check_unique_occurrence(output: CandidateOutput, check: FactCheck) -> CheckOutcome:
+    haystack, err = _resolve_scope_text(output, check.scope)
+    if haystack is None:
+        return CheckOutcome(check.check_id, False, err)
+    norm_hay = _normalize_ws(haystack)
+    bad = [
+        f"{tok} (count={norm_hay.count(_normalize_ws(tok))})"
+        for tok in check.values
+        if norm_hay.count(_normalize_ws(tok)) != 1
+    ]
+    if bad:
+        return CheckOutcome(
+            check.check_id, False, f"expected exact single occurrence: {bad}"
+        )
     return CheckOutcome(check.check_id, True, "ok")
 
 
@@ -192,37 +220,83 @@ def _check_tuple_member(
     return CheckOutcome(check.check_id, True, "ok")
 
 
+def _evaluate_single_check(output: CandidateOutput, check: FactCheck) -> CheckOutcome:
+    result: CheckOutcome
+    match check.kind:
+        case "contains_all":
+            result = _check_contains_all(output, check)
+        case "ordered_sequence":
+            result = _check_ordered_sequence(output, check)
+        case "forbids":
+            result = _check_forbids(output, check)
+        case "unique_occurrence":
+            result = _check_unique_occurrence(output, check)
+        case "page_contains":
+            result = _check_page_contains(output, check)
+        case "metadata_equals":
+            result = _check_metadata_equals(output, check)
+        case "gap_present" | "artifact_present" | "fact_overlay":
+            fields: dict[str, tuple[tuple[str, ...], str]] = {
+                "gap_present": (output.gap_codes, "gaps"),
+                "artifact_present": (output.artifact_paths, "artifacts"),
+                "fact_overlay": (output.fact_tokens, "fact_overlay"),
+            }
+            actual_items, label = fields[check.kind]
+            result = _check_tuple_member(actual_items, check, label)
+        case _ as unreachable:
+            assert_never(unreachable)
+    return result
+
+
 def evaluate_fact_checks(
     output: CandidateOutput,
     checks: Sequence[FactCheck],
 ) -> tuple[CheckOutcome, ...]:
     """Evaluate all ``FactCheck`` assertions against a candidate output."""
-    outcomes: list[CheckOutcome] = []
-    for check in checks:
-        match check.kind:
-            case "contains_all":
-                outcomes.append(_check_contains_all(output, check))
-            case "ordered_sequence":
-                outcomes.append(_check_ordered_sequence(output, check))
-            case "forbids":
-                outcomes.append(_check_forbids(output, check))
-            case "page_contains":
-                outcomes.append(_check_page_contains(output, check))
-            case "metadata_equals":
-                outcomes.append(_check_metadata_equals(output, check))
-            case "gap_present":
-                outcomes.append(_check_tuple_member(output.gap_codes, check, "gaps"))
-            case "artifact_present":
-                outcomes.append(
-                    _check_tuple_member(output.artifact_paths, check, "artifacts")
-                )
-            case "fact_overlay":
-                outcomes.append(
-                    _check_tuple_member(output.fact_tokens, check, "fact_overlay")
-                )
-            case _ as unreachable:
-                assert_never(unreachable)
-    return tuple(outcomes)
+    return tuple(_evaluate_single_check(output, check) for check in checks)
+
+
+def _evaluate_single_member(
+    adapter: CandidateAdapter,
+    payload: bytes,
+    case: EvaluationCase,
+    spec: MemberRetrievalSpec,
+) -> CheckOutcome:
+    check_id = f"member:{spec.artifact_path}"
+    res = adapter.extract_member(payload, artifact_path=spec.artifact_path, case=case)
+    if res.status != spec.expected_status:
+        return CheckOutcome(
+            check_id, False, f"status={res.status!r} != {spec.expected_status!r}"
+        )
+    if spec.expected_status == "ok" and spec.expected_sha256 is not None:
+        actual_sha = hashlib.sha256(res.member_bytes).hexdigest()
+        if actual_sha != spec.expected_sha256:
+            return CheckOutcome(
+                check_id, False, f"sha256={actual_sha!r} != {spec.expected_sha256!r}"
+            )
+    if (
+        spec.expected_status == "failure"
+        and spec.expected_error_code is not None
+        and res.error_code != spec.expected_error_code
+    ):
+        return CheckOutcome(
+            check_id,
+            False,
+            f"error_code={res.error_code!r} != {spec.expected_error_code!r}",
+        )
+    return CheckOutcome(check_id, True, "ok")
+
+
+def evaluate_member_checks(
+    adapter: CandidateAdapter,
+    payload: bytes,
+    case: EvaluationCase,
+) -> tuple[CheckOutcome, ...]:
+    """Evaluate all second-hop ``MemberRetrievalSpec`` assertions on ``case``."""
+    return tuple(
+        _evaluate_single_member(adapter, payload, case, spec)
+        for spec in case.member_checks
+    )
 
 
 def _output_digest(output: CandidateOutput) -> str:
@@ -261,10 +335,11 @@ def _probe_peak_kib(
     if not was_tracing:
         tracemalloc.start()
     try:
+        current_before, _ = tracemalloc.get_traced_memory()
         tracemalloc.reset_peak()
         adapter.extract(payload, case=case)
         _, peak_bytes = tracemalloc.get_traced_memory()
-        return peak_bytes // 1024
+        return max(peak_bytes - current_before, 0) // 1024
     finally:
         if not was_tracing:
             tracemalloc.stop()
@@ -282,11 +357,11 @@ def _budget_violations(
     if budget.max_wall_ms is not None and wall_ms_median > budget.max_wall_ms:
         violations.append(f"wall_ms {wall_ms_median:.1f} > {budget.max_wall_ms:.1f}")
     if (
-        budget.max_peak_rss_mib is not None
-        and (peak_kib / 1024.0) > budget.max_peak_rss_mib
+        budget.max_peak_heap_mib is not None
+        and (peak_kib / 1024.0) > budget.max_peak_heap_mib
     ):
         violations.append(
-            f"peak_mib {peak_kib / 1024.0:.2f} > {budget.max_peak_rss_mib:.2f}"
+            f"peak_mib {peak_kib / 1024.0:.2f} > {budget.max_peak_heap_mib:.2f}"
         )
     if budget.max_output_bytes is not None and output_bytes > budget.max_output_bytes:
         violations.append(f"output_bytes {output_bytes} > {budget.max_output_bytes}")
@@ -299,19 +374,22 @@ def _budget_violations(
 
 
 def _summarize_runs(
-    adapter_name: str,
+    adapter: CandidateAdapter,
+    payload: bytes,
     case: EvaluationCase,
     outputs: Sequence[CandidateOutput],
     wall_samples: Sequence[float],
-    cpu_samples: Sequence[float],
     *,
+    cpu_samples: Sequence[float],
     peak_kib: int,
 ) -> CaseEvaluation:
     first = outputs[0]
     digests = {_output_digest(item) for item in outputs}
     deterministic = len(digests) == 1
-    check_outcomes = evaluate_fact_checks(first, case.checks)
-    checks_passed = sum(1 for item in check_outcomes if item.passed)
+    fact_outcomes = evaluate_fact_checks(first, case.checks)
+    member_outcomes = evaluate_member_checks(adapter, payload, case)
+    all_outcomes = (*fact_outcomes, *member_outcomes)
+    checks_passed = sum(1 for item in all_outcomes if item.passed)
     outcome_matched = first.outcome == case.expected_outcome
     output_bytes = len(first.primary_text.encode("utf-8"))
     wall_med = statistics.median(wall_samples)
@@ -324,17 +402,17 @@ def _summarize_runs(
     )
     passed = (
         outcome_matched
-        and checks_passed == len(check_outcomes)
+        and checks_passed == len(all_outcomes)
         and deterministic
         and not violations
     )
     return CaseEvaluation(
         case_id=case.case_id,
-        adapter_name=adapter_name,
+        adapter_name=adapter.name,
         status="passed" if passed else "failed",
         outcome_matched=outcome_matched,
         checks_passed=checks_passed,
-        checks_total=len(check_outcomes),
+        checks_total=len(all_outcomes),
         repeat_deterministic=deterministic,
         wall_ms_median=wall_med,
         wall_ms_min=min(wall_samples),
@@ -343,7 +421,7 @@ def _summarize_runs(
         peak_kib=peak_kib,
         output_bytes=output_bytes,
         budget_violations=violations,
-        check_outcomes=check_outcomes,
+        check_outcomes=all_outcomes,
         detail="" if passed else "assertion, determinism, or budget failure",
     )
 
@@ -357,7 +435,7 @@ def _unavailable_eval(
         status="unavailable",
         outcome_matched=False,
         checks_passed=0,
-        checks_total=len(case.checks),
+        checks_total=len(case.checks) + len(case.member_checks),
         repeat_deterministic=False,
         wall_ms_median=0.0,
         wall_ms_min=0.0,
@@ -378,11 +456,12 @@ def run_case(
     runs: int | None = None,
     env: Mapping[str, str] | None = None,
 ) -> CaseEvaluation:
-    """Execute ``case`` on ``adapter`` across multiple repeat runs and one memory probe."""
+    """Execute ``case`` on ``adapter`` across repeat runs and one memory probe."""
     payload, status = resolve_case_bytes(case, env=env)
     if payload is None:
         return _unavailable_eval(adapter.name, case, status)
-    total_runs = max(runs if runs is not None else case.budget.min_repeat_runs, 1)
+    requested = runs if runs is not None else case.budget.min_repeat_runs
+    total_runs = max(requested, case.budget.min_repeat_runs, 1)
     outputs: list[CandidateOutput] = []
     walls: list[float] = []
     cpus: list[float] = []
@@ -392,7 +471,15 @@ def run_case(
         walls.append(wall_ms)
         cpus.append(cpu_ms)
     peak_kib = _probe_peak_kib(adapter, payload, case)
-    return _summarize_runs(adapter.name, case, outputs, walls, cpus, peak_kib=peak_kib)
+    return _summarize_runs(
+        adapter,
+        payload,
+        case,
+        outputs,
+        walls,
+        cpu_samples=cpus,
+        peak_kib=peak_kib,
+    )
 
 
 def _compare_single_case(
@@ -419,11 +506,12 @@ def _compare_single_case(
     for adapter in adapters:
         peak_kib = _probe_peak_kib(adapter, payload, case)
         results[adapter.name] = _summarize_runs(
-            adapter.name,
+            adapter,
+            payload,
             case,
             outputs[adapter.name],
             walls[adapter.name],
-            cpus[adapter.name],
+            cpu_samples=cpus[adapter.name],
             peak_kib=peak_kib,
         )
     return results

@@ -14,19 +14,7 @@ from tests.evaluation.fixtures._containers import (
     build_gzip_bytes,
     build_zip_bytes,
 )
-
-_MINIMAL_PDF = (
-    b"%PDF-1.4\n"
-    b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
-    b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
-    b"3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>endobj\n"
-    b"xref\n0 4\n"
-    b"0000000000 65535 f \n"
-    b"0000000009 00000 n \n"
-    b"0000000056 00000 n \n"
-    b"0000000105 00000 n \n"
-    b"trailer<</Size 4/Root 1 0 R>>\nstartxref\n171\n%%EOF\n"
-)
+from tests.evaluation.fixtures.pdf import pdf_minimal_digital, pdf_owner_encrypted
 
 
 def text_valid_utf8() -> bytes:
@@ -76,6 +64,14 @@ def xml_doctype_reject() -> bytes:
     )
 
 
+def xml_valid_standalone() -> bytes:
+    """Valid standalone generic XML without DOCTYPE for policy-disable checks."""
+    return (
+        b'<?xml version="1.0" encoding="utf-8"?>\n'
+        b"<ExtractivesReport><Item>Revenue 100</Item></ExtractivesReport>\n"
+    )
+
+
 def xhtml_doctype_admit() -> bytes:
     """Valid XHTML iXBRL-style document starting with a benign HTML DOCTYPE prolog."""
     return (
@@ -110,8 +106,8 @@ def gz_single_html() -> bytes:
 
 
 def gz_single_pdf() -> bytes:
-    """Single-stream gzip wrapper around a valid digital PDF."""
-    return build_gzip_bytes(_MINIMAL_PDF, filename="report.pdf")
+    """Single-stream gzip wrapper around an owner-permissions-only encrypted PDF."""
+    return build_gzip_bytes(pdf_owner_encrypted(), filename="report.pdf")
 
 
 def gz_nested_double() -> bytes:
@@ -161,7 +157,7 @@ def zip_general_multi() -> bytes:
     return build_zip_bytes(
         [
             ("docs/announcement.html", html_us_ascii_utf8_pound()),
-            ("docs/pricing.pdf", _MINIMAL_PDF),
+            ("docs/pricing.pdf", pdf_minimal_digital()),
         ]
     )
 
@@ -257,6 +253,7 @@ ARCHIVE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_cp1252_fallback": html_cp1252_fallback,
     "html_us_ascii_utf8_pound": html_us_ascii_utf8_pound,
     "xml_doctype_reject": xml_doctype_reject,
+    "xml_valid_standalone": xml_valid_standalone,
     "xhtml_doctype_admit": xhtml_doctype_admit,
     "legacy_doc_ole2": legacy_doc_ole2,
     "macro_xlsm": macro_xlsm,

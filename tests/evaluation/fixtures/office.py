@@ -68,7 +68,8 @@ def _wrap_xlsx(
     ]
     if extra_entries:
         entries.extend(extra_entries)
-    return build_zip_bytes(entries)
+    deduped = list(dict(entries).items())
+    return build_zip_bytes(deduped)
 
 
 def _xlsx_swapped_book(*, swapped: bool) -> bytes:
@@ -256,11 +257,21 @@ def xlsx_inflated_dimension_and_labels() -> bytes:
         f'<c r="B1" t="inlineStr"><is><t>GB00BMH19X50</t></is></c></row></sheetData></worksheet>'
     )
     label_xml = b'<?xml version="1.0"?><clbl:labelList xmlns:clbl="http://schemas.microsoft.com/office/2020/mipLabelMetadata"><clbl:label id="CONFIDENTIAL" enabled="1" name="Confidential"/></clbl:labelList>'
+    root_rels_with_label = (
+        f'<?xml version="1.0" encoding="UTF-8"?>'
+        f'<Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/officeDocument" Target="xl/workbook.xml"/>'
+        f'<Relationship Id="rIdLbl" Type="http://schemas.microsoft.com/office/2020/mipLabelMetadata" Target="docMetadata/LabelInfo.xml"/>'
+        f"</Relationships>"
+    )
     return _wrap_xlsx(
         wb,
         rels,
         [("worksheets/sheet1.xml", sheet)],
-        extra_entries=[("docMetadata/LabelInfo.xml", label_xml)],
+        extra_entries=[
+            ("_rels/.rels", root_rels_with_label.encode("utf-8")),
+            ("docMetadata/LabelInfo.xml", label_xml),
+        ],
     )
 
 
@@ -326,7 +337,8 @@ def _wrap_docx(
     ]
     if extra_entries:
         entries.extend(extra_entries)
-    return build_zip_bytes(entries)
+    deduped = list(dict(entries).items())
+    return build_zip_bytes(deduped)
 
 
 def docx_two_sections_inverted_headers() -> bytes:
@@ -404,8 +416,8 @@ def docx_alternate_content_and_separators() -> bytes:
     )
     footnotes = (
         f'<?xml version="1.0"?><w:footnotes xmlns:w="{_W_NS}">'
-        f'<w:footnote w:type="separator" w:id="-1"><w:p/></w:footnote>'
-        f'<w:footnote w:type="continuationSeparator" w:id="0"><w:p/></w:footnote>'
+        f'<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:t>SeparatorBoilerplateMustDrop</w:t></w:r></w:p></w:footnote>'
+        f'<w:footnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:t>ContinuationSeparatorMustDrop</w:t></w:r></w:p></w:footnote>'
         f"</w:footnotes>"
     )
     return _wrap_docx(

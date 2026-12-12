@@ -245,6 +245,14 @@ def test_synthetic_pdf_xref_and_encryption_contracts() -> None:
     end = bomb_pdf.find(b"\nendstream", start)
     assert len(zlib.decompress(bomb_pdf[start:end])) == 65 * 1024 * 1024
 
+    ar_stmt_pdf = build_synthetic_fixture("pdf_annual_report_statements")
+    assert b"/Count 2" in ar_stmt_pdf
+
+    ar_charts_pdf = build_synthetic_fixture("pdf_annual_report_figures_and_charts")
+    assert b"/Count 2" in ar_charts_pdf
+    assert b"/ImChart" in ar_charts_pdf
+    assert b"/DCTDecode" in ar_charts_pdf
+
 
 def test_synthetic_archives_and_ooxml_structural_contracts() -> None:
     for key in (

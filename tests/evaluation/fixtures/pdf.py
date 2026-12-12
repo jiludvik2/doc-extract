@@ -396,6 +396,123 @@ def pdf_owner_encrypted() -> bytes:
     )
 
 
+def _two_page_pdf(
+    p1_stream: bytes,
+    p2_stream: bytes,
+    *,
+    p2_xobjects_ref: str = "",
+    extra_objs: Sequence[bytes] = (),
+) -> bytes:
+    """Build a valid 2-page PDF with shared /F1 Helvetica font and optional p2 XObjects."""
+    p2_resources = f"/Font<</F1 3 0 R>>{p2_xobjects_ref}"
+    objects: list[bytes] = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[4 0 R 5 0 R]/Count 2>>",
+        _font_obj(),
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents 6 0 R>>",
+        (
+            f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]"
+            f"/Resources<<{p2_resources}>>/Contents 7 0 R>>"
+        ).encode("ascii"),
+        p1_stream,
+        p2_stream,
+        *extra_objs,
+    ]
+    return build_pdf(objects)
+
+
+def pdf_annual_report_statements() -> bytes:
+    """Two-page synthetic annual report carrying income statement and balance sheet figures."""
+    p1 = _stream_obj(
+        _text_block(
+            [
+                (72, 740, "ACME HOLDINGS PLC - ANNUAL REPORT 2025"),
+                (72, 718, "Consolidated Income Statement"),
+                (72, 700, "For the year ended 31 December 2025 (GBP m)"),
+                (72, 672, "Line item"),
+                (290, 672, "Note"),
+                (370, 672, "2025"),
+                (460, 672, "2024"),
+                (72, 650, "Revenue"),
+                (290, 650, "3"),
+                (370, 650, "2,150.4"),
+                (460, 650, "1,980.0"),
+                (72, 632, "Cost of sales"),
+                (370, 632, "(1,420.2)"),
+                (460, 632, "(1,310.5)"),
+                (72, 614, "Operating profit"),
+                (370, 614, "580.2"),
+                (460, 614, "490.8"),
+                (72, 596, "Finance costs"),
+                (290, 596, "6"),
+                (370, 596, "(42.5)"),
+                (460, 596, "(38.0)"),
+                (72, 578, "Profit before tax"),
+                (370, 578, "537.7"),
+                (460, 578, "452.8"),
+                (72, 560, "Basic earnings per share"),
+                (290, 560, "8"),
+                (370, 560, "42.5p"),
+                (460, 560, "36.1p"),
+            ]
+        )
+    )
+    p2 = _stream_obj(
+        _text_block(
+            [
+                (72, 740, "Consolidated Balance Sheet"),
+                (72, 720, "As at 31 December 2025 (GBP m)"),
+                (72, 692, "Line item"),
+                (370, 692, "2025"),
+                (460, 692, "2024"),
+                (72, 670, "Total assets"),
+                (370, 670, "4,812.0"),
+                (460, 670, "4,530.5"),
+                (72, 652, "Total liabilities"),
+                (370, 652, "(2,910.4)"),
+                (460, 652, "(2,825.0)"),
+                (72, 634, "Net assets"),
+                (370, 634, "1,901.6"),
+                (460, 634, "1,705.5"),
+            ]
+        )
+    )
+    return _two_page_pdf(p1, p2)
+
+
+def pdf_annual_report_figures_and_charts() -> bytes:
+    """Two-page annual report with vector KPI bar-chart callouts (p1) and >=50% raster chart (p2)."""
+    p1_content = (
+        b"0.2 0.4 0.7 rg 90 480 40 90 re f 170 480 40 105 re f 250 480 40 120 re f 0 g\n"
+        + _text_block(
+            [
+                (72, 740, "Figure 1: Revenue Bridge 2023-2025 (GBP m)"),
+                (90, 460, "2023: 1,810"),
+                (170, 460, "2024: 1,980"),
+                (250, 460, "2025: 2,150"),
+                (72, 420, "YoY growth: +8.6%"),
+                (250, 420, "RoTE: 11.3%"),
+            ]
+        )
+    )
+    p2_content = (
+        _text_block(
+            [
+                (72, 740, "Figure 2: Divisional Margin Trajectory"),
+                (72, 718, "Embedded raster chart figure requiring visual review."),
+            ]
+        )
+        + b"\nq 500 0 0 520 56 140 cm /ImChart Do Q\n"
+    )
+    img_obj = _image_xobject(_TINY_GRAY_JPEG, filter_name="DCTDecode")
+    return _two_page_pdf(
+        _stream_obj(p1_content),
+        _stream_obj(p2_content),
+        p2_xobjects_ref="/XObject<</ImChart 8 0 R>>",
+        extra_objs=[img_obj],
+    )
+
+
 def pdf_user_locked() -> bytes:
     """User-password-locked RC4 PDF that must fail closed."""
     return _build_encrypted_pdf(
@@ -421,4 +538,6 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_minimal_digital": pdf_minimal_digital,
     "pdf_owner_encrypted": pdf_owner_encrypted,
     "pdf_user_locked": pdf_user_locked,
+    "pdf_annual_report_statements": pdf_annual_report_statements,
+    "pdf_annual_report_figures_and_charts": pdf_annual_report_figures_and_charts,
 }

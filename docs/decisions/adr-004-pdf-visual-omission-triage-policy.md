@@ -1,7 +1,9 @@
 ---
 type: adr
 id: ADR-004
-status: proposed
+status: accepted
+accepted_on: "2026-12-13"
+acceptance_ref: "PR #6 (commit a246f63063eae231e7ecca500b6a68f39bce0f1b) and explicit user approval on 2026-12-13"
 ---
 
 # ADR-004: PDF visual-omission triage exclusion policy
@@ -11,7 +13,7 @@ status: proposed
 Under the core digital PDF stack selected in [ADR-001](adr-001-pdf-extraction-stack.md) (`pypdfium2` + `pypdf` with `cryptography`), all `114/114` `TD-1-PDF` content, security, `/StrikeOut`, `/CropBox`, and gap checks pass (`100%`), while `14` of `55` PDFs yield `partial` outcomes rather than `usable` due to inline or page-level raster flags. Visual inspection across all `223` pre-triage flagged pages (`20` documents) established that those `14` cases split cleanly into two distinct classes:
 
 - **`12` documents genuinely omit unextracted rasterized content:** e.g., `RW-02-03` `p.10` (two rasterized SOFR formulas), `RW-02-02` `p.5` (`89` micro-tiled signature images), and `RW-03-02`, `RW-03-07`, `RW-03-10`, `RW-01-04`, and `RW-01-09` (chart, infographic, or cover text embedded strictly as raster graphics). These `12` PDFs are legitimately `partial` under `REQ-001-012`.
-- **`2` documents are decorative-image false positives (`RW-01-02`, `RW-01-08`):** inline portrait or photo rasters carry zero omitted substantive text. Even then, [Normative Table 2](../requirements/requirements-001-document-extraction.md#L180-L191) specifies that `partial_with_gaps` still emits full primary document content under both `signal_external_needs` and `fail_on_unusable`, alongside explicit `PageRecord` and `CoverageGap` diagnostics.
+- **`2` documents are decorative-image false positives (`RW-01-02`, `RW-01-08`):** inline portrait or photo rasters carry zero omitted substantive text. Even then, [Normative Table 2](../requirements/requirements-001-document-extraction.md#caller-pull-artifacts-diagnostics-outcomes-and-boundaries) specifies that `partial_with_gaps` still emits full primary document content under both `signal_external_needs` and `fail_on_unusable`, alongside explicit `PageRecord` and `CoverageGap` diagnostics.
 
 Deciding whether `doc-extract` should relax `REQUIREMENTS-001` `Explicit Exclusion #3` to render PDF pages and run in-process OCR or layout-detection models solely for secondary decorative-raster triage—or preserve the exclusion and leave visual inspection to consumers—is evaluated independently here.
 

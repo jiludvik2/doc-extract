@@ -1,0 +1,621 @@
+"""Deterministic synthetic PDF 1.4 fixture builders covering fidelity and safety cases."""
+
+from __future__ import annotations
+
+import hashlib
+import struct
+import zlib
+from collections.abc import Callable, Sequence
+
+_PDF_PADDING = bytes.fromhex(
+    "28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a"
+)
+_ENCRYPT_FILE_ID = b"doc-extract-ev01"
+
+_TINY_GRAY_JPEG_HEX = (
+    "ffd8ffe000104a46494600010101006000600000ffdb00430002010101010102"
+    "0101010202020202040302020202050404030406050606060506060607090806"
+    "0709070606080b08090a0a0a0a0a06080b0c0b0a0c090a0a0affc2000b080001"
+    "000101011100ffc40014000100000000000000000000000000000000ffda0008"
+    "0101000000017fffc400141001000000000000000000000000000000ffda0008"
+    "0101000105027fffc400141001000000000000000000000000000000ffda0008"
+    "010100063f027fffc400141001000000000000000000000000000000ffda0008"
+    "010100013f217fffda00080101000000107fffc4001410010000000000000000"
+    "000000000000ffda0008010100013f107fffd9"
+)
+
+_TINY_GRAY_JPEG = bytes.fromhex(_TINY_GRAY_JPEG_HEX)
+_TINY_FLATE_PIXEL = zlib.compress(b"\x80", level=9)
+
+
+def _pdf_escape(text: str) -> str:
+    return text.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
+
+
+def build_pdf(
+    objects: Sequence[bytes],
+    *,
+    root_obj: int = 1,
+    encrypt_obj: int | None = None,
+    file_id: bytes | None = None,
+) -> bytes:
+    """Assemble valid PDF 1.4 bytes with exact object byte offsets and xref."""
+    chunks: list[bytes] = [b"%PDF-1.4\n"]
+    offsets: list[int] = [0]
+    cursor = len(chunks[0])
+    for index, body in enumerate(objects, start=1):
+        entry = f"{index} 0 obj\n".encode("ascii") + body + b"\nendobj\n"
+        offsets.append(cursor)
+        chunks.append(entry)
+        cursor += len(entry)
+    xref_offset = cursor
+    total_objs = len(objects) + 1
+    xref_lines = [
+        f"xref\n0 {total_objs}\n0000000000 65535 f \n".encode("ascii"),
+        *(f"{offset:010d} 00000 n \n".encode("ascii") for offset in offsets[1:]),
+    ]
+    encrypt_entry = f"/Encrypt {encrypt_obj} 0 R" if encrypt_obj is not None else ""
+    id_entry = f"/ID[<{file_id.hex()}><{file_id.hex()}>]" if file_id is not None else ""
+    trailer = (
+        f"trailer\n<</Size {total_objs}/Root {root_obj} 0 R{encrypt_entry}{id_entry}>>\n"
+        f"startxref\n{xref_offset}\n%%EOF\n"
+    ).encode("ascii")
+    return b"".join([*chunks, *xref_lines, trailer])
+
+
+def _rc4(key: bytes, data: bytes) -> bytes:
+    s = list(range(256))
+    j = 0
+    for i in range(256):
+        j = (j + s[i] + key[i % len(key)]) & 0xFF
+        s[i], s[j] = s[j], s[i]
+    out = bytearray(len(data))
+    i = 0
+    j = 0
+    for idx, byte in enumerate(data):
+        i = (i + 1) & 0xFF
+        j = (j + s[i]) & 0xFF
+        s[i], s[j] = s[j], s[i]
+        out[idx] = byte ^ s[(s[i] + s[j]) & 0xFF]
+    return bytes(out)
+
+
+def _pad_pdf_pw(password: bytes) -> bytes:
+    return (password + _PDF_PADDING)[:32]
+
+
+def _build_encrypted_pdf(text: str, *, user_pw: bytes, owner_pw: bytes) -> bytes:
+    """Build a deterministic ISO 32000-1 /V 1 /R 2 (40-bit RC4) encrypted PDF."""
+    perm = -4
+    owner_key = _rc4(
+        hashlib.md5(_pad_pdf_pw(owner_pw or user_pw)).digest()[:5],
+        _pad_pdf_pw(user_pw),
+    )
+    file_key = hashlib.md5(
+        _pad_pdf_pw(user_pw) + owner_key + struct.pack("<i", perm) + _ENCRYPT_FILE_ID
+    ).digest()[:5]
+    user_key = _rc4(file_key, _PDF_PADDING)
+    obj_key = hashlib.md5(file_key + (5).to_bytes(3, "little") + b"\x00\x00").digest()[
+        :10
+    ]
+    encrypted_stream = _rc4(obj_key, _text_block([(72, 720, text)]))
+    encrypt_dict = (
+        f"<</Filter/Standard/V 1/R 2/Length 40/P {perm}"
+        f"/O<{owner_key.hex()}>/U<{user_key.hex()}>>>"
+    ).encode("ascii")
+    objects: list[bytes] = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+        _font_obj(),
+        _stream_obj(encrypted_stream),
+        encrypt_dict,
+    ]
+    return build_pdf(objects, encrypt_obj=6, file_id=_ENCRYPT_FILE_ID)
+
+
+def _font_obj() -> bytes:
+    return b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>"
+
+
+def _stream_obj(content: bytes, *, extra_dict: str = "") -> bytes:
+    header = f"<</Length {len(content)}{extra_dict}>>\nstream\n".encode("ascii")
+    return header + content + b"\nendstream"
+
+
+def _simple_page_pdf(
+    content_stream: bytes,
+    *,
+    annots_ref: str = "",
+    xobjects_ref: str = "",
+    names_ref: str = "",
+    extra_objs: Sequence[bytes] = (),
+) -> bytes:
+    resources = "/Font<</F1 4 0 R>>" + xobjects_ref
+    page_dict = f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<<{resources}>>/Contents 5 0 R{annots_ref}>>"
+    catalog = f"<</Type/Catalog/Pages 2 0 R{names_ref}>>".encode("ascii")
+    base: list[bytes] = [
+        catalog,
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        page_dict.encode("ascii"),
+        _font_obj(),
+        content_stream,
+    ]
+    return build_pdf([*base, *extra_objs])
+
+
+def _text_block(lines: Sequence[tuple[int, int, str]]) -> bytes:
+    ops = [b"BT /F1 11 Tf"]
+    for x, y, text in lines:
+        ops.append(f"1 0 0 1 {x} {y} Tm ({_pdf_escape(text)}) Tj".encode("latin-1"))
+    ops.append(b"ET")
+    return b"\n".join(ops)
+
+
+def pdf_two_column_summary() -> bytes:
+    """EBRD-style two-column SUMMARY OF THE NOTES keeping label-value pairs aligned."""
+    stream = _text_block(
+        [
+            (72, 740, "PRICING SUPPLEMENT"),
+            (72, 720, "SUMMARY OF THE NOTES"),
+            (72, 690, "1 Specified Currency:"),
+            (280, 690, "EUR"),
+            (72, 670, "2 Aggregate Nominal Amount:"),
+            (280, 670, "EUR 25,000,000"),
+            (72, 650, "3 Issue Date:"),
+            (280, 650, "1 August 2025"),
+            (72, 630, "ISIN:"),
+            (280, 630, "XS3030091329"),
+        ]
+    )
+    return _simple_page_pdf(_stream_obj(stream))
+
+
+def pdf_split_table_multipage() -> bytes:
+    """Two-page PDF splitting one logical terms table across physical pages 1 and 2."""
+    p1 = _stream_obj(
+        _text_block(
+            [
+                (72, 740, "PROVISIONS RELATING TO REDEMPTION"),
+                (72, 90, "23 Final Redemption Amount of each Note:"),
+                (300, 90, "See Formula Note where the"),
+            ]
+        )
+    )
+    p2 = _stream_obj(
+        _text_block(
+            [
+                (300, 740, "index applies to redemption amount"),
+                (72, 710, "24 Early Redemption Amount:"),
+                (300, 710, "100.00 per cent."),
+            ]
+        )
+    )
+    objects: list[bytes] = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 6 0 R>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 7 0 R>>",
+        _font_obj(),
+        p1,
+        p2,
+    ]
+    return build_pdf(objects)
+
+
+def pdf_zero_page_tiny() -> bytes:
+    """Exact 69-byte degenerate PDF with zero pages matching funding-data tiny.pdf."""
+    return b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n"
+
+
+def _image_xobject(
+    data: bytes,
+    *,
+    width: int = 1,
+    height: int = 1,
+    filter_name: str,
+) -> bytes:
+    header = (
+        f"<</Type/XObject/Subtype/Image/Width {width}/Height {height}"
+        f"/ColorSpace/DeviceGray/BitsPerComponent 8/Filter/{filter_name}/Length {len(data)}>>\nstream\n"
+    ).encode("ascii")
+    return header + data + b"\nendstream"
+
+
+def pdf_letterhead_scan() -> bytes:
+    """Scanned PDF with small digital letterhead over a >=50% DCTDecode raster XObject."""
+    content = (
+        b"q 580 0 0 700 16 20 cm /Im1 Do Q\n"
+        + _text_block([(72, 760, "Company Letterhead")])
+        + b"\n"
+    )
+    img_obj = _image_xobject(_TINY_GRAY_JPEG, filter_name="DCTDecode")
+    return _simple_page_pdf(
+        _stream_obj(content),
+        xobjects_ref="/XObject<</Im1 6 0 R>>",
+        extra_objs=[img_obj],
+    )
+
+
+def pdf_inline_raster_formula() -> bytes:
+    """Digital prospectus page with ~1.7% page-area inline raster SOFR formula image."""
+    content = (
+        _text_block(
+            [
+                (
+                    72,
+                    700,
+                    "Compounded SOFR will be calculated by the Calculation Agent as follows:",
+                ),
+                (72, 600, "Where d means the number of calendar days."),
+            ]
+        )
+        + b"\nq 190 0 0 43 72 640 cm /ImF1 Do Q\n"
+    )
+    img_obj = _image_xobject(_TINY_FLATE_PIXEL, filter_name="FlateDecode")
+    return _simple_page_pdf(
+        _stream_obj(content),
+        xobjects_ref="/XObject<</ImF1 6 0 R>>",
+        extra_objs=[img_obj],
+    )
+
+
+def pdf_strikeout_annotation() -> bytes:
+    """Digital PDF with StrikeOut annotation crossing out 'UK ' in underlying bytes."""
+    content = _text_block(
+        [(72, 720, "UK MiFIR product governance / Eligible counterparties")]
+    )
+    annot = (
+        b"<</Type/Annot/Subtype/StrikeOut/Rect[72 715 90 732]"
+        b"/QuadPoints[72 732 90 732 72 715 90 715]/T(REVIEWER)/Subj(Cross-Out)>>"
+    )
+    return _simple_page_pdf(
+        _stream_obj(content),
+        annots_ref="/Annots[6 0 R]",
+        extra_objs=[annot],
+    )
+
+
+def pdf_tiled_signatures() -> bytes:
+    """Digital PDF page embedding 90 tiny signature strip placements of one XObject."""
+    placements = [
+        f"q 6 0 0 1 {72 + (i % 15) * 8} {120 + (i // 15) * 4} cm /ImSig Do Q".encode(
+            "ascii"
+        )
+        for i in range(90)
+    ]
+    content = (
+        _text_block([(72, 720, "Signed on behalf of the Issuer:")])
+        + b"\n"
+        + b"\n".join(placements)
+    )
+    img_obj = _image_xobject(_TINY_FLATE_PIXEL, filter_name="FlateDecode")
+    return _simple_page_pdf(
+        _stream_obj(content),
+        xobjects_ref="/XObject<</ImSig 6 0 R>>",
+        extra_objs=[img_obj],
+    )
+
+
+def pdf_subword_uri_links() -> bytes:
+    """Digital PDF carrying 200 sub-word Link/URI annotations without splitting words."""
+    content = _text_block(
+        [(72, 720, "European Bank for Reconstruction and Development")]
+    )
+    link_refs = " ".join(f"{6 + i} 0 R" for i in range(200))
+    annots = [
+        (
+            f"<</Type/Annot/Subtype/Link/Rect[{72 + i} 715 {73 + i} 730]"
+            f"/A<</S/URI/URI(https://originmarkets.com/?tags=content_tag_{i:03d})>>>>"
+        ).encode("ascii")
+        for i in range(200)
+    ]
+    return _simple_page_pdf(
+        _stream_obj(content),
+        annots_ref=f"/Annots[{link_refs}]",
+        extra_objs=annots,
+    )
+
+
+def pdf_disallowed_filter() -> bytes:
+    """PDF using a disallowed custom stream filter that must fail closed."""
+    content = _stream_obj(
+        _text_block([(72, 720, "Hidden")]), extra_dict="/Filter/CustomBombDecode"
+    )
+    return _simple_page_pdf(content)
+
+
+def pdf_flate_bomb_65mib() -> bytes:
+    """PDF whose FlateDecode stream expands to 65 MiB (> 64 MiB decoded budget)."""
+    compressed = zlib.compress(b" " * (65 * 1024 * 1024), level=1)
+    content = _stream_obj(compressed, extra_dict="/Filter/FlateDecode")
+    return _simple_page_pdf(content)
+
+
+def pdf_embedded_attachment() -> bytes:
+    """Digital PDF carrying a single-hop /EmbeddedFiles attachment descriptor."""
+    content = _stream_obj(_text_block([(72, 720, "Base Pricing Supplement Document")]))
+    filespec = b"<</Type/Filespec/F(terms.txt)/EF<</F 7 0 R>>>>"
+    embedded = _stream_obj(b"Attached terms payload\n", extra_dict="/Type/EmbeddedFile")
+    names_tree = b"<</EmbeddedFiles<</Names[(terms.txt) 6 0 R]>>>>"
+    return _simple_page_pdf(
+        content,
+        names_ref="/Names 8 0 R",
+        extra_objs=[filespec, embedded, names_tree],
+    )
+
+
+def pdf_scale_100p() -> bytes:
+    """Deterministic 100-page digital PDF for throughput and memory scaling baselines."""
+    page_objs: list[bytes] = []
+    stream_objs: list[bytes] = []
+    kids: list[str] = []
+    first_page_id = 4
+    first_stream_id = first_page_id + 100
+    for idx in range(100):
+        page_id = first_page_id + idx
+        stream_id = first_stream_id + idx
+        kids.append(f"{page_id} 0 R")
+        page_objs.append(
+            f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents {stream_id} 0 R>>".encode(
+                "ascii"
+            )
+        )
+        rows = [
+            (
+                72,
+                740 - r * 18,
+                f"Page {idx + 1} Row {r + 1}: Amount {1000 + idx * 10 + r}.00 GBP",
+            )
+            for r in range(8)
+        ]
+        stream_objs.append(_stream_obj(_text_block(rows)))
+    objects: list[bytes] = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        f"<</Type/Pages/Kids[{' '.join(kids)}]/Count 100>>".encode("ascii"),
+        _font_obj(),
+        *page_objs,
+        *stream_objs,
+    ]
+    return build_pdf(objects)
+
+
+def pdf_minimal_digital() -> bytes:
+    """Clean 1-page valid digital PDF with exact xref/startxref offsets."""
+    return _simple_page_pdf(
+        _stream_obj(_text_block([(72, 720, "Minimal digital PDF body")]))
+    )
+
+
+def pdf_owner_encrypted() -> bytes:
+    """Owner-permissions-only RC4 PDF unlockable with empty user password."""
+    return _build_encrypted_pdf(
+        "Owner-restricted disclosure text",
+        user_pw=b"",
+        owner_pw=b"owner-secret",
+    )
+
+
+def _two_page_pdf(
+    p1_stream: bytes,
+    p2_stream: bytes,
+    *,
+    p2_xobjects_ref: str = "",
+    extra_objs: Sequence[bytes] = (),
+) -> bytes:
+    """Build a valid 2-page PDF with shared /F1 Helvetica font and optional p2 XObjects."""
+    p2_resources = f"/Font<</F1 3 0 R>>{p2_xobjects_ref}"
+    objects: list[bytes] = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[4 0 R 5 0 R]/Count 2>>",
+        _font_obj(),
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 3 0 R>>>>/Contents 6 0 R>>",
+        (
+            f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]"
+            f"/Resources<<{p2_resources}>>/Contents 7 0 R>>"
+        ).encode("ascii"),
+        p1_stream,
+        p2_stream,
+        *extra_objs,
+    ]
+    return build_pdf(objects)
+
+
+def pdf_annual_report_statements() -> bytes:
+    """Two-page synthetic annual report carrying income statement and balance sheet figures."""
+    p1 = _stream_obj(
+        _text_block(
+            [
+                (72, 740, "ACME HOLDINGS PLC - ANNUAL REPORT 2025"),
+                (72, 718, "Consolidated Income Statement"),
+                (72, 700, "For the year ended 31 December 2025 (GBP m)"),
+                (72, 672, "Line item"),
+                (290, 672, "Note"),
+                (370, 672, "2025"),
+                (460, 672, "2024"),
+                (72, 650, "Revenue"),
+                (290, 650, "3"),
+                (370, 650, "2,150.4"),
+                (460, 650, "1,980.0"),
+                (72, 632, "Cost of sales"),
+                (370, 632, "(1,420.2)"),
+                (460, 632, "(1,310.5)"),
+                (72, 614, "Operating profit"),
+                (370, 614, "580.2"),
+                (460, 614, "490.8"),
+                (72, 596, "Finance costs"),
+                (290, 596, "6"),
+                (370, 596, "(42.5)"),
+                (460, 596, "(38.0)"),
+                (72, 578, "Profit before tax"),
+                (370, 578, "537.7"),
+                (460, 578, "452.8"),
+                (72, 560, "Basic earnings per share"),
+                (290, 560, "8"),
+                (370, 560, "42.5p"),
+                (460, 560, "36.1p"),
+            ]
+        )
+    )
+    p2 = _stream_obj(
+        _text_block(
+            [
+                (72, 740, "Consolidated Balance Sheet"),
+                (72, 720, "As at 31 December 2025 (GBP m)"),
+                (72, 692, "Line item"),
+                (370, 692, "2025"),
+                (460, 692, "2024"),
+                (72, 670, "Total assets"),
+                (370, 670, "4,812.0"),
+                (460, 670, "4,530.5"),
+                (72, 652, "Total liabilities"),
+                (370, 652, "(2,910.4)"),
+                (460, 652, "(2,825.0)"),
+                (72, 634, "Net assets"),
+                (370, 634, "1,901.6"),
+                (460, 634, "1,705.5"),
+            ]
+        )
+    )
+    return _two_page_pdf(p1, p2)
+
+
+def pdf_annual_report_figures_and_charts() -> bytes:
+    """Two-page annual report with vector KPI bar-chart callouts (p1) and >=50% raster chart (p2)."""
+    p1_content = (
+        b"0.2 0.4 0.7 rg 90 480 40 90 re f 170 480 40 105 re f 250 480 40 120 re f 0 g\n"
+        + _text_block(
+            [
+                (72, 740, "Figure 1: Revenue Bridge 2023-2025 (GBP m)"),
+                (90, 460, "2023: 1,810"),
+                (170, 460, "2024: 1,980"),
+                (250, 460, "2025: 2,150"),
+                (72, 420, "YoY growth: +8.6%"),
+                (250, 420, "RoTE: 11.3%"),
+            ]
+        )
+    )
+    p2_content = (
+        _text_block(
+            [
+                (72, 740, "Figure 2: Divisional Margin Trajectory"),
+                (72, 718, "Embedded raster chart figure requiring visual review."),
+            ]
+        )
+        + b"\nq 500 0 0 520 56 140 cm /ImChart Do Q\n"
+    )
+    img_obj = _image_xobject(_TINY_GRAY_JPEG, filter_name="DCTDecode")
+    return _two_page_pdf(
+        _stream_obj(p1_content),
+        _stream_obj(p2_content),
+        p2_xobjects_ref="/XObject<</ImChart 8 0 R>>",
+        extra_objs=[img_obj],
+    )
+
+
+def pdf_issb_sustainability_report() -> bytes:
+    """Two-page synthetic ISSB IFRS S1/S2 sustainability report with vector table & raster pathway."""
+    p1 = _stream_obj(
+        _text_block(
+            [
+                (72, 750, "SUSTAINABILITY AND CLIMATE REPORT 2025 - IFRS S1 & IFRS S2"),
+                (72, 730, "Governance: Board Sustainability Committee"),
+                (
+                    72,
+                    712,
+                    "Executive remuneration linked to climate targets: 15% of 2025-2027 LTIP",
+                ),
+                (72, 686, "GHG Inventory (tCO2e, operational control, GHG Protocol)"),
+                (72, 666, "Scope / Metric"),
+                (370, 666, "2025"),
+                (460, 666, "2024"),
+                (72, 646, "Scope 1 direct emissions"),
+                (370, 646, "14,250"),
+                (460, 646, "15,800"),
+                (72, 628, "Scope 2 location-based"),
+                (370, 628, "38,400"),
+                (460, 628, "42,100"),
+                (72, 610, "Scope 2 market-based"),
+                (370, 610, "4,120"),
+                (460, 610, "6,350"),
+                (72, 592, "Scope 3 Category 15 financed emissions"),
+                (370, 592, "612,000"),
+                (460, 592, "645,500"),
+                (72, 574, "Total Scope 1, 2 (location-based) and 3"),
+                (370, 574, "664,650"),
+                (460, 574, "703,400"),
+                (72, 546, "Internal carbon price: USD 95 / tCO2e"),
+                (
+                    72,
+                    528,
+                    "Climate transition capital deployment: GBP 185.0m (18.5% of CapEx)",
+                ),
+                (
+                    72,
+                    510,
+                    "Assets vulnerable to transition risk: GBP 410.0m (9.2% of total assets)",
+                ),
+            ]
+        )
+    )
+    p2_content = (
+        _text_block(
+            [
+                (
+                    72,
+                    744,
+                    "Net-zero target: 2050 (2019 base year: 780,000 tCO2e; 2030 interim: -50% gross Scope 1 and 2)",
+                ),
+                (
+                    72,
+                    724,
+                    "Carbon credits: 0 retired in 2025; gross target excludes offsets",
+                ),
+                (
+                    72,
+                    704,
+                    "Scenarios: IEA NZE 2050 (1.5C) and NGFS Delayed Transition (2.0C)",
+                ),
+                (72, 680, "Figure 1: Emissions Pathway 2019-2050"),
+            ]
+        )
+        + b"\nq 500 0 0 520 56 140 cm /ImChart Do Q\n"
+    )
+    img_obj = _image_xobject(_TINY_GRAY_JPEG, filter_name="DCTDecode")
+    return _two_page_pdf(
+        p1,
+        _stream_obj(p2_content),
+        p2_xobjects_ref="/XObject<</ImChart 8 0 R>>",
+        extra_objs=[img_obj],
+    )
+
+
+def pdf_user_locked() -> bytes:
+    """User-password-locked RC4 PDF that must fail closed."""
+    return _build_encrypted_pdf(
+        "User-locked secret text",
+        user_pw=b"user-secret",
+        owner_pw=b"owner-secret",
+    )
+
+
+PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
+    "pdf_two_column_summary": pdf_two_column_summary,
+    "pdf_split_table_multipage": pdf_split_table_multipage,
+    "pdf_zero_page_tiny": pdf_zero_page_tiny,
+    "pdf_letterhead_scan": pdf_letterhead_scan,
+    "pdf_inline_raster_formula": pdf_inline_raster_formula,
+    "pdf_strikeout_annotation": pdf_strikeout_annotation,
+    "pdf_tiled_signatures": pdf_tiled_signatures,
+    "pdf_subword_uri_links": pdf_subword_uri_links,
+    "pdf_disallowed_filter": pdf_disallowed_filter,
+    "pdf_flate_bomb_65mib": pdf_flate_bomb_65mib,
+    "pdf_embedded_attachment": pdf_embedded_attachment,
+    "pdf_scale_100p": pdf_scale_100p,
+    "pdf_minimal_digital": pdf_minimal_digital,
+    "pdf_owner_encrypted": pdf_owner_encrypted,
+    "pdf_user_locked": pdf_user_locked,
+    "pdf_annual_report_statements": pdf_annual_report_statements,
+    "pdf_annual_report_figures_and_charts": pdf_annual_report_figures_and_charts,
+    "pdf_issb_sustainability_report": pdf_issb_sustainability_report,
+}

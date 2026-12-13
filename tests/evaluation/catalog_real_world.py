@@ -1425,7 +1425,7 @@ _RW04_WEB_HTML_AND_GZ: tuple[EvaluationCase, ...] = (
     ),
     _rw(
         "RW-04-06",
-        "exchange.html (Hammerson) keeps visible title/issuer while excluding hidden release section",
+        "exchange.html (Hammerson) keeps visible navigation/issuer headings while excluding hidden release section",
         kind="real_world_fidelity",
         fmt="html",
         env_var="LLM_QUANT_FACTORY_ROOT",
@@ -1433,22 +1433,32 @@ _RW04_WEB_HTML_AND_GZ: tuple[EvaluationCase, ...] = (
         size=102187,
         sha256="f04c75f105931f15f225314cbc39c988b374cebe197cbbc9ac7f7556322f7719",
         reqs=("REQ-001-010",),
-        scs=("SC-34", "SC-35"),
+        scs=("SC-33", "SC-35"),
         tds=("TD-2-HTML",),
         outcome="usable",
         checks=(
             _fc(
                 "rw04-06-a",
                 "ordered_sequence",
-                "Share Consolidation",
-                "Company information",
+                "Market News",
                 "Hammerson PLC",
+                "About London Stock Exchange",
             ),
-            _fc("rw04-06-b", "forbids", "0864G", "15:45:26 27 September 2024"),
+            _fc(
+                "rw04-06-b",
+                "forbids",
+                "0864G",
+                "15:45:26 27 September 2024",
+                "Company information",
+            ),
         ),
         source_repo="SecurityEvidence",
         hint=".html",
-        notes="Chromium no-JS visibility check confirmed RNS 0864G section sits inside explicitly hidden DOM.",
+        notes=(
+            "Raw DOM check confirmed 'Company information', '0864G', and '15:45:26 27 September 2024' share "
+            "<div class='Section article-detail' style='display: none'> while 'Share Consolidation - (HMSO) | "
+            "London Stock Exchange' lives in <title> metadata."
+        ),
     ),
     _rw(
         "RW-04-07",

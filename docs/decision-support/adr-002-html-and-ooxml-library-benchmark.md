@@ -1,0 +1,46 @@
+# ADR-002 supporting evidence: HTML and OOXML library benchmarks
+
+Non-governing benchmark record supporting [ADR-002](../decisions/adr-002-html-and-ooxml-parsing-stack.md). All evaluations ran offline against the `doc-extract` evaluation suite across `TD-2-HTML` (`41` cases, `72` checks), `TD-3-DOCX` (`12` cases, `20` checks), `TD-4-XLSX` (`18` cases, `28` checks), and `TD-5-PPTX` (`8` cases, `14` checks) on an Apple M2 (`8` cores, `16 GiB` RAM, macOS `27.2.1`).
+
+## HTML and iXBRL comparison (`TD-2-HTML`: `41` cases, `72` checks)
+
+Five DOM engines (`lxml 6.2.1`, `selectolax 1.0.2`, `beautifulsoup4 4.15.0 + lxml`, `justhtml 3.20.0`, `html5lib 1.1`, plus `resiliparse 2.1.0` in Wave 2) ran identical semantic extraction rules (UTF-8 override for `us-ascii`, UTF-16 anti-spoof rejection, Streaming SSR `$RC` promotion, open declarative shadow DOM `<template shadowrootmode="open">`, iXBRL `scale`, `sign`, `fixed-zero`, `ix:continuation` stitching, hidden taxonomy pruning, `primary_article` landmark filtering, and `data-cfemail` handling). Unmodified raw extractors (`trafilatura`, `bs4-markdownify`, `markitdown`, `readability-lxml`, `kreuzberg`, `resiliparse-raw`) were also measured directly.
+
+| Candidate | Passed | Outcomes | Checks | Det | Sweep Wall | `RW-04-10` (`14.4 MB` iXBRL) Median [Min..Max] | RSS / `tm` on `RW-04-10` | Disqualifiers and Failure Causes |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `lxml-tuned` (`6.2.1`) | `35/41` | `36/41` | `71/72` | `41/41` | `362.1ms` (`1.00s` Wave 1) | `235.61ms` `[232.96..243.06]` (`255.08ms` Wave 1) | `280.92 MiB` (`119.06 MiB` standalone) / `92.51 MiB` | `0` direct deps; shared across HTML and OOXML; only missed check was contradicted `RW-04-06` and `5` RNS boilerplate `cfemail` cases addressed in `ADR-003`. |
+| `selectolax-tuned` (`1.0.2`) | `35/41` | `36/41` | `71/72` | `41/41` | `1.18s` | `294.87ms` `[293.55..296.12]` | `372.56 MiB` / `171.4 MiB` | Ties accuracy, `15.6%` slower, `1.85x` higher Python heap (`171.4 MiB`), requires custom `.template_fragments()` handling, cannot parse OOXML. |
+| `resiliparse-tuned` (`2.1.0`) | `33/41` | `35/41` | `69/72` | `41/41` | `8,792.6ms` | `6,420.19ms` `[6,400.81..6,550.88]` | `335.48 MiB` / `116.48 MiB` | `27.2x` slower than `lxml-tuned` when walking DOM; Lexbor strips `<template>` `inner_html`, failing `TF-64` and `RW-04-16`. |
+| `bs4-lxml-tuned` (`4.15.0`) | `35/41` | `36/41` | `71/72` | `41/41` | `2.37s` | `737.09ms` `[734.16..770.42]` | `379.73 MiB` / `154.1 MiB` | Adds wrapper allocations over `lxml` (`2.89x` slower on `14.4 MB` iXBRL). |
+| `justhtml-tuned` (`3.20.0`) | `35/41` | `36/41` | `71/72` | `41/41` | `27.02s` | `791.56ms` `[790.10..798.91]` | `338.05 MiB` / `122.5 MiB` | Pure-Python overhead; unsafe `sanitize=True` default strips `<template>` and `hidden` unless overridden. |
+| `html5lib-tuned` (`1.1`) | `35/41` | `36/41` | `71/72` | `41/41` | `36.09s` | `1,530.69ms` `[1,523.51..1,536.35]` | `390.98 MiB` / `168.2 MiB` | `6x` to `100x` slower than `lxml-tuned`. |
+| `resiliparse-raw` (`2.1.0`) | `29/41` | `36/41` | `54/72` | `41/41` | `63.9ms` | `46.37ms` (`696 KB` out) | `Not measured` | Fails SSR, `<template>`, iXBRL scale, sign, and fixed-zero rules, encoding fallback, and shell escalation. |
+| `raw-kreuzberg-html` (`4.10.4`) | `27/41` | `34/41` | `52/72` | `41/41` | `333.1ms` | `256.34ms` (`4.27 MB` out) | `276.47 MiB` | Fails SSR, shadow DOM, iXBRL `scale`/`sign`/`fixed-zero`, metadata, `iframe_srcdoc`, `RW-04-02`/`06`/`10`/`16`; bloats output `4.4x`. |
+| `trafilatura` (`2.4.0`) | `28/41` | `36/41` | `54/72` | `41/41` | `3.83s` | `1,336.37ms` | `424.53 MiB` / `96.5 MiB` | Strips financial tables, iXBRL, and metadata; leaks hidden Hammerson text; pulls `26` transitive deps. |
+| `bs4-markdownify` / `markitdown-html` | `27/41` / `26/41` | `34/41` | `53/72` / `52/72` | `41/41` | `30.91s` / `28.38s` | `1,745.40ms` / `1,041.21ms` | `432.4` / `279.9 MiB` | Drops SSR, shadow DOM, iXBRL tags, encoding rules, and exposes hidden DOM (`RW-04-06`). |
+| `readability-lxml` (`0.9`) | `22/41` | `34/41` | `46/72` | `41/41` | `4.11s` | `1,376.26ms` | `332.20 MiB` | Destroys structured tables and multi-section financial filings. |
+
+## OOXML comparisons (`TD-3-DOCX`, `TD-4-XLSX`, `TD-5-PPTX`: `38` cases, `62` checks)
+
+Across all three ZIP-backed XML formats, direct `zipfile` + hardened `lxml.etree` (`resolve_entities=False`, `load_dtd=False`, `no_network=True`, plus explicit DOCTYPE XXE and ZIP bomb guards) scored **`62/62` (`100%`)** checks with `0` errors and `38/38` repeat determinism while removing three format-specific wrapper dependencies.
+
+| Format and Candidate | Passed | Outcomes | Checks | Errors | Stress Median (`RW-07-03` / `RW-06-07` / `RW-07-07`) | Standalone / Peak RSS | Failure Root Causes |
+|---|---:|---:|---:|---:|---:|---:|---|
+| `DOCX`: `lxml-ooxml-direct` | `12/12` | `12/12` | `20/20` | `0` | `51.92ms` (`RW-07-03`), `263.15ms` (`RW-07-05`) | `51.30 MiB` pure (`168.45 MiB` suite) | None. Handles inverted section headers, `w:ins`/`w:del`, `mc:AlternateContent` Choice dedup, nested tables, and `.xlsx` attachments. |
+| `DOCX`: `python-docx` (`1.2.0`) | `12/12` | `12/12` | `20/20` | `0` | `58.77ms` (`RW-07-03`), `323.94ms` (`RW-07-05`) | `171.3 MiB` / `7.39 MiB tm` | High-level API omits `w:ins`/`w:del`, `mc:AlternateContent`, text boxes, and `.xlsx` attachments; passing required bypassing it via `_element` `lxml` XML (`13%` to `23%` slower). |
+| `DOCX`: `mammoth` (`1.13.1`) / `markitdown-docx` | `6/12` / `6/12` | `8/12` | `13/20` / `13/20` | `0` | `535.54ms` / `1,417.56ms` (`3.50s` / `7.68s` `RW-07-05`) | `214.9` / `242.3 MiB` | Drops headers and footers (`TF-40`, `RW-07-01`), omits revision deletion gaps (`TF-41`, `RW-07-03`), drops attachment descriptors (`TF-43`, `RW-07-05`). |
+| `DOCX`: `raw-kreuzberg-docx` | `3/12` | `6/12` | `8/20` | `0` | `35.17ms` (`RW-07-03`) | `Not measured` | Drops headers and footers, duplicates `mc:AlternateContent`, and misses revisions, attachments, XXE, and bomb guards. |
+| `XLSX`: `lxml-ooxml-streaming` | `18/18` | `18/18` | `28/28` | `0` | `1,238.04ms` (`200k` cap), `8,785.42ms` (`1.71M` uncapped `RW-06-07`) | `39.83 MiB` pure (`198.7 MiB` suite budg, `291.4 MiB` uncap) | None. Streams `xl/worksheets/*.xml` (handling `32.91 MiB` uncompressed `sheet8.xml`) via `iterparse` with header-only DOCTYPE scan; preserves formulas, formats, epochs, serial `60`, comments, hidden sheets, `LabelInfo`. |
+| `XLSX`: `openpyxl` (`3.1.5` `read_only=True`) | `15/18` | `18/18` | `25/28` | `0` | `3,239.92ms` (`200k` cap), `16,329.49ms` (uncap) | `208.2 MiB` budg / `371.4 MiB` uncap | `read_only=True` drops all cell comments (`TF-54`), coerces numeric serials `59`/`60`/`45658` losing 1900 leap-day `60` (`TF-52`, `RW-06-03`), requires two passes for formula + cached value. |
+| `XLSX`: `python-calamine` (`0.10.0`) | `7/18` | `18/18` | `13/28` | `0` | `477.01ms` (`200k` cap), `982.31ms` (uncap) | `315.6` / `380.0 MiB` | Fastest bulk value reader, but drops unexecuted formulas (`=10/200`, `(D2-E2)/E2`), `number_format`, comments, `1904` epoch, `LabelInfo`, and serial `60`. |
+| `XLSX`: `markitdown-xlsx` | `5/18` | `14/18` | `7/28` | `0` | `63,333.16ms` | `1,997.59 MiB` (`250+ MB` heap) | Calls `pandas` on all `1.71M` cells (`24.5 MB` Markdown bloat), drops hidden-sheet gaps and formulas. |
+| `XLSX`: `raw-kreuzberg-xlsx` | `3/18` | `13/18` | `5/28` | `0` | `2,114.73ms` (`RW-06-07`) | `862.23 MiB` (`20.4 MB` out) | Drops formulas, formats, comments, `1904` epoch, `LabelInfo`; coerces serial `60`. |
+| `PPTX`: `lxml-ooxml-direct` | `8/8` | `8/8` | `14/14` | `0` | `8.51ms` `[8.47..8.54]` (`RW-07-07`) | `32.25 MiB` pure (`143.3 MiB` suite) | None. Measures real `16` slides on `golden.pptx` over stale `app.xml` `Slides=14`; handles `0`-slide masters, connectors, charts, and paired `svgBlip` icons. |
+| `PPTX`: `python-pptx` (`1.0.2`) | `5/8` | `5/8` | `7/14` | `3` | `57.16ms` | `156.2 MiB` | Strict `oxml` proxy throws `InvalidXmlError` (`<p:spPr>` absent) on valid minimal OOXML (`TF-46`, `TF-47`, `TF-49`); `6.7x` slower. |
+| `PPTX`: `markitdown-pptx` | `0/8` | `1/8` | `0/14` | `2` | `99.78ms` | `161.3 MiB` | Inherits `python-pptx` crashes; drops `computed_slide_count`, masters, and diagram gaps. |
+| `PPTX`: `raw-kreuzberg-pptx` | `0/8` | `2/8` | `1/14` | `0` | `7.08ms` | `Not measured` | Emits stale metadata (`Slides=14`, `32` vs `16`, `0`) and drops master, chart, and topology gaps. |
+
+## Profiling limiters (`cProfile`, CPU-to-wall ratio `1.000`)
+
+- **HTML `RW-04-10` (`14.4 MB` iXBRL):** `lxml-tuned` (`235.61ms` unprofiled in Wave 2; `255.08ms` unprofiled / `597.4ms` profiled in Wave 1) spends `246.5ms` in `libxml2` parsing plus Python wrapper creation and `333.8ms` walking the DOM. Traversing `lxml.html` nodes directly without intermediate DOM wrapper objects in production avoids that wrapper allocation overhead.
+- **XLSX `RW-06-07` uncapped (`1.71M` cells):** Streaming `lxml.etree.iterparse` held peak harness RSS to `291.4 MiB` (while `32.91 MiB` uncompressed `sheet8.xml` streamed cleanly without triggering full-part buffering), spending `11.04s` profiled across `1.81M` Python row iterations vs `32.5s` inside `openpyxl`'s Python cell object wrapper construction. Exact numeric `OPD-2` row and cell caps remain open for downstream technical design.

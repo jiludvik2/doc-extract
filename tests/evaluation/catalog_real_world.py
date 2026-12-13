@@ -123,7 +123,7 @@ _RW01_SE_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-005", "REQ-001-006"),
         scs=("SC-15",),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw01-02-a",
@@ -137,6 +137,7 @@ _RW01_SE_PDFS: tuple[EvaluationCase, ...] = (
         ),
         source_repo="SecurityEvidence",
         hint=".pdf",
+        notes="ADR-004: reports non-text visual gaps across page images/branding without changing text fidelity.",
     ),
     _rw(
         "RW-01-03",
@@ -176,7 +177,7 @@ _RW01_SE_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-006", "REQ-001-007"),
         scs=("SC-15",),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw01-04-a",
@@ -190,6 +191,7 @@ _RW01_SE_PDFS: tuple[EvaluationCase, ...] = (
         ),
         source_repo="SecurityEvidence",
         hint=".pdf",
+        notes="ADR-004: reports non-text visual omissions (factsheet charts/logos) as explicit partial coverage gaps.",
     ),
     _rw(
         "RW-01-05",
@@ -255,7 +257,7 @@ _RW01_SE_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-005", "REQ-001-007"),
         scs=("SC-15",),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw01-07-a",
@@ -270,7 +272,7 @@ _RW01_SE_PDFS: tuple[EvaluationCase, ...] = (
         ),
         source_repo="SecurityEvidence",
         hint=".pdf",
-        notes="MarkItDown, PyMuPDF sorted, and pypdf layout all scored 1/3 on 99p Anglo American in Stage 1 benchmark.",
+        notes="MarkItDown, PyMuPDF sorted, and pypdf layout all scored 1/3 on 99p Anglo American in Stage 1 benchmark; ADR-004 flags visual/inline omissions as partial.",
     ),
     _rw(
         "RW-01-08",
@@ -284,7 +286,7 @@ _RW01_SE_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-005", "REQ-001-007"),
         scs=("SC-15",),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw01-08-a",
@@ -300,6 +302,7 @@ _RW01_SE_PDFS: tuple[EvaluationCase, ...] = (
         ),
         source_repo="SecurityEvidence",
         hint=".pdf",
+        notes="ADR-004: reports visual/inline raster figures in interim report as explicit partial coverage gaps.",
     ),
     _rw(
         "RW-01-09",
@@ -313,7 +316,7 @@ _RW01_SE_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-001", "REQ-001-006", "REQ-001-007"),
         scs=("SC-15", "SC-38"),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw01-09-a",
@@ -328,7 +331,7 @@ _RW01_SE_PDFS: tuple[EvaluationCase, ...] = (
         ),
         source_repo="SecurityEvidence",
         hint=".pdf",
-        notes="pdfminer.six & MarkItDown failed repeat determinism on page 4; PyMuPDF scored 0/3 on BH Global.",
+        notes="pdfminer.six & MarkItDown failed repeat determinism on page 4; PyMuPDF scored 0/3 on BH Global; ADR-004 marks visual chart/image pages as partial.",
     ),
     _rw(
         "RW-01-10",
@@ -448,13 +451,14 @@ _RW02_EBRD_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-005", "REQ-001-006", "REQ-001-013"),
         scs=("SC-15",),
         tds=("TD-1-PDF", "TD-7-SERIALIZATION"),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc("rw02-01-a", "contains_all", "XS3030091329", "25,000,000", "2.875"),
             _fc("rw02-01-b", "forbids", "**", scope="plain_reading_order"),
         ),
         source_repo="funding-data",
         hint=".pdf",
+        notes="Depth-3 nested Form XObject signature raster (/Fm0->/Fm0->/Fm0->/Im0, 2.21% area) detected under DESIGN-001 max_form_xobject_depth=16.",
     ),
     _rw(
         "RW-02-02",
@@ -468,12 +472,13 @@ _RW02_EBRD_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-005", "REQ-001-006"),
         scs=("SC-15",),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc("rw02-02-a", "contains_all", "XS3245561413", "2,500,000,000", "ZAR"),
         ),
         source_repo="funding-data",
         hint=".pdf",
+        notes="ADR-004: reports non-text visual signature/mark omissions as explicit partial coverage gaps.",
     ),
     _rw(
         "RW-02-03",
@@ -487,7 +492,7 @@ _RW02_EBRD_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-005", "REQ-001-006"),
         scs=("SC-15",),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw02-03-a",
@@ -499,6 +504,7 @@ _RW02_EBRD_PDFS: tuple[EvaluationCase, ...] = (
         ),
         source_repo="funding-data",
         hint=".pdf",
+        notes="ADR-004: reports non-text visual signature/mark omissions as explicit partial coverage gaps.",
     ),
     _rw(
         "RW-02-04",
@@ -583,10 +589,11 @@ _RW02_EBRD_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-006",),
         scs=("SC-18",),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(_fc("rw02-07-a", "contains_all", "XS3253235660", "SONIA"),),
         source_repo="funding-data",
         hint=".pdf",
+        notes="Depth-3 nested Form XObject signature raster (/Fm0->/Fm0->/Fm0->/Im0, 2.21% area) detected under DESIGN-001 max_form_xobject_depth=16.",
     ),
     _rw(
         "RW-02-08",
@@ -734,7 +741,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-002", "REQ-001-005", "REQ-001-007", "REQ-001-013"),
         scs=("SC-15", "SC-19", "SC-38"),
         tds=("TD-1-PDF", "TD-7-SERIALIZATION"),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw03-01-a",
@@ -839,7 +846,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         budget=PerfBudget(
             max_wall_ms=15000.0, max_peak_heap_mib=512.0, max_decoded_bytes=67_108_864
         ),
-        notes="PyMuPDF sort=True merges the p.39 side-by-side summary income statement and balance sheet across the gutter whereas pypdf keeps them separated.",
+        notes="PyMuPDF sort=True merges the p.39 side-by-side summary income statement and balance sheet across the gutter whereas pypdf keeps them separated; ADR-004 flags visual/raster figures as partial.",
     ),
     _rw(
         "RW-03-02",
@@ -853,7 +860,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-002", "REQ-001-005", "REQ-001-007"),
         scs=("SC-15", "SC-19"),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc("rw03-02-a", "contains_all", "Seplat"),
             _fc(
@@ -875,6 +882,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         budget=PerfBudget(
             max_wall_ms=20000.0, max_peak_heap_mib=512.0, max_decoded_bytes=67_108_864
         ),
+        notes="ADR-004: reports non-text visual/inline raster figures in 508p prospectus as explicit partial coverage gaps.",
     ),
     _rw(
         "RW-03-03",
@@ -980,7 +988,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-005", "REQ-001-006", "REQ-001-007"),
         scs=("SC-15", "SC-18"),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw03-06-a",
@@ -1025,7 +1033,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         source_repo="MarketData",
         hint=".pdf",
         budget=PerfBudget(max_wall_ms=6000.0, max_peak_heap_mib=256.0),
-        notes="pypdf leaks off-CropBox printer proof slug (Park Communications Ltd) and joins chart labels (6.50p6.83p); PyMuPDF clips to CropBox.",
+        notes="pypdf leaks off-CropBox printer proof slug (Park Communications Ltd) and joins chart labels (6.50p6.83p); PyMuPDF/PDFium clip to CropBox; ADR-004 marks off-CropBox/visual gaps partial.",
     ),
     _rw(
         "RW-03-07",
@@ -1039,7 +1047,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-002", "REQ-001-005", "REQ-001-006", "REQ-001-007"),
         scs=("SC-15", "SC-18"),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw03-07-a",
@@ -1121,7 +1129,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         source_repo="MarketData",
         hint=".pdf",
         budget=PerfBudget(max_wall_ms=15000.0, max_peak_heap_mib=512.0),
-        notes="On p.4 Financial Highlights charts, pypdf leaks hidden/overlaid draft chart labels (Transitional basis / EUR m), while PyMuPDF shows only visible labels.",
+        notes="On p.4 Financial Highlights charts, pypdf leaks hidden/overlaid draft chart labels (Transitional basis / EUR m), while PyMuPDF shows only visible labels; ADR-004 flags visual chart/image omissions as partial.",
     ),
     _rw(
         "RW-03-08",
@@ -1135,7 +1143,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-002", "REQ-001-005", "REQ-001-007"),
         scs=("SC-15",),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw03-08-a",
@@ -1203,6 +1211,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         source_repo="MarketData",
         hint=".pdf",
         budget=PerfBudget(max_wall_ms=10000.0, max_peak_heap_mib=512.0),
+        notes="ADR-004: reports visual/inline raster figures in 250p annual report as explicit partial coverage gaps.",
     ),
     _rw(
         "RW-03-09",
@@ -1216,7 +1225,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-005", "REQ-001-006", "REQ-001-007"),
         scs=("SC-15",),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw03-09-a",
@@ -1250,7 +1259,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         source_repo="MarketData",
         hint=".pdf",
         budget=PerfBudget(max_wall_ms=6000.0, max_peak_heap_mib=256.0),
-        notes="Key OPD-1 discriminator: pypdf splits balance-sheet digits with kerning spaces (1,19 9, 617; 6 0 7,12 5) while PyMuPDF preserves exact numeric tokens; p.66 contains trailing U+200C after negative figures.",
+        notes="Key OPD-1 discriminator: pypdf splits balance-sheet digits with kerning spaces (1,19 9, 617; 6 0 7,12 5) while PDFium/PyMuPDF preserve exact numeric tokens; p.66 contains trailing U+200C after negative figures; ADR-004 flags visual/raster figures as partial.",
     ),
     _rw(
         "RW-03-10",
@@ -1264,7 +1273,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-006", "REQ-001-007"),
         scs=("SC-15",),
         tds=("TD-1-PDF",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw03-10-a",
@@ -1289,7 +1298,7 @@ _RW03_LARGE_AND_CRYPTO_PDFS: tuple[EvaluationCase, ...] = (
         source_repo="MarketData",
         hint=".pdf",
         budget=PerfBudget(max_wall_ms=4000.0, max_peak_heap_mib=256.0),
-        notes="pypdf splits (3.37p) into (3.37 p) on p.22 and (13) into (1 3) on p.30, whereas PyMuPDF preserves both exact tokens.",
+        notes="pypdf splits (3.37p) into (3.37 p) on p.22 and (13) into (1 3) on p.30, whereas PDFium/PyMuPDF preserve both exact tokens; ADR-004 flags visual/raster figures as partial.",
     ),
 )
 
@@ -1534,7 +1543,7 @@ _RW04_WEB_HTML_AND_GZ: tuple[EvaluationCase, ...] = (
         reqs=("REQ-001-002", "REQ-001-007", "REQ-001-009", "REQ-001-010"),
         scs=("SC-31", "SC-32"),
         tds=("TD-2-HTML",),
-        outcome="usable",
+        outcome="partial",
         checks=(
             _fc(
                 "rw04-10-a",
@@ -1573,7 +1582,7 @@ _RW04_WEB_HTML_AND_GZ: tuple[EvaluationCase, ...] = (
         source_repo="SecurityEvidence",
         hint=".html",
         budget=PerfBudget(max_wall_ms=3000.0, max_peak_heap_mib=256.0),
-        notes="MarkItDown hit 256 MiB OOM twice on this file; markdownify produced 4.94 MB output.",
+        notes="MarkItDown hit 256 MiB OOM twice on this file; markdownify produced 4.94 MB output; DESIGN-001 §6.2 / SC-36 flags 230 base64 SVG page overlays + 18 WOFF data URIs via stripped_data_uri_assets -> partial.",
     ),
     _rw(
         "RW-04-11",

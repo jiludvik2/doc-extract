@@ -84,20 +84,8 @@ _PDFIUM_ERRORS = (
     OSError,
 )
 
-_NUM_PAT = rb"[-+]?(?:\d+\.?\d*|\.\d+)"
 _MATRIX_DO_RE = re.compile(
-    _NUM_PAT
-    + rb"\s+"
-    + _NUM_PAT
-    + rb"\s+"
-    + _NUM_PAT
-    + rb"\s+"
-    + _NUM_PAT
-    + rb"\s+"
-    + _NUM_PAT
-    + rb"\s+"
-    + _NUM_PAT
-    + rb"\s+cm\b|(/[^\s/\[\]()<>]+)\s+Do\b|\bq\b|\bQ\b"
+    rb"(?:[-+]?(?:\d+\.?\d*|\.\d+)\s+){6}cm\b|(/[^\s/\[\]()<>]+)\s+Do\b|\bq\b|\bQ\b"
 )
 _UNIT_QUALIFIER_RE = re.compile(
     r"(?:\b(?:GBP|EUR|USD|tCO2e|ktCO2e|MtCO2e|m|bn)\b|per cent\.|%|£|\$|€)",
@@ -286,6 +274,7 @@ class _PdfScanState:
     attachments: list[tuple[PdfAttachment, bytes]] = field(default_factory=list)
     strikeouts_by_page: dict[int, list[_Box]] = field(default_factory=dict)
     cropboxes_by_page: dict[int, _Box] = field(default_factory=dict)
+    mediaboxes_by_page: dict[int, _Box] = field(default_factory=dict)
     raster_ratio_by_page: dict[int, float] = field(default_factory=dict)
     image_dom_by_page: dict[int, bool] = field(default_factory=dict)
     gaps: list[PdfGap] = field(default_factory=list)
@@ -319,8 +308,8 @@ def _map_security_error(
             | "input_size_exceeded"
             | "locked_or_unsafe"
             | "artifact_not_found"
-            | "sha256_mismatch"
-        ) as same_code:
+            | "sha256_mismatch" as same_code
+        ):
             mapped = same_code
         case (
             "zip_bomb_or_budget_exceeded"
@@ -907,15 +896,10 @@ def _mul_affine(m1: _AffineMatrix, m2: _AffineMatrix) -> _AffineMatrix:
 
 def _transform_unit_square(ctm: _AffineMatrix, cropbox: _Box) -> _Box | None:
     a, b, c, d, e, f = ctm
-    pts_x = (e, a + e, c + e, a + c + e)
-    pts_y = (f, b + f, d + f, b + d + f)
-    ix0 = max(min(pts_x), cropbox[0])
-    iy0 = max(min(pts_y), cropbox[1])
-    ix1 = min(max(pts_x), cropbox[2])
-    iy1 = min(max(pts_y), cropbox[3])
-    if ix1 <= ix0 or iy1 <= iy0:
-        return None
-    return (ix0, iy0, ix1, iy1)
+    px, py = (e, a + e, c + e, a + c + e), (f, b + f, d + f, b + d + f)
+    ix0, iy0 = max(min(px), cropbox[0]), max(min(py), cropbox[1])
+    ix1, iy1 = min(max(px), cropbox[2]), min(max(py), cropbox[3])
+    return (ix0, iy0, ix1, iy1) if ix1 > ix0 and iy1 > iy0 else None
 
 
 def _obj_ref_key(raw_ref: object, fallback_obj: object) -> tuple[int, int]:
@@ -1002,6 +986,12 @@ def _form_matrix(form_obj: pypdf.generic.StreamObject) -> _AffineMatrix:
 
 def _strip_pdf_strings_and_comments(stream_bytes: bytes) -> bytes:
     """Replace literal ``(...)``, hex ``<...>``, and ``%`` comments with spaces."""
+    if (
+        b"%" not in stream_bytes
+        and b"(" not in stream_bytes
+        and b"<" not in stream_bytes
+    ):
+        return stream_bytes
     out = bytearray()
     i = 0
     n = len(stream_bytes)
@@ -1040,19 +1030,13 @@ def _skip_literal_string(data: bytes, pos: int, out: bytearray) -> int:
 
 
 def _skip_angle_bracket(data: bytes, pos: int, out: bytearray) -> int:
-    n = len(data)
-    if pos + 1 < n and data[pos + 1] == 60:  # '<<' dict start
+    if pos + 1 < len(data) and data[pos + 1] == 60:  # '<<' dict start
         out.extend(b"<<")
         return pos + 2
-    out.append(32)
-    pos += 1
-    while pos < n:
-        ch = data[pos]
-        out.append(32)
-        pos += 1
-        if ch == 62:  # '>'
-            break
-    return pos
+    end = data.find(b">", pos + 1)
+    stop = len(data) if end < 0 else end + 1
+    out.extend(b" " * (stop - pos))
+    return stop
 
 
 def _scan_stream_for_images(
@@ -1061,7 +1045,7 @@ def _scan_stream_for_images(
     *,
     ctm0: _AffineMatrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
 ) -> None:
-    if ctx.depth > ctx.budget.max_depth:
+    if ctx.depth > ctx.budget.max_depth or b"Do" not in stream_bytes:
         return
     clean_bytes = _strip_pdf_strings_and_comments(stream_bytes)
     stack: list[_AffineMatrix] = [ctm0]
@@ -1076,16 +1060,8 @@ def _scan_stream_for_images(
             name = m.group(1).decode("latin-1", errors="ignore")
             _handle_do_operator(name, ctx, stack[-1])
         else:
-            nums = tok.split()
-            mat: _AffineMatrix = (
-                float(nums[0]),
-                float(nums[1]),
-                float(nums[2]),
-                float(nums[3]),
-                float(nums[4]),
-                float(nums[5]),
-            )
-            stack[-1] = _mul_affine(mat, stack[-1])
+            n0, n1, n2, n3, n4, n5 = (float(x) for x in tok.split()[:6])
+            stack[-1] = _mul_affine((n0, n1, n2, n3, n4, n5), stack[-1])
 
 
 def _record_image_xobject(
@@ -1101,9 +1077,7 @@ def _record_image_xobject(
     digest = hashlib.sha256(
         raw_bytes if isinstance(raw_bytes, bytes) else b""
     ).hexdigest()
-    ctx.placements.append(
-        _ImagePlacement(asset_key=(f"{ref_key[0]}:{ref_key[1]}", digest), rect=rect)
-    )
+    ctx.placements.append(_ImagePlacement((f"{ref_key[0]}:{ref_key[1]}", digest), rect))
 
 
 def _expand_form_xobject(
@@ -1129,12 +1103,12 @@ def _expand_form_xobject(
         ctx.budget.bytes_used += len(fdata)
         ctx.budget.charged_forms.add(ref_key)
     child_ctx = _FormScanCtx(
-        xobjs=_resource_xobjects(xo) or ctx.xobjs,
-        cropbox=ctx.cropbox,
-        budget=ctx.budget,
-        placements=ctx.placements,
-        depth=ctx.depth + 1,
-        visiting=ctx.visiting | {ref_key},
+        _resource_xobjects(xo) or ctx.xobjs,
+        ctx.cropbox,
+        ctx.budget,
+        ctx.placements,
+        ctx.depth + 1,
+        ctx.visiting | {ref_key},
     )
     _scan_stream_for_images(
         fdata, child_ctx, ctm0=_mul_affine(_form_matrix(xo), cur_ctm)
@@ -1211,55 +1185,71 @@ def _page_contents_bytes(page: pypdf.PageObject, max_bytes: int) -> bytes:
     return b""
 
 
-def _classify_page_rasters(
+def _consolidate_tiles(
     pno: int,
     placements: list[_ImagePlacement],
     crop_area: float,
     scan: _PdfScanState,
-) -> tuple[float, bool]:
+) -> tuple[bool, Counter[tuple[str, str]]]:
     counts = Counter(pl.asset_key for pl in placements)
+    loc = f"page:{pno}"
     for key, cnt in counts.items():
         if cnt >= 10:
             _add_gap(
                 scan,
                 "suppression_summary",
-                f"Consolidated {cnt} repetitive tile placements of asset {key[0]}",
-                location=f"page:{pno}",
+                f"Consolidated {cnt} repetitive tiles ({key[0]})",
+                location=loc,
                 count=cnt,
             )
+    micro_cnt = sum(
+        1
+        for pl in placements
+        if counts[pl.asset_key] < 10
+        and max((pl.rect[2] - pl.rect[0]) * (pl.rect[3] - pl.rect[1]), 0.0) / crop_area
+        < 0.005
+    )
+    if micro_cnt >= 20:
+        _add_gap(
+            scan,
+            "suppression_summary",
+            f"Consolidated {micro_cnt} micro-tiled placements",
+            location=loc,
+            count=micro_cnt,
+        )
+    return micro_cnt >= 20, counts
 
+
+def _classify_page_rasters(
+    pno: int, placements: list[_ImagePlacement], crop_area: float, scan: _PdfScanState
+) -> tuple[float, bool]:
+    has_micro, counts = _consolidate_tiles(pno, placements, crop_area, scan)
     non_spacers: list[_Box] = []
     inline_hits = 0
     for pl in placements:
         if counts[pl.asset_key] >= 10:
             continue
-        w = pl.rect[2] - pl.rect[0]
-        h = pl.rect[3] - pl.rect[1]
-        area_ratio = (w * h) / crop_area
-        if min(w, h) <= 2.0 and area_ratio < 0.005:
+        w, h = pl.rect[2] - pl.rect[0], pl.rect[3] - pl.rect[1]
+        ratio = (w * h) / crop_area
+        if ratio < 0.005 and (has_micro or min(w, h) <= 2.0):
             continue
         non_spacers.append(pl.rect)
-        if area_ratio >= 0.005 or (w >= 24.0 and h >= 12.0):
+        if ratio >= 0.012:
             inline_hits += 1
-
-    cov_ratio = min(_union_rect_area(non_spacers) / crop_area, 1.0)
-    is_dom = cov_ratio >= 0.50
+    cov = min(_union_rect_area(non_spacers) / crop_area, 1.0)
+    is_dom = cov >= 0.50
+    loc = f"page:{pno}"
     if is_dom:
-        _add_gap(
-            scan,
-            "image_dominated",
-            "Page raster coverage reaches or exceeds 50% threshold",
-            location=f"page:{pno}",
-        )
+        _add_gap(scan, "image_dominated", "Page raster coverage >= 50%", location=loc)
     elif inline_hits > 0:
         _add_gap(
             scan,
             "inline_raster_omission",
-            "Page contains non-spacer inline raster image(s) omitted from text",
-            location=f"page:{pno}",
+            "Page contains non-spacer inline raster image(s)",
+            location=loc,
             count=inline_hits,
         )
-    return cov_ratio, is_dom
+    return cov, is_dom
 
 
 def _xobjects_have_any_image(
@@ -1277,11 +1267,13 @@ def _scan_pdf_pages(
         max_bytes=opts.max_form_xobject_bytes, max_depth=opts.max_form_xobject_depth
     )
     for pno, page in enumerate(reader.pages, start=1):
+        mbox = (0.0, 0.0, 612.0, 792.0)
         try:
             mbox = _normalize_box(page.mediabox)
             cbox = _intersect_boxes(_normalize_box(page.cropbox, fallback=mbox), mbox)
         except _PYPDF_READ_ERRORS:
-            cbox = (0.0, 0.0, 612.0, 792.0)
+            cbox = mbox
+        scan.mediaboxes_by_page[pno] = mbox
         scan.cropboxes_by_page[pno] = cbox
         crop_area = max((cbox[2] - cbox[0]) * (cbox[3] - cbox[1]), 1.0)
 
@@ -1324,65 +1316,43 @@ def _point_in_any_box(cx: float, cy: float, boxes: list[_Box]) -> bool:
     return any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, y0, x1, y1 in boxes)
 
 
-def _rects_to_frags(
-    tp: pypdfium2.PdfTextPage, cropbox: _Box, rotation: int
-) -> list[_TextFrag]:
-    frags: list[_TextFrag] = []
-    rect_count = int(tp.count_rects())
-    cx0, cy0, cx1, cy1 = cropbox
-    for idx in range(rect_count):
-        box = tp.get_rect(idx)
-        left, bottom, right, top = (
-            float(box[0]),
-            float(box[1]),
-            float(box[2]),
-            float(box[3]),
-        )
-        if (
-            right < cx0 - 0.5
-            or left > cx1 + 0.5
-            or top < cy0 - 0.5
-            or bottom > cy1 + 0.5
-        ):
-            continue
-        raw_txt = str(
-            tp.get_text_bounded(
-                max(left - 0.2, cx0),
-                max(bottom - 0.2, cy0),
-                min(right + 0.2, cx1),
-                min(top + 0.2, cy1),
-            )
-            or ""
-        )
-        txt = " ".join(raw_txt.replace("\r", " ").replace("\n", " ").split())
-        if txt:
-            u0, v0, u1, v1 = _rotate_box_upright((left, bottom, right, top), rotation)
-            frags.append(_TextFrag(txt, u0, v0, u1, v1))
-    return frags
+def _char_box(tp: pypdfium2.PdfTextPage, idx: int) -> _Box:
+    cb = tp.get_charbox(idx)
+    return (float(cb[0]), float(cb[1]), float(cb[2]), float(cb[3]))
 
 
-def _iter_pdfium_unicode_chars(
-    tp: pypdfium2.PdfTextPage,
-) -> list[tuple[str, _Box]]:
-    n = int(tp.count_chars())
+def _merge_boxes(a: _Box, b: _Box) -> _Box:
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _wide_raw_gap(b1: _Box, b2: _Box) -> bool:
+    sep_x = max(0.0, max(b1[0], b2[0]) - min(b1[2], b2[2]))
+    sep_y = max(0.0, max(b1[1], b2[1]) - min(b1[3], b2[3]))
+    lim = max(
+        12.0, max(b1[2] - b1[0], b1[3] - b1[1], b2[2] - b2[0], b2[3] - b2[1], 0.0) * 1.1
+    )
+    return sep_x > lim or sep_y > lim
+
+
+def _skip_spaces(raw_str: str, idx: int, end: int) -> int:
+    while idx < end and raw_str[idx] == " ":
+        idx += 1
+    return idx
+
+
+def _iter_pdfium_unicode_chars(tp: pypdfium2.PdfTextPage) -> list[tuple[str, _Box]]:
+    n, idx = int(tp.count_chars()), 0
     chars: list[tuple[str, _Box]] = []
-    idx = 0
     while idx < n:
-        code = int(pypdfium2.raw.FPDFText_GetUnicode(tp.raw, idx))
-        cb = tp.get_charbox(idx)
-        box: _Box = (float(cb[0]), float(cb[1]), float(cb[2]), float(cb[3]))
+        code, box = (
+            int(pypdfium2.raw.FPDFText_GetUnicode(tp.raw, idx)),
+            _char_box(tp, idx),
+        )
         if 0xD800 <= code <= 0xDBFF and idx + 1 < n:
             low = int(pypdfium2.raw.FPDFText_GetUnicode(tp.raw, idx + 1))
             if 0xDC00 <= low <= 0xDFFF:
                 cp = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
-                cb2 = tp.get_charbox(idx + 1)
-                box = (
-                    min(box[0], float(cb2[0])),
-                    min(box[1], float(cb2[1])),
-                    max(box[2], float(cb2[2])),
-                    max(box[3], float(cb2[3])),
-                )
-                chars.append((chr(cp), box))
+                chars.append((chr(cp), _merge_boxes(box, _char_box(tp, idx + 1))))
                 idx += 2
                 continue
         if 0 < code <= 0x10FFFF and not (0xD800 <= code <= 0xDFFF):
@@ -1392,137 +1362,163 @@ def _iter_pdfium_unicode_chars(
 
 
 def _chars_to_frags(
-    tp: pypdfium2.PdfTextPage,
-    cropbox: _Box,
-    strikes: list[_Box],
-    rotation: int,
+    tp: pypdfium2.PdfTextPage, cropbox: _Box, strikes: list[_Box], rotation: int
 ) -> tuple[list[_TextFrag], int, int]:
     unicode_chars = _iter_pdfium_unicode_chars(tp)
     if not unicode_chars:
         return [], 0, 0
     cx0, cy0, cx1, cy1 = cropbox
-    kept_chars: list[tuple[str, float, float, float, float]] = []
-    struck_count = 0
-    clipped_count = 0
-
+    kept: list[tuple[str, _Box]] = []
+    struck, clipped = 0, 0
     for ch, raw_box in unicode_chars:
-        left, bottom, right, top = raw_box
-        mid_x = (left + right) * 0.5
-        mid_y = (bottom + top) * 0.5
-        if (
-            mid_x < cx0 - 0.5
-            or mid_x > cx1 + 0.5
-            or mid_y < cy0 - 0.5
-            or mid_y > cy1 + 0.5
-        ):
-            if not ch.isspace():
-                clipped_count += 1
+        mx, my = (raw_box[0] + raw_box[2]) * 0.5, (raw_box[1] + raw_box[3]) * 0.5
+        if mx < cx0 - 0.5 or mx > cx1 + 0.5 or my < cy0 - 0.5 or my > cy1 + 0.5:
+            clipped += not ch.isspace()
             continue
-        if strikes and _point_in_any_box(mid_x, mid_y, strikes):
-            if not ch.isspace():
-                struck_count += 1
+        if strikes and _point_in_any_box(mx, my, strikes):
+            struck += not ch.isspace()
             continue
-        u0, v0, u1, v1 = _rotate_box_upright(raw_box, rotation)
-        kept_chars.append((ch, u0, v0, u1, v1))
-
-    return _assemble_char_frags(kept_chars), struck_count, clipped_count
+        kept.append((ch, _rotate_box_upright(raw_box, rotation)))
+    return _assemble_char_frags(kept), struck, clipped
 
 
-def _assemble_char_frags(
-    chars: list[tuple[str, float, float, float, float]],
-) -> list[_TextFrag]:
+def _assemble_char_frags(chars: list[tuple[str, _Box]]) -> list[_TextFrag]:
     frags: list[_TextFrag] = []
     cur_text: list[str] = []
-    bounds: list[float] = []
+    box: _Box | None = None
 
     def _flush() -> None:
-        if not cur_text:
-            return
-        txt = " ".join("".join(cur_text).split())
+        nonlocal box
+        if box is not None and (txt := " ".join("".join(cur_text).split())):
+            frags.append(_TextFrag(txt, *box))
         cur_text.clear()
-        if txt and bounds:
-            frags.append(_TextFrag(txt, bounds[0], bounds[1], bounds[2], bounds[3]))
-        bounds.clear()
+        box = None
 
-    prev_right = 0.0
-    prev_mid_y = 0.0
-    prev_bottom = 0.0
-    prev_h = 0.0
-    for ch, left, bottom, right, top in chars:
+    prev_r, prev_y, prev_b, prev_h = 0.0, 0.0, 0.0, 0.0
+    for ch, b in chars:
         if ch in ("\r", "\n"):
             _flush()
             continue
-        mid_y = (bottom + top) * 0.5
-        cur_h = max(top - bottom, 0.0)
+        mid_y, cur_h = (b[1] + b[3]) * 0.5, max(b[3] - b[1], 0.0)
         ref_h = max(cur_h, prev_h)
-        same_y = abs(mid_y - prev_mid_y) <= max(4.0, ref_h * 0.45) or abs(
-            bottom - prev_bottom
+        same_y = abs(mid_y - prev_y) <= max(4.0, ref_h * 0.45) or abs(
+            b[1] - prev_b
         ) <= max(2.5, ref_h * 0.30)
         if cur_text and (
-            not same_y or (left - prev_right) > 12.0 or (left - prev_right) < -4.0
+            not same_y or (b[0] - prev_r) > 12.0 or (b[0] - prev_r) < -4.0
         ):
             _flush()
-        if not cur_text:
-            bounds.extend((left, bottom, right, top))
-        else:
-            bounds[0] = min(bounds[0], left)
-            bounds[1] = min(bounds[1], bottom)
-            bounds[2] = max(bounds[2], right)
-            bounds[3] = max(bounds[3], top)
+        box = b if box is None else _merge_boxes(box, b)
         cur_text.append(ch)
-        prev_right = max(right, left)
-        prev_mid_y = mid_y
-        prev_bottom = bottom
-        prev_h = cur_h
+        prev_r, prev_y, prev_b, prev_h = max(b[2], b[0]), mid_y, b[1], cur_h
     _flush()
     return frags
 
 
-def _extract_page_frags(
-    page: pypdfium2.PdfPage,
+def _append_frag(
+    frags: list[_TextFrag], raw: str, box_a: _Box, box_b: _Box, rot: int
+) -> None:
+    if txt := " ".join(raw.split()):
+        frags.append(
+            _TextFrag(txt, *_rotate_box_upright(_merge_boxes(box_a, box_b), rot))
+        )
+
+
+def _extract_line_row(
+    tp: pypdfium2.PdfTextPage, raw_line: str, base_off: int, rot: int
+) -> list[_TextFrag]:
+    line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+    stripped = line.strip()
+    if not stripped:
+        return []
+    s = len(line) - len(line.lstrip())
+    e = s + len(stripped)
+    frags: list[_TextFrag] = []
+    cstart, pos, rbox = s, s, _char_box(tp, base_off + s)
+    while (sp := line.find(" ", pos, e)) >= 0:
+        nxt = _skip_spaces(line, sp + 1, e)
+        if nxt >= e:
+            break
+        if sp - 1 >= cstart:
+            b1, b2 = _char_box(tp, base_off + sp - 1), _char_box(tp, base_off + nxt)
+            if _wide_raw_gap(b1, b2):
+                _append_frag(frags, line[cstart:sp], rbox, b1, rot)
+                cstart, rbox = nxt, b2
+            else:
+                rbox = _merge_boxes(rbox, b2)
+        pos = nxt
+    _append_frag(frags, line[cstart:e], rbox, _char_box(tp, base_off + e - 1), rot)
+    frags.sort(key=lambda f: f.x0)
+    return frags
+
+
+def _extract_clipped_or_struck_rows(
+    tp: pypdfium2.PdfTextPage,
     pno: int,
-    cropbox: _Box,
-    strikes: list[_Box],
     scan: _PdfScanState,
-) -> tuple[list[_TextFrag], int]:
-    rotation = int(page.get_rotation()) % 360
+    rot: int,
+    *,
+    has_crop_diff: bool,
+) -> tuple[list[list[_TextFrag]], int]:
+    cbox = scan.cropboxes_by_page.get(pno, (0.0, 0.0, 612.0, 792.0))
+    mbox = scan.mediaboxes_by_page.get(pno, cbox)
+    strikes = scan.strikeouts_by_page.get(pno, [])
+    frags, struck, clipped = _chars_to_frags(tp, cbox, strikes, rot)
+    loc = f"page:{pno}"
+    if struck > 0 or strikes:
+        msg = "Text under /StrikeOut excluded"
+        _add_gap(
+            scan,
+            "strikeout_annotation",
+            msg,
+            location=loc,
+            count=struck or len(strikes),
+        )
+    if has_crop_diff or (cbox != mbox and clipped > 0):
+        msg = "Characters outside /CropBox excluded"
+        _add_gap(scan, "cropbox_clipping", msg, location=loc, count=clipped or None)
+    return _group_rows(frags), sum(len(f.text) for f in frags)
+
+
+def _extract_page_rows(
+    page: pypdfium2.PdfPage, pno: int, scan: _PdfScanState
+) -> tuple[list[list[_TextFrag]], int]:
+    rot = int(page.get_rotation()) % 360
+    cbox = scan.cropboxes_by_page.get(pno, (0.0, 0.0, 612.0, 792.0))
+    mbox = scan.mediaboxes_by_page.get(pno, cbox)
     tp = page.get_textpage()
     try:
         n_chars = int(tp.count_chars())
         if n_chars == 0:
             return [], 0
-        raw_all = str(tp.get_text_range(0, n_chars) or "")
-        exp_box = (
-            cropbox[0] - 0.5,
-            cropbox[1] - 0.5,
-            cropbox[2] + 0.5,
-            cropbox[3] + 0.5,
+        raw_str = str(tp.get_text_range(0, n_chars) or "")
+        bounded = str(
+            tp.get_text_bounded(
+                cbox[0] - 0.5, cbox[1] - 0.5, cbox[2] + 0.5, cbox[3] + 0.5
+            )
+            or ""
         )
-        bounded = str(tp.get_text_bounded(*exp_box) or "")
-        has_crop_diff = len("".join(bounded.split())) < len("".join(raw_all.split()))
-
-        if not strikes and not has_crop_diff:
-            frags = _rects_to_frags(tp, cropbox, rotation)
-            return frags, sum(len(f.text) for f in frags)
-
-        frags, struck_cnt, clipped_cnt = _chars_to_frags(tp, cropbox, strikes, rotation)
-        if struck_cnt > 0 or strikes:
-            _add_gap(
-                scan,
-                "strikeout_annotation",
-                "Text covered by /StrikeOut annotation excluded from extracted prose",
-                location=f"page:{pno}",
-                count=struck_cnt or len(strikes),
+        has_crop = cbox != mbox and len("".join(bounded.split())) < len(
+            "".join(raw_str.split())
+        )
+        if scan.strikeouts_by_page.get(pno) or has_crop:
+            return _extract_clipped_or_struck_rows(
+                tp, pno, scan, rot, has_crop_diff=has_crop
             )
-        if clipped_cnt > 0 or has_crop_diff:
-            _add_gap(
-                scan,
-                "cropbox_clipping",
-                "Characters positioned outside page /CropBox were excluded",
-                location=f"page:{pno}",
-                count=clipped_cnt or None,
-            )
-        return frags, sum(len(f.text) for f in frags)
+        if len(raw_str) != n_chars:
+            rows = [
+                [_TextFrag(ln.strip(), 0.0, 10000.0 - k * 12, 100.0, 10010.0 - k * 12)]
+                for k, ln in enumerate(bounded.splitlines())
+                if ln.strip()
+            ]
+            return rows, sum(len(r[0].text) for r in rows)
+        rows = []
+        offset = 0
+        for chunk in raw_str.split("\n"):
+            if row := _extract_line_row(tp, chunk, offset, rot):
+                rows.append(row)
+            offset += len(chunk) + 1
+        return rows, sum(len(f.text) for r in rows for f in r)
     finally:
         tp.close()
 
@@ -1530,25 +1526,19 @@ def _extract_page_frags(
 def _group_rows(frags: list[_TextFrag]) -> list[list[_TextFrag]]:
     ordered = sorted(frags, key=lambda f: (-((f.y0 + f.y1) * 0.5), f.x0))
     rows: list[list[_TextFrag]] = []
-    cur_row: list[_TextFrag] = []
-    cur_y = 0.0
-    cur_y0 = 0.0
+    cur: list[_TextFrag] = []
+    cur_y, cur_y0 = 0.0, 0.0
     for frag in ordered:
         f_mid_y = (frag.y0 + frag.y1) * 0.5
-        if cur_row and abs(f_mid_y - cur_y) > 2.5 and abs(frag.y0 - cur_y0) > 2.0:
-            cur_row.sort(key=lambda f: f.x0)
-            rows.append(cur_row)
-            cur_row = [frag]
-            cur_y = f_mid_y
-            cur_y0 = frag.y0
+        if cur and abs(f_mid_y - cur_y) > 2.5 and abs(frag.y0 - cur_y0) > 2.0:
+            rows.append(sorted(cur, key=lambda f: f.x0))
+            cur, cur_y, cur_y0 = [frag], f_mid_y, frag.y0
         else:
-            if not cur_row:
-                cur_y = f_mid_y
-                cur_y0 = frag.y0
-            cur_row.append(frag)
-    if cur_row:
-        cur_row.sort(key=lambda f: f.x0)
-        rows.append(cur_row)
+            if not cur:
+                cur_y, cur_y0 = f_mid_y, frag.y0
+            cur.append(frag)
+    if cur:
+        rows.append(sorted(cur, key=lambda f: f.x0))
     return rows
 
 
@@ -1594,17 +1584,17 @@ def _detect_prose_gutter(rows: list[list[_TextFrag]]) -> float | None:
 
 
 def _layout_page_lines(
-    frags: list[_TextFrag], pno: int
+    rows: list[list[_TextFrag]], pno: int
 ) -> tuple[list[list[str]], list[_TableCandidate], str]:
-    rows = _group_rows(frags)
     if not rows:
         return [], [], ""
 
-    gutter_x = _detect_prose_gutter(rows)
-    if gutter_x is not None:
-        left_frags = [f for f in frags if f.x1 <= gutter_x]
-        right_frags = [f for f in frags if f.x0 >= gutter_x]
-        rows = _group_rows(left_frags) + _group_rows(right_frags)
+    if sum(1 for r in rows if len(r) >= 2) >= 4:
+        gutter_x = _detect_prose_gutter(rows)
+        if gutter_x is not None:
+            left_rows = [[f for f in r if f.x1 <= gutter_x] for r in rows]
+            right_rows = [[f for f in r if f.x0 >= gutter_x] for r in rows]
+            rows = [r for r in left_rows if r] + [r for r in right_rows if r]
 
     lines_cells = [[f.text for f in row] for row in rows]
     page_tables = _extract_page_tables(lines_cells, pno)
@@ -1681,20 +1671,15 @@ def _merge_cross_page_tables(candidates: list[_TableCandidate]) -> tuple[PdfTabl
         else:
             accs.append(
                 _TableAcc(
-                    table_id=f"tbl-{len(accs) + 1}",
-                    pages=[cand.page_number],
-                    rows=list(cand.rows),
-                    qualifiers=list(cand.unit_qualifiers),
-                    at_bottom=cand.at_bottom,
+                    f"tbl-{len(accs) + 1}",
+                    [cand.page_number],
+                    list(cand.rows),
+                    list(cand.unit_qualifiers),
+                    cand.at_bottom,
                 )
             )
     return tuple(
-        PdfTable(
-            table_id=a.table_id,
-            page_numbers=tuple(a.pages),
-            rows=tuple(a.rows),
-            unit_qualifiers=tuple(a.qualifiers),
-        )
+        PdfTable(a.table_id, tuple(a.pages), tuple(a.rows), tuple(a.qualifiers))
         for a in accs
     )
 
@@ -1725,32 +1710,23 @@ def _build_pdf_metadata(reader: pypdf.PdfReader, *, owner_perms: bool) -> PdfMet
         raw_info = reader.metadata
     except _PYPDF_READ_ERRORS:
         raw_info = None
-    title = None
-    author = None
-    subject = None
+    fields: dict[str, str] = {}
     extras: list[tuple[str, str]] = []
     if raw_info is not None:
         for k, v in raw_info.items():
-            key = str(k).lstrip("/")
-            val = " ".join(str(v).split())
+            key, val = str(k).lstrip("/"), " ".join(str(v).split())
             if not val:
                 continue
             low = key.lower()
-            if low == "title":
-                title = val
-            elif low == "author":
-                author = val
-            elif low == "subject":
-                subject = val
+            if low in ("title", "author", "subject"):
+                fields[low] = val
             else:
                 extras.append((key, val))
     declared = PdfDeclaredMetadata(
-        title=title, author=author, subject=subject, extra=tuple(extras)
+        fields.get("title"), fields.get("author"), fields.get("subject"), tuple(extras)
     )
     notices = ("owner_permissions_notice",) if owner_perms else ()
-    return PdfMetadata(
-        declared=declared, owner_permissions=owner_perms, computed_notices=notices
-    )
+    return PdfMetadata(declared, owner_perms, notices)
 
 
 def _project_document_text(
@@ -1814,25 +1790,20 @@ def _finalize_outcome(
     scan: _PdfScanState,
     opts: PdfOptions,
 ) -> Literal["usable", "partial", "needs_ocr"] | PdfFailure:
-    total_chars = sum(pg.digital_char_count for pg in pages)
-    non_rep_chars = _non_repeating_digital_chars(pages, page_lines)
-    all_dom = all(pg.is_image_dominated for pg in pages)
-    if all_dom and non_rep_chars < len(pages) * 100:
+    if (
+        all(pg.is_image_dominated for pg in pages)
+        and _non_repeating_digital_chars(pages, page_lines) < len(pages) * 100
+    ):
         if opts.escalation_policy == "fail_on_unusable":
             return PdfFailure(
-                "raster_dominated",
-                "PDF consists primarily of raster page images requiring OCR",
+                "raster_dominated", "PDF consists primarily of raster page images"
             )
+        msg = "Negligible digital text relative to raster coverage"
         for pg in pages:
-            _add_gap(
-                scan,
-                "image_dominated",
-                "Page contains negligible digital text relative to raster coverage",
-                location=f"page:{pg.page_number}",
-            )
+            _add_gap(scan, "image_dominated", msg, location=f"page:{pg.page_number}")
         return "needs_ocr"
 
-    if total_chars == 0:
+    if sum(pg.digital_char_count for pg in pages) == 0:
         if opts.allow_empty_static:
             return "partial" if scan.gaps else "usable"
         if opts.escalation_policy == "fail_on_unusable":
@@ -1843,8 +1814,22 @@ def _finalize_outcome(
     return "partial" if scan.gaps else "usable"
 
 
+def _is_vector_or_raster_scan_page(
+    page: pypdf.PageObject, pno: int, scan: _PdfScanState, opts: PdfOptions
+) -> bool:
+    if scan.raster_ratio_by_page.get(pno, 0.0) > 0.0:
+        return True
+    try:
+        cbytes = _page_contents_bytes(page, opts.max_decoded_stream_bytes)
+    except (*_PYPDF_READ_ERRORS, zlib.error):
+        return False
+    return len(cbytes) >= 1024 and b"BT" not in cbytes
+
+
 def _extract_all_pages(
     raw: bytes,
+    reader: pypdf.PdfReader,
+    opts: PdfOptions,
     scan: _PdfScanState,
 ) -> (
     tuple[list[PageRecord], dict[int, list[list[str]]], list[_TableCandidate]]
@@ -1870,26 +1855,35 @@ def _extract_all_pages(
             cbox = scan.cropboxes_by_page.get(pno, (0.0, 0.0, 612.0, 792.0))
             pg = pdfium_doc[idx]
             try:
-                frags, char_cnt = _extract_page_frags(
-                    pg, pno, cbox, scan.strikeouts_by_page.get(pno, []), scan
-                )
+                rows, char_cnt = _extract_page_rows(pg, pno, scan)
             finally:
                 pg.close()
-            lines_cells, cands, plain = _layout_page_lines(frags, pno)
+            is_dom = scan.image_dom_by_page.get(pno, False)
+            if (
+                char_cnt == 0
+                and not is_dom
+                and idx < len(reader.pages)
+                and _is_vector_or_raster_scan_page(reader.pages[idx], pno, scan, opts)
+            ):
+                is_dom = True
+                scan.image_dom_by_page[pno] = True
+                msg = "Page contains vector/raster scan graphics without text"
+                _add_gap(scan, "image_dominated", msg, location=f"page:{pno}")
+            lines_cells, cands, plain = _layout_page_lines(rows, pno)
             page_lines[pno] = lines_cells
             table_cands.extend(cands)
-            pages.append(
-                PageRecord(
-                    page_number=pno,
-                    width_pt=cbox[2] - cbox[0],
-                    height_pt=cbox[3] - cbox[1],
-                    cropbox=cbox,
-                    raster_coverage_ratio=scan.raster_ratio_by_page.get(pno, 0.0),
-                    is_image_dominated=scan.image_dom_by_page.get(pno, False),
-                    digital_char_count=char_cnt,
-                    plain_text=plain,
-                )
+            raster_ratio = scan.raster_ratio_by_page.get(pno, 0.0)
+            rec = PageRecord(
+                pno,
+                cbox[2] - cbox[0],
+                cbox[3] - cbox[1],
+                cbox,
+                raster_ratio,
+                is_dom,
+                char_cnt,
+                plain,
             )
+            pages.append(rec)
     finally:
         pdfium_doc.close()
     return pages, page_lines, table_cands
@@ -1907,10 +1901,7 @@ def _load_validated_source(
     except SecurityError as exc:
         return _map_security_error(exc.code, exc.reason, exc.detail)
     pre = _open_validated_pdf(raw, opts)
-    if isinstance(pre, PdfFailure):
-        return pre
-    reader, owner_perms, decoded_bytes = pre
-    return opts, raw, reader, owner_perms, decoded_bytes
+    return pre if isinstance(pre, PdfFailure) else (opts, raw, pre[0], pre[1], pre[2])
 
 
 def extract_pdf(
@@ -1923,26 +1914,20 @@ def extract_pdf(
     if isinstance(loaded, PdfFailure):
         return loaded
     opts, raw, reader, owner_perms, decoded_bytes = loaded
-
     scan = _PdfScanState(
         decoded_stream_bytes=decoded_bytes,
         owner_permissions=owner_perms,
         attachments=_collect_attachments(reader, opts.max_decoded_stream_bytes),
     )
     for att, _ in scan.attachments:
-        _add_gap(
-            scan,
-            "embedded_document_not_expanded",
-            "Embedded PDF file descriptor detached for bounded Hop-2 extraction",
-            location=att.locator,
-        )
+        msg = "Embedded PDF file descriptor detached"
+        _add_gap(scan, "embedded_document_not_expanded", msg, location=att.locator)
     _scan_pdf_pages(reader, opts, scan)
 
-    extracted = _extract_all_pages(raw, scan)
+    extracted = _extract_all_pages(raw, reader, opts, scan)
     if isinstance(extracted, PdfFailure):
         return extracted
     pages, page_lines, table_cands = extracted
-
     _attach_split_continuation_rows(page_lines, table_cands)
     tables = _merge_cross_page_tables(table_cands)
     outcome_or_err = _finalize_outcome(pages, page_lines, scan, opts)
@@ -1952,17 +1937,17 @@ def extract_pdf(
     segments, canonical, md_text = _project_document_text(pages, page_lines, opts)
     plain, spans = _build_spans(segments, opts.span_basis)
     return PdfDocument(
-        outcome=outcome_or_err,
-        metadata=_build_pdf_metadata(reader, owner_perms=owner_perms),
-        pages=tuple(pages),
-        tables=tables,
-        plain_reading_order=plain,
-        canonical_structured=canonical,
-        decoded_stream_bytes=scan.decoded_stream_bytes,
-        markdown=md_text,
-        text_spans=spans,
-        attachments=tuple(att for att, _ in scan.attachments),
-        gaps=tuple(scan.gaps),
+        outcome_or_err,
+        _build_pdf_metadata(reader, owner_perms=owner_perms),
+        tuple(pages),
+        tables,
+        plain,
+        canonical,
+        scan.decoded_stream_bytes,
+        md_text,
+        spans,
+        tuple(att for att, _ in scan.attachments),
+        tuple(scan.gaps),
     )
 
 
@@ -1986,8 +1971,7 @@ def extract_attachment(
                 and att.sha256.lower() != expected_sha256.lower()
             ):
                 return PdfFailure(
-                    "sha256_mismatch",
-                    f"Attachment {locator!r} SHA-256 digest mismatch",
+                    "sha256_mismatch", f"Attachment {locator!r} SHA-256 digest mismatch"
                 )
             return payload
     return PdfFailure(

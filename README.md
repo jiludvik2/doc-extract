@@ -1,38 +1,70 @@
 # `doc-extract`
 
-Hardened, deterministic document extraction library and CLI for plain text, DOCX, XLSX, HTML/ESEF ZIP, and PDF with strict resource bounds, explicit provenance, and omission warnings.
+Hardened, deterministic extraction library and CLI across independent format adapters for PDF, HTML/iXBRL, DOCX, XLSX, PPTX, standalone XML, ZIP containers, and UTF-8 plain text with strict resource budgets, isolated provenance metadata, framing-free UTF-8 spans, and explicit coverage gaps.
 
-> **Status (`v0.0.1`):** Initial repository bootstrap providing the package layout, CLI skeleton, strict type/lint/test gates, and CI configuration prior to Wave 1 extractor implementation.
+## Architecture & Scope
 
-## Scope
+`doc-extract` isolates every format domain behind an independent peer module with zero cross-imports, zero shared domain wrappers (`types`, `_spans`), and zero global `upstream_notices` plumbing:
 
-`doc-extract` converts untrusted document bytes or regular files into deterministic, typed text/table representations and provenance records.
+- **Composable pure-stdlib intake:** [doc_extract.unwrap](src/doc_extract/unwrap.py) (`unwrap_single_layer`) for single-layer `.gz`/`.bz2`/`.xz` unwrapping and [doc_extract.sniff](src/doc_extract/sniff.py) (`sniff_format`) for Normative Table 1 routing. Mixed callers retain `compression_notice` and `hint_mismatch_notice` alongside downstream format outputs.
+- **Eight independent format modules:** [doc_extract.pdf](src/doc_extract/pdf.py), [doc_extract.html](src/doc_extract/html.py), [doc_extract.docx](src/doc_extract/docx.py), [doc_extract.xlsx](src/doc_extract/xlsx.py), [doc_extract.pptx](src/doc_extract/pptx.py), [doc_extract.xml](src/doc_extract/xml.py), [doc_extract.zip](src/doc_extract/zip.py), and [doc_extract.text](src/doc_extract/text.py).
+- **Opt-in internal security helpers:** [doc_extract._security](src/doc_extract/_security/__init__.py) (`fs`, `zip`, `xml`, `error`) for POSIX `O_NOFOLLOW | O_NONBLOCK | S_ISREG` file admission, streaming ZIP bomb/traversal/symlink/case-collision guards, and `<!DOCTYPE>`/`<!ENTITY>` XML hardening.
+- **Thin CLI consumer:** [doc_extract.cli](src/doc_extract/cli.py) (`doc-extract`), lazy-importing only the selected path without forcing heavy optional dependencies for `--help`, `--version`, `text`, or `zip`.
+- **Out of scope:** network acquisition and anti-bot bypasses, domain-specific semantic parsers, visual-triage OCR/VLM rendering pipelines ([ADR-004](docs/decisions/adr-004-pdf-visual-omission-triage-policy.md)), and database/corpus storage layers ([REQUIREMENTS-001](docs/requirements/requirements-001-document-extraction.md)).
 
-- **In scope:** hardened file/ZIP/XML reading, format/charset sniffing, and deterministic extraction for plain text, DOCX, XLSX, HTML/ESEF ZIP, and PDF.
-- **Out of scope:** network acquisition and anti-bot scrapers, domain-specific semantic parsers, and database or blob storage layers.
+## Package Installation & Optional Extras
 
-## Planned Extras
+Base `doc-extract` (`dependencies = []`) runs `unwrap`, `sniff`, `zip`, `text`, and `cli --help` / `--version` using Python stdlib only. Install only the format extras needed:
 
-Once Wave 1+ extractors are implemented, consumers will be able to opt into only the backends they need:
+| Extra | Dependencies Installed | Enabled Modules |
+| :--- | :--- | :--- |
+| `(default core)` | Pure Python stdlib (`[]`) | `unwrap`, `sniff`, `zip`, `text`, CLI `--version`/`--help` |
+| `[pdf]` | `pypdf>=6.0,<7`, `cryptography>=44.0,<47`, `pypdfium2>=5.0,<6` | `doc_extract.pdf` |
+| `[html]` | `lxml>=6.0,<7` | `doc_extract.html` |
+| `[docx]` / `[xlsx]` / `[pptx]` / `[ooxml]` / `[xml]` | `lxml>=6.0,<7` | `doc_extract.docx`, `xlsx`, `pptx`, `xml` |
+| `[all]` | `pypdf`, `cryptography`, `pypdfium2`, `lxml` | All 8 format modules & CLI dispatch |
 
-- `core` (default): hardened file/ZIP/XML I/O, sniffing/charset resolution, plain text, DOCX, XLSX, and document HTML/ESEF ZIP
-- `[pdf-mupdf]`: `PyMuPDF` reading-order PDF extraction with raster-coverage (`needs-ocr`) diagnostics
-- `[pdf-strict]`: pure-Python `pypdf` extraction with cumulative stream budgets and filter allowlists for untrusted web PDFs
-- `[html-markdown]`: full-document HTML-to-Markdown conversion (`bs4` + `markdownify`)
-- `[html-article]`: main-article extraction (`trafilatura`)
-- `[cli]`: standalone `doc-extract` CLI and atomic corpus cache workflow
+## CLI & Python Usage
 
-## Repository Layout & Documentation
+```sh
+# Auto unwrap + sniff dispatch (retains external intake notices)
+doc-extract path/to/report.pdf.gz --view summary
 
-```text
-src/doc_extract/   Importable extraction library and CLI entry point
-tests/             Unit tests and sanitized test fixtures (tests/fixtures/)
-docs/              Preflight and Delivery specifications, domain models, ADRs, designs, and verification
+# Plain reading order or JSON payload
+doc-extract path/to/disclosure.xhtml --view primary_article
+doc-extract path/to/statement.pdf --view json
+
+# Direct adapter invocation (bypasses unwrap/sniff)
+doc-extract --format text notes.txt --view plain --fail-on-unusable
 ```
 
-See [docs/README.md](docs/README.md) for Preflight & Delivery artifact conventions and [AGENTS.md](AGENTS.md) for repository engineering standards and delivery gates.
+Full CLI synopsis:
+`doc-extract [--version] [--format {auto,pdf,html,docx,xlsx,pptx,xml,zip,text}] [--hint MIME_OR_EXT] [--view {summary,plain,canonical,markdown,primary_article,json}] [--fail-on-unusable] [--allow-empty-static] [--disallow-xml] [path]`
 
-## Development & Verification
+In Python, call a specific format module directly or compose `unwrap_single_layer -> sniff_format -> match` explicitly:
+
+```python
+from doc_extract.pdf import PdfOptions, extract_pdf
+from doc_extract.sniff import sniff_format
+from doc_extract.unwrap import unwrap_single_layer
+
+unwrapped = unwrap_single_layer("report.pdf.gz", declared_hint="report.pdf.gz")
+sniffed = sniff_format(unwrapped.payload, declared_hint=unwrapped.remaining_hint)
+if sniffed.target_format == "pdf":
+    doc = extract_pdf(unwrapped.payload, options=PdfOptions())
+```
+
+See [DESIGN-001](docs/designs/design-001-document-extraction.md) for per-module data types, Hop-2 child retrieval functions, and resource caps.
+
+## Repository Layout & Verification
+
+```text
+src/doc_extract/   Intake (unwrap, sniff), opt-in _security helpers, 8 format modules, thin cli
+tests/             Unit/isolation suites and 156-case offline/local evaluation suite (tests/evaluation/)
+docs/              Requirements, architecture, ADRs, DESIGN-001, and evaluation specifications
+```
+
+See [docs/README.md](docs/README.md) for documentation conventions and [AGENTS.md](AGENTS.md) for repository engineering standards and delivery gates.
 
 ```sh
 uv sync --locked

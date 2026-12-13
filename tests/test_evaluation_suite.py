@@ -547,3 +547,22 @@ def test_local_corpus_verification_and_unavailable_handling(tmp_path: Path) -> N
 
     target.unlink()
     assert verify_local_corpora((ok_case,), env=env_set)[0].status == "missing_file"
+
+
+def test_doc_extract_adapter_passes_all_79_synthetic_cases() -> None:
+    from tests.evaluation.adapter import DocExtractEvaluationAdapter
+
+    adapter = DocExtractEvaluationAdapter()
+    failures: list[str] = []
+    for case in TECHNICAL_FEATURE_CASES:
+        ev = run_case(adapter, case)
+        if ev.status != "passed":
+            bad_checks = [
+                f"{c.check_id}={c.detail}" for c in ev.check_outcomes if not c.passed
+            ]
+            failures.append(
+                f"{case.case_id} ({case.format_kind}): "
+                f"status={ev.status} outcome_matched={ev.outcome_matched} "
+                f"det={ev.repeat_deterministic} budgets={ev.budget_violations} checks={bad_checks}"
+            )
+    assert not failures, "\n".join(failures)

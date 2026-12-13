@@ -747,3 +747,129 @@ def test_pdf_review_security_and_geometry_regressions() -> None:
     )
     assert isinstance(res_ind_arr, PdfFailure)
     assert res_ind_arr.error_code == "pdf_decoded_budget_exceeded"
+
+
+def test_pdf_wave3_fidelity_and_triage_regressions() -> None:
+    # 1. Zero-text vector/raster scan page (>=1024 B content without BT) -> needs_ocr
+    vector_scan_ops = b"0.1 w\n" + b"10 10 m 200 200 l S\n" * 60
+    assert len(vector_scan_ops) >= 1024 and b"BT" not in vector_scan_ops
+    res_vec = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>",
+                _stream_obj(vector_scan_ops),
+            ]
+        )
+    )
+    assert isinstance(res_vec, PdfDocument)
+    assert res_vec.outcome == "needs_ocr"
+    assert any(g.code == "image_dominated" for g in res_vec.gaps)
+
+    # 2. >=20 distinct micro-tile XObjects consolidate cleanly via suppression_summary
+    img_data = zlib.compress(b"\x80", level=9)
+    tile_xobjs = [
+        _image_xobject(img_data, filter_name="FlateDecode") for _ in range(22)
+    ]
+    tile_refs = " ".join(f"/ImT{i} {6 + i} 0 R" for i in range(22))
+    tile_ops = "\n".join(
+        f"q 6 0 0 4 {72 + (i % 6) * 8} {120 + (i // 6) * 6} cm /ImT{i} Do Q"
+        for i in range(22)
+    ).encode("ascii")
+    res_tiles = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                (
+                    f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]"
+                    f"/Resources<</Font<</F1 4 0 R>>/XObject<<{tile_refs}>>>>/Contents 5 0 R>>"
+                ).encode("ascii"),
+                _font_obj(),
+                _stream_obj(
+                    _text_block([(72, 720, "Signed micro tiles")]) + b"\n" + tile_ops
+                ),
+                *tile_xobjs,
+            ]
+        )
+    )
+    assert isinstance(res_tiles, PdfDocument)
+    assert res_tiles.outcome == "partial"
+    assert any(g.code == "suppression_summary" for g in res_tiles.gaps)
+    assert not any(g.code == "inline_raster_omission" for g in res_tiles.gaps)
+
+    # 3. Small decorative logo (< 0.012 page area) stays usable without inline omission gap
+    res_logo = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>/XObject<</Logo 6 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(
+                    _text_block([(72, 700, "Quarterly Note with small header logo.")])
+                    + b"\nq 60 0 0 50 72 730 cm /Logo Do Q\n"
+                ),
+                _image_xobject(img_data, filter_name="FlateDecode"),
+            ]
+        )
+    )
+    assert isinstance(res_logo, PdfDocument)
+    assert res_logo.outcome == "usable"
+    assert res_logo.gaps == ()
+
+    # 4. Separate Td/Tm spans preserve bold-like amount tokens and two-column prose order
+    col_stream = _text_block(
+        [
+            (72, 720, "Left column paragraph one opens with Principal EUR"),
+            (250, 720, "25,000,000"),
+            (72, 705, "Left column paragraph two explains the coupon rate schedule."),
+            (
+                72,
+                690,
+                "Left column paragraph three covers redemption conditions cleanly.",
+            ),
+            (
+                72,
+                675,
+                "Left column paragraph four confirms settlement conventions today.",
+            ),
+            (
+                320,
+                705,
+                "Right column section starts with distinct governance disclosures.",
+            ),
+            (
+                320,
+                690,
+                "Right column paragraph two lists additional covenants and dates.",
+            ),
+            (
+                320,
+                675,
+                "Right column paragraph three details paying agent contact points.",
+            ),
+            (
+                320,
+                660,
+                "Right column paragraph four closes the right column summary block.",
+            ),
+        ]
+    )
+    res_cols = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(col_stream),
+            ]
+        )
+    )
+    assert isinstance(res_cols, PdfDocument)
+    assert "25,000,000" in res_cols.plain_reading_order
+    l_end = res_cols.plain_reading_order.find("Left column paragraph four")
+    r_start = res_cols.plain_reading_order.find("Right column section starts")
+    assert 0 <= l_end < r_start

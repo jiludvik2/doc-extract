@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import time
+import zlib
 from pathlib import Path
+
+import pypdf
 
 from doc_extract.pdf import (
     PdfDocument,
@@ -351,3 +355,227 @@ def test_pdf_rasters_strikeout_cropbox_spacers_forms_and_reports() -> None:
     )
     assert isinstance(blank_fail, PdfFailure)
     assert blank_fail.error_code == "empty_static"
+
+
+def _build_stream_pdf(
+    extra_stream: bytes,
+    *,
+    filter_str: str,
+    subtype: str | None = None,
+    as_contents: bool = True,
+    as_embedded: bool = False,
+) -> bytes:
+    st_dict = f"<</Filter{filter_str}/Length {len(extra_stream)}"
+    if subtype:
+        st_dict += f"/Subtype{subtype}"
+    st_dict += ">>\nstream\n" + extra_stream.decode("latin-1") + "\nendstream"
+    objs = [
+        b"<</Type/Catalog/Pages 2 0 R"
+        + (b"/Names 6 0 R" if as_embedded else b"")
+        + b">>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        (
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents "
+            + (b"5 0 R>>" if as_contents else b"5 0 R/Names 6 0 R>>")
+        ),
+        _font_obj(),
+        st_dict.encode("latin-1")
+        if as_contents
+        else _stream_obj(_text_block([(72, 720, "Safe text")])),
+    ]
+    if as_embedded:
+        objs.append(b"<</EmbeddedFiles<</Names[(bomb.txt) 7 0 R]>>>>")
+        objs.append(b"<</Type/Filespec/F(bomb.txt)/EF<</F 8 0 R>>>>")
+        objs.append(st_dict.encode("latin-1"))
+    return build_pdf(objs)
+
+
+def test_pdf_review_security_and_geometry_regressions() -> None:
+    # 1. /Subtype /Image spoofing on /Contents and /EmbeddedFile cannot bypass budget or allowlist
+    spoof_bytes = zlib.compress(b"BT /F1 12 Tf 72 720 Td (Hi) Tj ET" + b" " * 4096)
+    spoof_contents = _build_stream_pdf(
+        spoof_bytes, filter_str="/FlateDecode", subtype="/Image", as_contents=True
+    )
+    err_sp_c = extract_pdf(
+        spoof_contents, options=PdfOptions(max_decoded_stream_bytes=512)
+    )
+    assert isinstance(err_sp_c, PdfFailure)
+    assert err_sp_c.error_code == "pdf_decoded_budget_exceeded"
+
+    spoof_emb = _build_stream_pdf(
+        b"\xff\xd8\xff\xd9",
+        filter_str="/DCTDecode",
+        subtype="/Image",
+        as_contents=False,
+        as_embedded=True,
+    )
+    err_sp_e = extract_pdf(spoof_emb)
+    assert isinstance(err_sp_e, PdfFailure)
+    assert err_sp_e.error_code == "disallowed_pdf_filter"
+
+    # 2. Chained filter bomb, RLE bomb, and owner-encrypted Flate bomb fail bounded
+    chained = zlib.compress(zlib.compress(b" " * 4096))
+    err_chain = extract_pdf(
+        _build_stream_pdf(chained, filter_str="[/FlateDecode /FlateDecode]"),
+        options=PdfOptions(max_decoded_stream_bytes=512),
+    )
+    assert isinstance(err_chain, PdfFailure)
+    assert err_chain.error_code == "pdf_decoded_budget_exceeded"
+
+    rle_bomb = bytes([129, 65]) * 10
+    err_rle = extract_pdf(
+        _build_stream_pdf(rle_bomb, filter_str="/RunLengthDecode"),
+        options=PdfOptions(max_decoded_stream_bytes=512),
+    )
+    assert isinstance(err_rle, PdfFailure)
+    assert err_rle.error_code == "pdf_decoded_budget_exceeded"
+
+    writer = pypdf.PdfWriter()
+    pg = writer.add_blank_page(612, 792)
+    enc_st = pypdf.generic.StreamObject()
+    enc_st.set_data(b" " * 4096)
+    enc_st[pypdf.generic.NameObject("/Filter")] = pypdf.generic.NameObject(
+        "/FlateDecode"
+    )
+    enc_st._data = zlib.compress(b" " * 4096)
+    pg[pypdf.generic.NameObject("/Contents")] = writer._add_object(enc_st)
+    writer.encrypt("", "owner-secret", algorithm="RC4-128")
+    buf = io.BytesIO()
+    writer.write(buf)
+    err_enc = extract_pdf(
+        buf.getvalue(), options=PdfOptions(max_decoded_stream_bytes=512)
+    )
+    assert isinstance(err_enc, PdfFailure)
+    assert err_enc.error_code == "pdf_decoded_budget_exceeded"
+
+    # 3. /ObjStm disallowed filter fails cleanly before page catalog read
+    objstm_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]>>",
+            b"<</Type/ObjStm/N 1/First 4/Filter/CustomBombDecode/Length 4>>\nstream\n1 0 \nendstream",
+        ]
+    )
+    err_ostm = extract_pdf(objstm_pdf)
+    assert isinstance(err_ostm, PdfFailure)
+    assert err_ostm.error_code == "disallowed_pdf_filter"
+
+    # 4. Rotated /Rotate 270 landscape table keeps row/col order and StrikeOut preserves words
+    rot_stream = (
+        b"BT /F1 12 Tf "
+        b"0 -1 1 0 500 500 Tm (Row1Label) Tj "
+        b"0 -1 1 0 500 200 Tm (100.0) Tj "
+        b"0 -1 1 0 400 500 Tm (Row2Label) Tj "
+        b"0 -1 1 0 400 200 Tm (200.0) Tj "
+        b"ET"
+    )
+    rot_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/Rotate 270/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(rot_stream),
+        ]
+    )
+    res_rot = extract_pdf(rot_pdf)
+    assert isinstance(res_rot, PdfDocument)
+    assert "Row1Label\t100.0\nRow2Label\t200.0" in res_rot.plain_reading_order
+
+    rot_strike_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/Rotate 270/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Annots[6 0 R]/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(rot_stream),
+            b"<</Type/Annot/Subtype/StrikeOut/Rect[390 150 420 220]>>",
+        ]
+    )
+    res_rot_s = extract_pdf(rot_strike_pdf)
+    assert isinstance(res_rot_s, PdfDocument)
+    assert "Row1Label\t100.0\nRow2Label" in res_rot_s.plain_reading_order
+    assert "200.0" not in res_rot_s.plain_reading_order
+    assert [g.code for g in res_rot_s.gaps] == ["strikeout_annotation"]
+
+    # 5. Multi-quad /StrikeOut covers both quads without leaking second line
+    mq_stream = _text_block([(72, 720, "DropOne KeepA"), (72, 680, "DropTwo KeepB")])
+    mq_annot = (
+        b"<</Type/Annot/Subtype/StrikeOut/Rect[70 675 125 732]"
+        b"/QuadPoints[72 732 120 732 72 715 120 715 72 692 120 692 72 675 120 675]>>"
+    )
+    mq_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Annots[6 0 R]/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(mq_stream),
+            mq_annot,
+        ]
+    )
+    res_mq = extract_pdf(mq_pdf)
+    assert isinstance(res_mq, PdfDocument)
+    assert "DropOne" not in res_mq.plain_reading_order
+    assert "DropTwo" not in res_mq.plain_reading_order
+    assert (
+        "KeepA" in res_mq.plain_reading_order and "KeepB" in res_mq.plain_reading_order
+    )
+
+    # 6. Literal string "(Q) Tj" does not corrupt CTM stack before raster Do + unicode_codepoints spans
+    ctm_str_stream = (
+        _text_block([(72, 760, "Q & A Summary £100")])
+        + b"\nq 580 0 0 700 16 20 cm BT /F1 1 Tf 0 0 Td (Q) Tj ET /Im1 Do Q\n"
+    )
+    tiny_px = _image_xobject(
+        b"x\x9cc\x00\x00\x00\x01\x00\x01", filter_name="FlateDecode"
+    )
+    res_ctm = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>/XObject<</Im1 6 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(ctm_str_stream),
+                tiny_px,
+            ]
+        ),
+        options=PdfOptions(span_basis="unicode_codepoints"),
+    )
+    assert isinstance(res_ctm, PdfDocument)
+    assert res_ctm.pages[0].raster_coverage_ratio >= 0.50
+    assert res_ctm.pages[0].is_image_dominated is True
+    assert res_ctm.outcome == "needs_ocr"
+    sp = res_ctm.text_spans[0]
+    assert sp.basis == "unicode_codepoints"
+    assert res_ctm.plain_reading_order[sp.start : sp.end].startswith("Q & A Summary")
+
+    # 7. Non-BMP surrogate char (U+1D465 italic x via Type0/ToUnicode) aligns box under StrikeOut
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"2 beginbfchar <0001> <D835DC65> <0002> <0042> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    nonbmp_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F0 4 0 R>>>>/Annots[9 0 R]/Contents 8 0 R>>",
+            b"<</Type/Font/Subtype/Type0/BaseFont/Helvetica/Encoding/Identity-H/DescendantFonts[5 0 R]/ToUnicode 7 0 R>>",
+            b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 6 0 R/W[0[500 500 500]]>>",
+            b"<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 750/Descent -200/CapHeight 700/StemV 80>>",
+            _stream_obj(cmap),
+            _stream_obj(
+                b"BT /F0 12 Tf 72 720 Td <00010002> Tj 200 0 Td <00010002> Tj ET"
+            ),
+            b"<</Type/Annot/Subtype/StrikeOut/Rect[260 710 320 735]>>",
+        ]
+    )
+    res_nb = extract_pdf(nonbmp_pdf)
+    assert isinstance(res_nb, PdfDocument)
+    assert "\U0001d465B" in res_nb.plain_reading_order
+    assert res_nb.outcome == "partial"
+    assert [g.code for g in res_nb.gaps] == ["strikeout_annotation"]

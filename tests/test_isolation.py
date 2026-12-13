@@ -54,12 +54,16 @@ def _imported_roots(py_path: Path) -> set[tuple[str, ...]]:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 imports.add(tuple(alias.name.split(".")))
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            base = tuple(node.module.split("."))
-            imports.add(base)
-            if base == ("doc_extract", "_security"):
-                for alias in node.names:
-                    imports.add(("doc_extract", "_security", alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            assert node.level == 0, (
+                f"{py_path.name} uses relative import level={node.level}"
+            )
+            if node.module:
+                base = tuple(node.module.split("."))
+                imports.add(base)
+                if base == ("doc_extract", "_security"):
+                    for alias in node.names:
+                        imports.add(("doc_extract", "_security", alias.name))
     return imports
 
 

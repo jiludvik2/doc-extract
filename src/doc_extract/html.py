@@ -451,6 +451,11 @@ def _build_spans(
 def _check_binary_target(raw: bytes) -> HtmlFailure | None:
     if not raw or not raw.strip():
         return HtmlFailure("corrupt_or_empty_document", "Empty HTML payload")
+    if b"%PDF-" in raw[:1024]:
+        return HtmlFailure(
+            "typed_target_mismatch",
+            "PDF payload rejected by HTML extractor",
+        )
     for magic in _BINARY_MAGICS:
         if raw.startswith(magic):
             return HtmlFailure(
@@ -837,6 +842,15 @@ def _process_script_element(
             )
         else:
             parsed_json = coerced
+    except RecursionError:
+        _add_gap(
+            scan,
+            "passive_script_truncated",
+            "Passive JSON script exceeded parser recursion limit",
+            location=elem_id,
+            count=byte_length,
+        )
+        parsed_json = None
     except (json.JSONDecodeError, ValueError):
         parsed_json = None
 
@@ -1183,6 +1197,11 @@ def _is_high_link_density_chrome(node: lxml_html.HtmlElement, tag: str) -> bool:
         "h6",
     ):
         return False
+    if (
+        _closest_ancestor(node, ("table", "h1", "h2", "h3", "h4", "h5", "h6"))
+        is not None
+    ):
+        return False
     total_text = " ".join(_collect_raw_text(node, skip_exclude=True).split())
     total_chars = len(total_text)
     if total_chars == 0 or total_chars >= 400:
@@ -1271,10 +1290,11 @@ def _render_template_node(
         return
     tid = attrs.get("id", "")
     is_ssr_b = tid.startswith("B:")
+    has_inert_body = bool(_collect_raw_text(node).strip())
     if (
         ctx.record_gaps
         and tid not in ctx.scan.placeholder_ids
-        and (not is_ssr_b or srm == "closed")
+        and (srm == "closed" or (not is_ssr_b and has_inert_body))
     ):
         _add_gap(
             ctx.scan,
@@ -1446,6 +1466,8 @@ def _extract_tables(
         for tr in _find_matching(tbl, lambda n: _local_tag(n.tag) == "tr"):
             if _closest_ancestor(tr, ("table",)) is not tbl:
                 continue
+            if not _is_subtree_visible(tr, scan):
+                continue
             cell_ctx = _RenderContext(scan=scan, in_table_cell=True, record_gaps=False)
             row_cells: list[str] = []
             for cell_el in tr:
@@ -1527,45 +1549,157 @@ def _extract_pages(
     return tuple(pages)
 
 
-def _format_markdown_block(block: lxml_html.HtmlElement, scan: _ScanState) -> list[str]:
-    tag = _local_tag(block.tag)
-    if tag in ("p", "li") and _closest_ancestor(block, ("table",)) is not None:
-        return []
-    if tag in _HEADING_LEVELS:
-        txt, _ = _build_spans(
-            _render_dom_segments(block, scan, record_gaps=False), "unicode_codepoints"
-        )
-        return [f"{'#' * _HEADING_LEVELS[tag]} {txt}"] if txt else []
-    if tag == "table":
-        if _closest_ancestor(block, ("table",)) is not None:
-            return []
-        md_rows: list[str] = []
-        for tbl in _extract_tables(block, scan):
-            for idx, row in enumerate(tbl):
-                md_rows.append("| " + " | ".join(row) + " |")
-                if idx == 0:
-                    md_rows.append("| " + " | ".join("---" for _ in row) + " |")
-        return md_rows
-    txt, _ = _build_spans(
-        _render_dom_segments(block, scan, record_gaps=False), "unicode_codepoints"
+_MD_LEAF_BLOCKS = frozenset({"p", "pre", "blockquote", "dt", "dd"})
+_MD_CONTAINER_BLOCKS = frozenset(
+    {
+        "html",
+        "body",
+        "main",
+        "article",
+        "section",
+        "header",
+        "footer",
+        "nav",
+        "aside",
+        "div",
+        "ul",
+        "ol",
+        "dl",
+        "figure",
+        "figcaption",
+        "noscript",
+    }
+)
+
+
+def _is_md_block_tag(tag: str) -> bool:
+    return (
+        tag in _HEADING_LEVELS
+        or tag in _MD_LEAF_BLOCKS
+        or tag in _MD_CONTAINER_BLOCKS
+        or tag in ("li", "table", "template")
     )
+
+
+def _flush_inline_md(parts: list[str], lines: list[str]) -> None:
+    if not parts:
+        return
+    txt = " ".join("".join(parts).split())
+    parts.clear()
+    if txt:
+        lines.append(txt)
+
+
+def _append_md_table(
+    tbl_el: lxml_html.HtmlElement, lines: list[str], scan: _ScanState
+) -> None:
+    tbls = _extract_tables(tbl_el, scan)
+    if not tbls:
+        return
+    for idx, row in enumerate(tbls[0]):
+        lines.append("| " + " | ".join(row) + " |")
+        if idx == 0:
+            lines.append("| " + " | ".join("---" for _ in row) + " |")
+
+
+def _render_plain_md(node: lxml_html.HtmlElement, scan: _ScanState) -> str:
+    txt, _ = _build_spans(
+        _render_dom_segments(node, scan, record_gaps=False), "unicode_codepoints"
+    )
+    return txt
+
+
+def _should_skip_md(
+    node: lxml_html.HtmlElement, tag: str, attrs: dict[str, str], scan: _ScanState
+) -> bool:
+    if tag in _VOID_SKIP_TAGS or tag == "iframe" or _is_hidden_element(attrs, scan):
+        return True
+    if tag == "noscript" and _should_skip_noscript(node):
+        return True
+    return tag == "ix:continuation" and attrs.get("id", "") in scan.referenced_conts
+
+
+def _append_md_child(
+    child: lxml_html.HtmlElement,
+    inline_parts: list[str],
+    lines: list[str],
+    scan: _ScanState,
+) -> None:
+    ctag = _local_tag(child.tag)
+    if ctag == "#comment":
+        if child.tail:
+            inline_parts.append(child.tail)
+        return
+    if _is_md_block_tag(ctag):
+        _flush_inline_md(inline_parts, lines)
+        _append_md_node(child, lines, scan)
+        if child.tail:
+            inline_parts.append(child.tail)
+        return
+    txt = _render_plain_md(child, scan)
+    if txt:
+        inline_parts.append(txt)
+    elif child.tail:
+        inline_parts.append(child.tail)
+
+
+def _append_md_container(
+    node: lxml_html.HtmlElement, lines: list[str], scan: _ScanState
+) -> None:
+    has_block = any(
+        isinstance(c.tag, str) and _is_md_block_tag(_local_tag(c.tag)) for c in node
+    )
+    if not has_block:
+        txt = _render_plain_md(node, scan)
+        if txt:
+            lines.append(txt)
+        return
+    inline_parts: list[str] = [node.text] if node.text else []
+    for child in node:
+        _append_md_child(child, inline_parts, lines, scan)
+    _flush_inline_md(inline_parts, lines)
+
+
+def _append_md_leaf(
+    node: lxml_html.HtmlElement, tag: str, lines: list[str], scan: _ScanState
+) -> None:
+    txt = _render_plain_md(node, scan)
     if not txt:
-        return []
-    return [f"- {txt}" if tag == "li" else txt]
+        return
+    if tag in _HEADING_LEVELS:
+        prefix = "#" * _HEADING_LEVELS[tag] + " "
+    elif tag == "li":
+        prefix = "- "
+    else:
+        prefix = ""
+    lines.append(f"{prefix}{txt}")
+
+
+def _append_md_node(
+    node: lxml_html.HtmlElement, lines: list[str], scan: _ScanState
+) -> None:
+    tag = _local_tag(node.tag)
+    if tag == "#comment":
+        return
+    attrs = _attrs_dict(node)
+    if _should_skip_md(node, tag, attrs, scan):
+        return
+    if tag == "template":
+        srm = attrs.get("shadowrootmode", "").lower()
+        if srm == "open" or "data-se-open-shadow-root" in attrs:
+            for child in node:
+                _append_md_node(child, lines, scan)
+    elif tag == "table":
+        _append_md_table(node, lines, scan)
+    elif tag in _HEADING_LEVELS or tag == "li" or tag in _MD_LEAF_BLOCKS:
+        _append_md_leaf(node, tag, lines, scan)
+    else:
+        _append_md_container(node, lines, scan)
 
 
 def _format_markdown(root: lxml_html.HtmlElement, scan: _ScanState) -> str:
-    md_tags = frozenset({"h1", "h2", "h3", "h4", "h5", "h6", "p", "li", "table"})
-    blocks = _find_matching(root, lambda n: _local_tag(n.tag) in md_tags)
     lines: list[str] = []
-    for block in blocks:
-        if _is_subtree_visible(block, scan):
-            lines.extend(_format_markdown_block(block, scan))
-    if not lines:
-        plain, _ = _build_spans(
-            _render_dom_segments(root, scan, record_gaps=False), "unicode_codepoints"
-        )
-        return plain
+    _append_md_node(root, lines, scan)
     return "\n\n".join(lines)
 
 
@@ -1764,7 +1898,7 @@ def extract_html(
         metadata=metadata,
         resolved_encoding=resolved_encoding,
         plain_reading_order=plain,
-        primary_article=primary_article or plain,
+        primary_article=primary_article,
         canonical_structured=canonical_structured or plain,
         markdown=markdown,
         tables=tables,

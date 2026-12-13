@@ -409,3 +409,72 @@ def test_html_tables_ixbrl_facts_spans_and_failures(tmp_path: Path) -> None:
     )
     assert r_chars.plain_reading_order[sc.start : sc.end] == "Alpha £ beta"
     assert extract_html(sample_file) == extract_html(sample_file)
+
+
+def test_html_review_regressions() -> None:
+    # 1. Deeply nested JSON-LD catches RecursionError instead of crashing
+    nested_json = (
+        b'<html><head><script type="application/ld+json">'
+        + b"[" * 5000
+        + b"1"
+        + b"]" * 5000
+        + b"</script></head><body><p>Nested JSON body</p></body></html>"
+    )
+    res_rec = extract_html(nested_json)
+    assert isinstance(res_rec, HtmlDocument)
+    assert "Nested JSON body" in res_rec.plain_reading_order
+    assert any(g.code == "passive_script_truncated" for g in res_rec.gaps)
+    assert res_rec.passive_scripts[0].parsed_json is None
+
+    # 2. Hidden <tr> and <tbody style="display:none"> stay excluded across tables & markdown
+    hidden_tbl = (
+        b"<html><body><table>"
+        b"<tr><td>Visible</td><td>100</td></tr>"
+        b"<tr hidden><td>HiddenTr</td><td>999</td></tr>"
+        b'<tbody style="display:none"><tr><td>HiddenTbody</td><td>888</td></tr></tbody>'
+        b"</table></body></html>"
+    )
+    res_htbl = extract_html(hidden_tbl, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_htbl, HtmlDocument)
+    assert res_htbl.tables == ((("Visible", "100"),),)
+    assert res_htbl.markdown is not None
+    assert "HiddenTr" not in res_htbl.markdown
+    assert "HiddenTbody" not in res_htbl.markdown
+
+    # 3. High-link-density rows inside <table> and descendants inside <h1>..<h6> survive in primary_article
+    linked_tbl = (
+        b"<html><body><article>"
+        b'<h1><a href="/1">A</a> <a href="/2">B</a> <a href="/3">C</a> Title</h1>'
+        b"<table><tr><td>"
+        b'<a href="/q1">Q1</a> <a href="/q2">Q2</a> <a href="/q3">Q3</a>'
+        b"</td><td>100</td></tr></table>"
+        b"<p>Substantive earnings disclosure paragraph.</p>"
+        b"</article></body></html>"
+    )
+    res_ltbl = extract_html(linked_tbl)
+    assert isinstance(res_ltbl, HtmlDocument)
+    assert "Q1 Q2 Q3\t100" in res_ltbl.primary_article
+    assert "Title" in res_ltbl.primary_article
+
+    # 4. Markdown includes <div>/<section>/pdf2htmlEX prose without duplicating <li><p>...</p></li>
+    md_html = (
+        b"<html><body><h1>Heading</h1>"
+        b'<div id="pf1"><span>Rev</span><span class="_ _0"></span><span>enue 2025</span></div>'
+        b"<section>Section prose line.</section>"
+        b"<ul><li><p>Bullet one</p></li></ul></body></html>"
+    )
+    res_md = extract_html(md_html, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_md, HtmlDocument)
+    assert res_md.markdown is not None
+    assert "# Heading" in res_md.markdown
+    assert "Revenue 2025" in res_md.markdown
+    assert "Section prose line." in res_md.markdown
+    assert res_md.markdown.count("Bullet one") == 1
+    assert "- Bullet one" in res_md.markdown
+
+    # 5. Chrome-only page yields empty primary_article without echoing <nav>/<footer>
+    chrome_only = b"<html><body><nav><a href='/'>Nav</a></nav><footer>Copyright</footer></body></html>"
+    res_chrome = extract_html(chrome_only)
+    assert isinstance(res_chrome, HtmlDocument)
+    assert "Nav" in res_chrome.plain_reading_order
+    assert res_chrome.primary_article == ""

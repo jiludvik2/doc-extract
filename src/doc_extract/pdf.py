@@ -8,6 +8,7 @@ import mimetypes
 import re
 import zlib
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from os import PathLike
 from typing import Literal, TypeAlias, assert_never
@@ -63,8 +64,8 @@ _IMAGE_EXTRA_FILTERS = frozenset(
 )
 
 _PYPDF_READ_ERRORS = (
-    pypdf.errors.PdfReadError,
-    pypdf.errors.DependencyError,
+    pypdf.errors.PyPdfError,
+    NotImplementedError,
     ValueError,
     TypeError,
     KeyError,
@@ -83,10 +84,20 @@ _PDFIUM_ERRORS = (
     OSError,
 )
 
+_NUM_PAT = rb"[-+]?(?:\d+\.?\d*|\.\d+)"
 _MATRIX_DO_RE = re.compile(
-    rb"([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+"
-    rb"([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s+cm\b|"
-    rb"(/[^\s/\[\]()<>]+)\s+Do\b|\bq\b|\bQ\b"
+    _NUM_PAT
+    + rb"\s+"
+    + _NUM_PAT
+    + rb"\s+"
+    + _NUM_PAT
+    + rb"\s+"
+    + _NUM_PAT
+    + rb"\s+"
+    + _NUM_PAT
+    + rb"\s+"
+    + _NUM_PAT
+    + rb"\s+cm\b|(/[^\s/\[\]()<>]+)\s+Do\b|\bq\b|\bQ\b"
 )
 _UNIT_QUALIFIER_RE = re.compile(
     r"(?:\b(?:GBP|EUR|USD|tCO2e|ktCO2e|MtCO2e|m|bn)\b|per cent\.|%|£|\$|€)",
@@ -228,6 +239,15 @@ class _TableCandidate:
 
 
 @dataclass(slots=True)
+class _TableAcc:
+    table_id: str
+    pages: list[int]
+    rows: list[tuple[str, ...]]
+    qualifiers: list[str]
+    at_bottom: bool
+
+
+@dataclass(slots=True)
 class _ImagePlacement:
     asset_key: tuple[str, str]
     rect: _Box
@@ -239,6 +259,7 @@ class _FormScanBudget:
     max_depth: int
     bytes_used: int = 0
     has_image_cache: dict[tuple[int, int], bool] = field(default_factory=dict)
+    charged_forms: set[tuple[int, int]] = field(default_factory=set)
 
 
 @dataclass(slots=True)
@@ -252,6 +273,12 @@ class _FormScanCtx:
 
 
 @dataclass(slots=True)
+class _PreflightState:
+    decoded_bytes: int
+    image_skipped_streams: dict[tuple[int, int], pypdf.generic.StreamObject]
+
+
+@dataclass(slots=True)
 class _PdfScanState:
     decoded_stream_bytes: int = 0
     owner_permissions: bool = False
@@ -261,7 +288,7 @@ class _PdfScanState:
     raster_ratio_by_page: dict[int, float] = field(default_factory=dict)
     image_dom_by_page: dict[int, bool] = field(default_factory=dict)
     gaps: list[PdfGap] = field(default_factory=list)
-    gap_keys: set[tuple[PdfGapCode, str | None]] = field(default_factory=set)
+    gap_keys: set[tuple[PdfGapCode, str | None, str]] = field(default_factory=set)
 
 
 def _add_gap(
@@ -272,7 +299,8 @@ def _add_gap(
     location: str | None = None,
     count: int | None = None,
 ) -> None:
-    key = (code, location)
+    subkey = message if code == "suppression_summary" else ""
+    key = (code, location, subkey)
     if key not in scan.gap_keys:
         scan.gap_keys.add(key)
         scan.gaps.append(
@@ -330,9 +358,16 @@ def _build_spans(
 
 
 def _resolve_indirect(obj: object) -> object:
-    if isinstance(obj, pypdf.generic.IndirectObject):
-        return obj.get_object()
-    return obj
+    return obj.get_object() if isinstance(obj, pypdf.generic.IndirectObject) else obj
+
+
+def _to_float(obj: object) -> float:
+    val = _resolve_indirect(obj)
+    return float(val) if isinstance(val, (int, float, str)) else float(str(val))
+
+
+def _budget_err(msg: str) -> PdfFailure:
+    return PdfFailure("pdf_decoded_budget_exceeded", msg)
 
 
 def _stream_filters(stream_obj: pypdf.generic.StreamObject) -> list[str]:
@@ -344,169 +379,246 @@ def _stream_filters(stream_obj: pypdf.generic.StreamObject) -> list[str]:
     return [str(flt)]
 
 
-def _bounded_flate_len(raw_data: bytes, max_allowed: int) -> int | PdfFailure:
+def _decode_flate_bounded(data: bytes, max_allowed: int) -> bytes | PdfFailure:
     dec = zlib.decompressobj()
     try:
-        chunk = dec.decompress(raw_data, max_length=max(max_allowed + 1, 1))
+        out = dec.decompress(data, max_length=max(max_allowed + 1, 1))
     except zlib.error:
-        return len(raw_data)
-    if dec.unconsumed_tail or len(chunk) > max_allowed:
-        return PdfFailure(
-            "pdf_decoded_budget_exceeded",
-            "Decoded non-image PDF stream exceeds decoded byte budget",
+        return (
+            _budget_err("Corrupt compressed stream exceeds budget")
+            if len(data) > max_allowed
+            else data
         )
-    return len(chunk)
+    if dec.unconsumed_tail or len(out) > max_allowed:
+        return _budget_err("Decoded /FlateDecode stream exceeds byte budget")
+    return out
 
 
-def _measure_non_image_stream(
+def _decode_asciihex_bounded(data: bytes, max_allowed: int) -> bytes | PdfFailure:
+    clean = re.sub(rb"\s+", b"", data.split(b">", 1)[0])
+    if len(clean) > max_allowed * 2 + 1:
+        return _budget_err("Decoded /ASCIIHexDecode stream exceeds byte budget")
+    if len(clean) % 2 == 1:
+        clean += b"0"
+    try:
+        out = bytes.fromhex(clean.decode("ascii"))
+    except ValueError:
+        return b""
+    return (
+        _budget_err("Decoded /ASCIIHexDecode stream exceeds budget")
+        if len(out) > max_allowed
+        else out
+    )
+
+
+def _append_a85_group(group: list[int], out: bytearray, max_allowed: int) -> bool:
+    if not group:
+        return True
+    orig_len = len(group)
+    while len(group) < 5:
+        group.append(84)
+    val = 0
+    for digit in group:
+        val = val * 85 + digit
+    chunk = val.to_bytes(4, "big", signed=False)[: max(orig_len - 1, 0)]
+    if len(out) + len(chunk) > max_allowed:
+        return False
+    out.extend(chunk)
+    group.clear()
+    return True
+
+
+def _decode_ascii85_bounded(data: bytes, max_allowed: int) -> bytes | PdfFailure:
+    body = data[2:] if data.startswith(b"<~") else data
+    out = bytearray()
+    group: list[int] = []
+    idx = 0
+    n = len(body)
+    while idx < n:
+        ch = body[idx]
+        idx += 1
+        if ch == 126 and idx < n and body[idx] == 62:
+            break
+        if ch in b" \t\r\n\f\x00":
+            continue
+        if ch == 122 and not group:
+            if len(out) + 4 > max_allowed:
+                return _budget_err("Decoded /ASCII85Decode stream exceeds byte budget")
+            out.extend(b"\x00\x00\x00\x00")
+        elif 33 <= ch <= 117:
+            group.append(ch - 33)
+            if len(group) == 5 and not _append_a85_group(group, out, max_allowed):
+                return _budget_err("Decoded /ASCII85Decode stream exceeds byte budget")
+    if group and not _append_a85_group(group, out, max_allowed):
+        return _budget_err("Decoded /ASCII85Decode stream exceeds byte budget")
+    return bytes(out)
+
+
+def _decode_rle_bounded(data: bytes, max_allowed: int) -> bytes | PdfFailure:
+    out = bytearray()
+    pos = 0
+    n = len(data)
+    while pos < n:
+        hdr = data[pos]
+        pos += 1
+        if hdr == 128:
+            break
+        run = hdr + 1 if hdr < 128 else 257 - hdr
+        if len(out) + run > max_allowed:
+            return _budget_err("Decoded /RunLengthDecode stream exceeds byte budget")
+        if hdr < 128:
+            out.extend(data[pos : pos + run])
+            pos += run
+        elif pos < n:
+            out.extend(bytes([data[pos]]) * run)
+            pos += 1
+    return bytes(out)
+
+
+def _read_lzw_bits(data: bytes, bit_pos: int, width: int) -> tuple[int, int] | None:
+    if bit_pos + width > len(data) * 8:
+        return None
+    val = 0
+    for _ in range(width):
+        val = (val << 1) | ((data[bit_pos >> 3] >> (7 - (bit_pos & 7))) & 1)
+        bit_pos += 1
+    return val, bit_pos
+
+
+def _decode_lzw_bounded(data: bytes, max_allowed: int) -> bytes | PdfFailure:
+    table: list[bytes] = [bytes([i]) for i in range(258)]
+    width, prev, out, bit_pos = 9, None, bytearray(), 0
+    while (nxt := _read_lzw_bits(data, bit_pos, width)) is not None:
+        code, bit_pos = nxt
+        if code == 256:
+            table, width, prev = [bytes([i]) for i in range(258)], 9, None
+            continue
+        if code == 257:
+            break
+        entry = (
+            table[code]
+            if code < len(table)
+            else (prev + prev[:1] if prev is not None and code == len(table) else b"")
+        )
+        if not entry:
+            break
+        if len(out) + len(entry) > max_allowed:
+            return _budget_err("Decoded /LZWDecode stream exceeds byte budget")
+        out.extend(entry)
+        if prev is not None and len(table) < 4096:
+            table.append(prev + entry[:1])
+            if len(table) + 1 in (512, 1024, 2048):
+                width += 1
+        prev = entry
+    return bytes(out)
+
+
+_STREAM_DECODERS: dict[str, Callable[[bytes, int], bytes | PdfFailure]] = {
+    "/FlateDecode": _decode_flate_bounded,
+    "/ASCIIHexDecode": _decode_asciihex_bounded,
+    "/ASCII85Decode": _decode_ascii85_bounded,
+    "/RunLengthDecode": _decode_rle_bounded,
+    "/LZWDecode": _decode_lzw_bounded,
+}
+
+
+def _run_filter_pipeline(
+    cur: bytes, filters: list[str], max_allowed: int
+) -> bytes | PdfFailure:
+    for flt in filters:
+        decoder = _STREAM_DECODERS.get(flt)
+        if decoder is None:
+            return PdfFailure("disallowed_pdf_filter", f"Disallowed filter: {flt}")
+        step = decoder(cur, max_allowed)
+        if isinstance(step, PdfFailure):
+            return step
+        cur = step
+    return cur
+
+
+def _decode_stream_bounded(
     stream_obj: pypdf.generic.StreamObject,
     filters: list[str],
-    remaining: int,
-    *,
-    is_encrypted: bool,
-) -> int | PdfFailure:
+    max_allowed: int,
+) -> bytes | PdfFailure:
     raw_data = getattr(stream_obj, "_data", b"")
     if not isinstance(raw_data, bytes):
-        raw_data = b""
-    if not filters:
-        return (
-            PdfFailure(
-                "pdf_decoded_budget_exceeded",
-                "Uncompressed non-image PDF stream exceeds decoded byte budget",
-            )
-            if len(raw_data) > remaining
-            else len(raw_data)
-        )
-    if not is_encrypted and filters == ["/FlateDecode"]:
-        return _bounded_flate_len(raw_data, remaining)
-    if len(raw_data) > max(remaining * 2, 1024 * 1024):
-        return PdfFailure(
-            "pdf_decoded_budget_exceeded",
-            "Encoded non-image PDF stream exceeds safety budget",
-        )
-    try:
-        decoded = bytes(stream_obj.get_data())
-    except (*_PYPDF_READ_ERRORS, zlib.error):
-        return 0
-    if len(decoded) > remaining:
-        return PdfFailure(
-            "pdf_decoded_budget_exceeded",
-            "Decoded non-image PDF stream exceeds decoded byte budget",
-        )
-    return len(decoded)
+        return PdfFailure("corrupt_or_empty_document", "Invalid PDF stream buffer")
+    if max_allowed < 0 or (not filters and len(raw_data) > max_allowed):
+        return _budget_err("Decoded non-image PDF stream exceeds decoded byte budget")
+    return (
+        raw_data
+        if not filters
+        else _run_filter_pipeline(raw_data, filters, max_allowed)
+    )
 
 
-def _validate_stream_object(
+def _validate_single_stream(
     obj: pypdf.generic.StreamObject,
     remaining: int,
-    *,
-    is_encrypted: bool,
     opts: PdfOptions,
-) -> int | PdfFailure:
+    *,
+    force_non_image: bool = False,
+) -> tuple[int, bool] | PdfFailure:
     flts = _stream_filters(obj)
     if len(flts) > opts.max_filter_chain_depth:
-        return PdfFailure(
-            "disallowed_pdf_filter",
-            "PDF stream filter chain exceeds maximum depth",
-        )
-    is_image = str(obj.get("/Subtype") or "") == "/Image"
+        return PdfFailure("disallowed_pdf_filter", "Filter chain exceeds maximum depth")
+    obj_type = str(_resolve_indirect(obj.get("/Type")) or "")
+    subtype = str(_resolve_indirect(obj.get("/Subtype")) or "")
+    is_image_candidate = (
+        not force_non_image
+        and subtype == "/Image"
+        and obj_type not in ("/ObjStm", "/XRef", "/EmbeddedFile")
+    )
     allowed = (
-        _NON_IMAGE_FILTERS | _IMAGE_EXTRA_FILTERS if is_image else _NON_IMAGE_FILTERS
+        _NON_IMAGE_FILTERS | _IMAGE_EXTRA_FILTERS
+        if is_image_candidate
+        else _NON_IMAGE_FILTERS
     )
     if any(f not in allowed for f in flts):
-        return PdfFailure(
-            "disallowed_pdf_filter",
-            "Disallowed PDF stream compression filter detected",
-        )
-    if is_image:
-        return 0
-    return _measure_non_image_stream(obj, flts, remaining, is_encrypted=is_encrypted)
+        return PdfFailure("disallowed_pdf_filter", "Disallowed PDF compression filter")
+    if is_image_candidate:
+        return 0, True
+    decoded = _decode_stream_bounded(obj, flts, remaining)
+    return decoded if isinstance(decoded, PdfFailure) else (len(decoded), False)
 
 
 def _check_filters_and_budget(
     reader: pypdf.PdfReader, opts: PdfOptions
-) -> int | PdfFailure:
+) -> _PreflightState | PdfFailure:
     xref = getattr(reader, "xref", {})
     seen: set[tuple[int, int]] = set()
     decoded_total = 0
-
+    skipped: dict[tuple[int, int], pypdf.generic.StreamObject] = {}
     for gen, gen_map in xref.items():
         if not isinstance(gen, int) or not isinstance(gen_map, dict):
             continue
         for oid in gen_map:
             if not isinstance(oid, int) or (oid, gen) in seen:
                 continue
-            seen.add((oid, gen))
+            ref_key = (oid, gen)
+            seen.add(ref_key)
             try:
                 obj = pypdf.generic.IndirectObject(oid, gen, reader).get_object()
+            except pypdf.errors.LimitReachedError as exc:
+                return PdfFailure(
+                    "pdf_decoded_budget_exceeded",
+                    "Object stream exceeded budget",
+                    detail=str(exc),
+                )
             except _PYPDF_READ_ERRORS:
                 continue
             if not isinstance(obj, pypdf.generic.StreamObject):
                 continue
-            delta = _validate_stream_object(
-                obj,
-                opts.max_decoded_stream_bytes - decoded_total,
-                is_encrypted=reader.is_encrypted,
-                opts=opts,
+            res = _validate_single_stream(
+                obj, opts.max_decoded_stream_bytes - decoded_total, opts
             )
-            if isinstance(delta, PdfFailure):
-                return delta
-            decoded_total += delta
-    return decoded_total
-
-
-def _decrypt_and_count_pages(reader: pypdf.PdfReader) -> bool | PdfFailure:
-    owner_perms = False
-    if reader.is_encrypted:
-        try:
-            pw_status = reader.decrypt("")
-        except (*_PYPDF_READ_ERRORS, NotImplementedError) as exc:
-            return PdfFailure(
-                "locked_or_unsafe", "Encrypted PDF unlock failed", detail=str(exc)
-            )
-        if pw_status == pypdf.PasswordType.NOT_DECRYPTED:
-            return PdfFailure(
-                "locked_or_unsafe", "PDF is protected by a non-empty user password"
-            )
-        owner_perms = True
-
-    try:
-        num_pages = len(reader.pages)
-    except _PYPDF_READ_ERRORS as exc:
-        return PdfFailure(
-            "corrupt_or_empty_document", "Invalid PDF page catalog", detail=str(exc)
-        )
-    if num_pages == 0:
-        return PdfFailure("corrupt_or_empty_document", "PDF contains zero pages")
-    return owner_perms
-
-
-def _open_validated_pdf(
-    raw: bytes, opts: PdfOptions
-) -> tuple[pypdf.PdfReader, bool, int] | PdfFailure:
-    if not raw:
-        return PdfFailure("corrupt_or_empty_document", "Empty PDF payload")
-    if b"%PDF-" not in raw[:1024]:
-        return PdfFailure(
-            "typed_target_mismatch",
-            "Missing %PDF- signature within first 1024 bytes",
-        )
-
-    try:
-        reader = pypdf.PdfReader(io.BytesIO(raw), strict=False)
-    except _PYPDF_READ_ERRORS as exc:
-        return PdfFailure(
-            "corrupt_or_empty_document", "Malformed PDF container", detail=str(exc)
-        )
-
-    owner_or_err = _decrypt_and_count_pages(reader)
-    if isinstance(owner_or_err, PdfFailure):
-        return owner_or_err
-
-    decoded = _check_filters_and_budget(reader, opts)
-    if isinstance(decoded, PdfFailure):
-        return decoded
-    return reader, owner_or_err, decoded
+            if isinstance(res, PdfFailure):
+                return res
+            decoded_total += res[0]
+            if res[1]:
+                skipped[ref_key] = obj
+    return _PreflightState(decoded_bytes=decoded_total, image_skipped_streams=skipped)
 
 
 def _embedded_files_root(
@@ -525,11 +637,13 @@ def _embedded_files_root(
     return ef_tree if isinstance(ef_tree, pypdf.generic.DictionaryObject) else None
 
 
-def _collect_attachments(reader: pypdf.PdfReader) -> list[tuple[PdfAttachment, bytes]]:
+def _iter_embedded_filespecs(
+    reader: pypdf.PdfReader,
+) -> list[tuple[str, pypdf.generic.DictionaryObject]]:
     ef_tree = _embedded_files_root(reader)
     if ef_tree is None:
         return []
-    out: list[tuple[PdfAttachment, bytes]] = []
+    specs: list[tuple[str, pypdf.generic.DictionaryObject]] = []
     seen_nodes: set[int] = set()
     stack: list[pypdf.generic.DictionaryObject] = [ef_tree]
     while stack:
@@ -539,48 +653,174 @@ def _collect_attachments(reader: pypdf.PdfReader) -> list[tuple[PdfAttachment, b
         seen_nodes.add(id(node))
         arr = _resolve_indirect(node.get("/Names"))
         if isinstance(arr, pypdf.generic.ArrayObject):
-            _extract_names_pairs(arr, out)
+            for idx in range(0, len(arr) - 1, 2):
+                fspec = _resolve_indirect(arr[idx + 1])
+                if isinstance(fspec, pypdf.generic.DictionaryObject):
+                    specs.append((str(_resolve_indirect(arr[idx])), fspec))
         kids = _resolve_indirect(node.get("/Kids"))
         if isinstance(kids, pypdf.generic.ArrayObject):
             for kid in reversed(list(kids)):
                 resolved = _resolve_indirect(kid)
                 if isinstance(resolved, pypdf.generic.DictionaryObject):
                     stack.append(resolved)
-    return out
+    return specs
 
 
-def _extract_names_pairs(
-    arr: pypdf.generic.ArrayObject, out: list[tuple[PdfAttachment, bytes]]
-) -> None:
-    for idx in range(0, len(arr) - 1, 2):
-        fallback_name = str(_resolve_indirect(arr[idx]))
-        fspec = _resolve_indirect(arr[idx + 1])
-        if not isinstance(fspec, pypdf.generic.DictionaryObject):
-            continue
-        locator = str(fspec.get("/UF") or fspec.get("/F") or fallback_name)
+def _add_indirect_ref(item: object, refs: set[tuple[int, int]]) -> None:
+    if isinstance(item, pypdf.generic.IndirectObject):
+        refs.add((int(item.idnum), int(item.generation or 0)))
+
+
+def _add_page_contents_refs(page: pypdf.PageObject, refs: set[tuple[int, int]]) -> None:
+    raw_c = page.raw_get("/Contents") if "/Contents" in page else None
+    if isinstance(raw_c, pypdf.generic.IndirectObject):
+        try:
+            resolved_c = _resolve_indirect(raw_c)
+        except _PYPDF_READ_ERRORS:
+            resolved_c = None
+        if isinstance(resolved_c, pypdf.generic.ArrayObject):
+            raw_c = resolved_c
+    if isinstance(raw_c, pypdf.generic.ArrayObject):
+        for item in raw_c:
+            _add_indirect_ref(item, refs)
+    else:
+        _add_indirect_ref(raw_c, refs)
+
+
+def _collect_critical_stream_refs(reader: pypdf.PdfReader) -> set[tuple[int, int]]:
+    refs: set[tuple[int, int]] = set()
+    for page in reader.pages:
+        _add_page_contents_refs(page, refs)
+    for _, fspec in _iter_embedded_filespecs(reader):
+        ef_dict = _resolve_indirect(fspec.get("/EF"))
+        if isinstance(ef_dict, pypdf.generic.DictionaryObject):
+            for key in ("/UF", "/F"):
+                if key in ef_dict:
+                    _add_indirect_ref(ef_dict.raw_get(key), refs)
+    return refs
+
+
+def _decrypt_reader(reader: pypdf.PdfReader) -> bool | PdfFailure:
+    if not reader.is_encrypted:
+        return False
+    try:
+        pw_status = reader.decrypt("")
+    except _PYPDF_READ_ERRORS as exc:
+        return PdfFailure(
+            "locked_or_unsafe", "Encrypted PDF unlock failed", detail=str(exc)
+        )
+    if pw_status == pypdf.PasswordType.NOT_DECRYPTED:
+        return PdfFailure("locked_or_unsafe", "PDF requires a non-empty user password")
+    return True
+
+
+def _verify_critical_stream_refs(
+    reader: pypdf.PdfReader, pre: _PreflightState, opts: PdfOptions
+) -> int | PdfFailure:
+    decoded_total = pre.decoded_bytes
+    for ref_key in _collect_critical_stream_refs(reader):
+        spoofed_obj = pre.image_skipped_streams.get(ref_key)
+        if spoofed_obj is not None:
+            res = _validate_single_stream(
+                spoofed_obj,
+                opts.max_decoded_stream_bytes - decoded_total,
+                opts,
+                force_non_image=True,
+            )
+            if isinstance(res, PdfFailure):
+                return res
+            decoded_total += res[0]
+    return decoded_total
+
+
+def _init_pdf_reader(raw: bytes) -> pypdf.PdfReader | PdfFailure:
+    if not raw:
+        return PdfFailure("corrupt_or_empty_document", "Empty PDF payload")
+    if b"%PDF-" not in raw[:1024]:
+        return PdfFailure(
+            "typed_target_mismatch", "Missing %PDF- header within 1024 bytes"
+        )
+    try:
+        return pypdf.PdfReader(io.BytesIO(raw), strict=False)
+    except pypdf.errors.LimitReachedError as exc:
+        return _budget_err(f"PDF XRef stream exceeded budget: {exc}")
+    except _PYPDF_READ_ERRORS as exc:
+        return PdfFailure(
+            "corrupt_or_empty_document", "Malformed PDF container", detail=str(exc)
+        )
+
+
+def _count_pages_safe(reader: pypdf.PdfReader) -> int | PdfFailure:
+    try:
+        num_pages = len(reader.pages)
+    except pypdf.errors.LimitReachedError as exc:
+        return _budget_err(f"PDF page catalog exceeded budget: {exc}")
+    except _PYPDF_READ_ERRORS as exc:
+        return PdfFailure(
+            "corrupt_or_empty_document", "Invalid PDF catalog", detail=str(exc)
+        )
+    if num_pages == 0:
+        return PdfFailure("corrupt_or_empty_document", "PDF contains zero pages")
+    return num_pages
+
+
+def _open_validated_pdf(
+    raw: bytes, opts: PdfOptions
+) -> tuple[pypdf.PdfReader, bool, int] | PdfFailure:
+    reader = _init_pdf_reader(raw)
+    if isinstance(reader, PdfFailure):
+        return reader
+    owner_perms = _decrypt_reader(reader)
+    if isinstance(owner_perms, PdfFailure):
+        return owner_perms
+    pre = _check_filters_and_budget(reader, opts)
+    if isinstance(pre, PdfFailure):
+        return pre
+    num_pages = _count_pages_safe(reader)
+    if isinstance(num_pages, PdfFailure):
+        return num_pages
+    decoded_total = _verify_critical_stream_refs(reader, pre, opts)
+    if isinstance(decoded_total, PdfFailure):
+        return decoded_total
+    return reader, owner_perms, decoded_total
+
+
+def _collect_attachments(
+    reader: pypdf.PdfReader, max_stream_bytes: int
+) -> list[tuple[PdfAttachment, bytes]]:
+    out: list[tuple[PdfAttachment, bytes]] = []
+    for fallback_name, fspec in _iter_embedded_filespecs(reader):
+        uf_val = _resolve_indirect(fspec.get("/UF"))
+        f_val = _resolve_indirect(fspec.get("/F"))
+        locator = str(uf_val or f_val or fallback_name)
         ef_dict = _resolve_indirect(fspec.get("/EF"))
         if not isinstance(ef_dict, pypdf.generic.DictionaryObject):
             continue
         stream_obj = _resolve_indirect(ef_dict.get("/UF") or ef_dict.get("/F"))
         if not isinstance(stream_obj, pypdf.generic.StreamObject):
             continue
-        try:
-            payload = bytes(stream_obj.get_data())
-        except (*_PYPDF_READ_ERRORS, zlib.error):
+        decoded = _decode_stream_bounded(
+            stream_obj, _stream_filters(stream_obj), max_stream_bytes
+        )
+        if isinstance(decoded, PdfFailure):
             continue
-        subtype = str(stream_obj.get("/Subtype") or "").lstrip("/")
+        subtype = str(_resolve_indirect(stream_obj.get("/Subtype")) or "").lstrip("/")
         guessed, _ = mimetypes.guess_type(locator)
         media_type = (
             subtype if "/" in subtype else (guessed or "application/octet-stream")
         )
-        digest = hashlib.sha256(payload).hexdigest()
-        att = PdfAttachment(
-            locator=locator,
-            media_type=media_type,
-            size_bytes=len(payload),
-            sha256=digest,
+        out.append(
+            (
+                PdfAttachment(
+                    locator,
+                    media_type,
+                    len(decoded),
+                    hashlib.sha256(decoded).hexdigest(),
+                ),
+                decoded,
+            )
         )
-        out.append((att, payload))
+    return out
 
 
 def _normalize_box(raw_box: object, fallback: _Box = (0.0, 0.0, 612.0, 792.0)) -> _Box:
@@ -600,9 +840,20 @@ def _normalize_box(raw_box: object, fallback: _Box = (0.0, 0.0, 612.0, 792.0)) -
     )
 
 
+def _intersect_boxes(a: _Box, b: _Box) -> _Box:
+    ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
+    ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
+    if ix1 > ix0 and iy1 > iy0:
+        return (ix0, iy0, ix1, iy1)
+    return a
+
+
 def _page_strikeout_boxes(page: pypdf.PageObject) -> list[_Box]:
     boxes: list[_Box] = []
-    annots = _resolve_indirect(page.get("/Annots"))
+    try:
+        annots = _resolve_indirect(page.get("/Annots"))
+    except _PYPDF_READ_ERRORS:
+        return boxes
     if not isinstance(annots, pypdf.generic.ArrayObject):
         return boxes
     for a_ref in annots:
@@ -614,9 +865,11 @@ def _page_strikeout_boxes(page: pypdf.PageObject) -> list[_Box]:
                 continue
             qp = _resolve_indirect(a_obj.get("/QuadPoints"))
             if isinstance(qp, pypdf.generic.ArrayObject) and len(qp) >= 8:
-                xs = [float(qp[i]) for i in range(0, 8, 2)]
-                ys = [float(qp[i]) for i in range(1, 8, 2)]
-                boxes.append((min(xs), min(ys), max(xs), max(ys)))
+                for base in range(0, len(qp) - 7, 8):
+                    coords = [_to_float(qp[base + k]) for k in range(8)]
+                    xs = coords[0::2]
+                    ys = coords[1::2]
+                    boxes.append((min(xs), min(ys), max(xs), max(ys)))
             else:
                 rect = _resolve_indirect(a_obj.get("/Rect"))
                 if isinstance(rect, pypdf.generic.ArrayObject) and len(rect) >= 4:
@@ -658,51 +911,6 @@ def _obj_ref_key(raw_ref: object, fallback_obj: object) -> tuple[int, int]:
     return (id(fallback_obj), 0)
 
 
-def _form_has_image(
-    form_obj: pypdf.generic.StreamObject,
-    ref_key: tuple[int, int],
-    budget: _FormScanBudget,
-    depth: int = 0,
-    visiting: set[tuple[int, int]] | None = None,
-) -> bool:
-    if ref_key in budget.has_image_cache:
-        return budget.has_image_cache[ref_key]
-    if depth >= budget.max_depth:
-        return False
-    seen = set() if visiting is None else set(visiting)
-    if ref_key in seen:
-        return False
-    seen.add(ref_key)
-
-    xobjs = _resource_xobjects(form_obj)
-    if xobjs is None:
-        budget.has_image_cache[ref_key] = False
-        return False
-    for child_key in xobjs:
-        try:
-            child_ref = xobjs.raw_get(child_key)
-            child = _resolve_indirect(child_ref)
-            if not isinstance(child, pypdf.generic.StreamObject):
-                continue
-            sub = str(child.get("/Subtype") or "")
-            if sub == "/Image" or (
-                sub == "/Form"
-                and _form_has_image(
-                    child,
-                    _obj_ref_key(child_ref, child),
-                    budget,
-                    depth + 1,
-                    seen,
-                )
-            ):
-                budget.has_image_cache[ref_key] = True
-                return True
-        except _PYPDF_READ_ERRORS:
-            continue
-    budget.has_image_cache[ref_key] = False
-    return False
-
-
 def _resource_xobjects(
     container: pypdf.generic.DictionaryObject | pypdf.PageObject,
 ) -> pypdf.generic.DictionaryObject | None:
@@ -713,21 +921,131 @@ def _resource_xobjects(
     return xobj if isinstance(xobj, pypdf.generic.DictionaryObject) else None
 
 
+def _xobj_child_has_image(
+    child_ref: object,
+    budget: _FormScanBudget,
+    depth: int,
+    seen: set[tuple[int, int]],
+) -> tuple[bool, bool]:
+    try:
+        child = _resolve_indirect(child_ref)
+    except _PYPDF_READ_ERRORS:
+        return False, False
+    if not isinstance(child, pypdf.generic.StreamObject):
+        return False, False
+    sub = str(child.get("/Subtype") or "")
+    if sub == "/Image":
+        return True, False
+    if sub == "/Form":
+        ckey = _obj_ref_key(child_ref, child)
+        if depth + 1 >= budget.max_depth or ckey in seen:
+            return False, True
+        return _form_has_image(child, ckey, budget, depth + 1, seen), False
+    return False, False
+
+
+def _form_has_image(
+    form_obj: pypdf.generic.StreamObject,
+    ref_key: tuple[int, int],
+    budget: _FormScanBudget,
+    depth: int = 0,
+    visiting: set[tuple[int, int]] | None = None,
+) -> bool:
+    if ref_key in budget.has_image_cache:
+        return budget.has_image_cache[ref_key]
+    seen = set() if visiting is None else set(visiting)
+    if depth >= budget.max_depth or ref_key in seen:
+        return False
+    seen.add(ref_key)
+
+    xobjs = _resource_xobjects(form_obj)
+    if xobjs is None:
+        budget.has_image_cache[ref_key] = False
+        return False
+    inconclusive = False
+    for child_key in xobjs:
+        has_img, child_inc = _xobj_child_has_image(
+            xobjs.raw_get(child_key), budget, depth, seen
+        )
+        if has_img:
+            budget.has_image_cache[ref_key] = True
+            return True
+        inconclusive = inconclusive or child_inc
+    if not inconclusive:
+        budget.has_image_cache[ref_key] = False
+    return False
+
+
 def _form_matrix(form_obj: pypdf.generic.StreamObject) -> _AffineMatrix:
     mat = _resolve_indirect(form_obj.get("/Matrix"))
     if not isinstance(mat, pypdf.generic.ArrayObject) or len(mat) < 6:
         return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     try:
         return (
-            float(mat[0]),
-            float(mat[1]),
-            float(mat[2]),
-            float(mat[3]),
-            float(mat[4]),
-            float(mat[5]),
+            _to_float(mat[0]),
+            _to_float(mat[1]),
+            _to_float(mat[2]),
+            _to_float(mat[3]),
+            _to_float(mat[4]),
+            _to_float(mat[5]),
         )
     except (ValueError, TypeError):
         return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+
+
+def _strip_pdf_strings_and_comments(stream_bytes: bytes) -> bytes:
+    """Replace literal ``(...)``, hex ``<...>``, and ``%`` comments with spaces."""
+    out = bytearray()
+    i = 0
+    n = len(stream_bytes)
+    while i < n:
+        b = stream_bytes[i]
+        if b == 37:  # '%' comment until EOL
+            while i < n and stream_bytes[i] not in (10, 13):
+                out.append(32)
+                i += 1
+        elif b == 40:  # '(' balanced literal string
+            i = _skip_literal_string(stream_bytes, i + 1, out)
+        elif b == 60:  # '<' hex string vs '<<' dict
+            i = _skip_angle_bracket(stream_bytes, i, out)
+        else:
+            out.append(b)
+            i += 1
+    return bytes(out)
+
+
+def _skip_literal_string(data: bytes, pos: int, out: bytearray) -> int:
+    out.append(32)
+    depth = 1
+    n = len(data)
+    while pos < n and depth > 0:
+        ch = data[pos]
+        out.append(32)
+        if ch == 92:  # '\\' escape
+            pos += 2
+            continue
+        if ch == 40:
+            depth += 1
+        elif ch == 41:
+            depth -= 1
+        pos += 1
+    return pos
+
+
+def _skip_angle_bracket(data: bytes, pos: int, out: bytearray) -> int:
+    n = len(data)
+    if pos + 1 < n and data[pos + 1] == 60:  # '<<' dict start
+        out.extend(b"<<")
+        return pos + 2
+    out.append(32)
+    pos += 1
+    while pos < n:
+        ch = data[pos]
+        out.append(32)
+        pos += 1
+        if ch == 62:  # '>'
+            break
+    return pos
 
 
 def _scan_stream_for_images(
@@ -738,8 +1056,9 @@ def _scan_stream_for_images(
 ) -> None:
     if ctx.depth > ctx.budget.max_depth:
         return
+    clean_bytes = _strip_pdf_strings_and_comments(stream_bytes)
     stack: list[_AffineMatrix] = [ctm0]
-    for m in _MATRIX_DO_RE.finditer(stream_bytes):
+    for m in _MATRIX_DO_RE.finditer(clean_bytes):
         tok = m.group(0)
         if tok == b"q":
             stack.append(stack[-1])
@@ -747,18 +1066,19 @@ def _scan_stream_for_images(
             if len(stack) > 1:
                 stack.pop()
         elif m.group(1) is not None:
+            name = m.group(1).decode("latin-1", errors="ignore")
+            _handle_do_operator(name, ctx, stack[-1])
+        else:
+            nums = tok.split()
             mat: _AffineMatrix = (
-                float(m.group(1)),
-                float(m.group(2)),
-                float(m.group(3)),
-                float(m.group(4)),
-                float(m.group(5)),
-                float(m.group(6)),
+                float(nums[0]),
+                float(nums[1]),
+                float(nums[2]),
+                float(nums[3]),
+                float(nums[4]),
+                float(nums[5]),
             )
             stack[-1] = _mul_affine(mat, stack[-1])
-        elif m.group(7) is not None:
-            name = m.group(7).decode("latin-1", errors="ignore")
-            _handle_do_operator(name, ctx, stack[-1])
 
 
 def _record_image_xobject(
@@ -791,13 +1111,14 @@ def _expand_form_xobject(
         or not _form_has_image(xo, ref_key, ctx.budget, ctx.depth)
     ):
         return
-    try:
-        fdata = bytes(xo.get_data())
-    except (*_PYPDF_READ_ERRORS, zlib.error):
+    fdata = _decode_stream_bounded(xo, _stream_filters(xo), ctx.budget.max_bytes)
+    if isinstance(fdata, PdfFailure):
         return
-    if ctx.budget.bytes_used + len(fdata) > ctx.budget.max_bytes:
-        return
-    ctx.budget.bytes_used += len(fdata)
+    if ref_key not in ctx.budget.charged_forms:
+        if ctx.budget.bytes_used + len(fdata) > ctx.budget.max_bytes:
+            return
+        ctx.budget.bytes_used += len(fdata)
+        ctx.budget.charged_forms.add(ref_key)
     child_ctx = _FormScanCtx(
         xobjs=_resource_xobjects(xo) or ctx.xobjs,
         cropbox=ctx.cropbox,
@@ -857,19 +1178,27 @@ def _union_rect_area(rects: list[_Box]) -> float:
     return total
 
 
-def _page_contents_bytes(page: pypdf.PageObject) -> bytes:
+def _page_contents_bytes(page: pypdf.PageObject, max_bytes: int) -> bytes:
     contents: object = page.get_contents()
     if contents is None:
         return b""
     if isinstance(contents, pypdf.generic.ArrayObject):
         parts: list[bytes] = []
+        used = 0
         for item in contents:
             resolved = _resolve_indirect(item)
             if isinstance(resolved, pypdf.generic.StreamObject):
-                parts.append(bytes(resolved.get_data()))
+                chunk = _decode_stream_bounded(
+                    resolved, _stream_filters(resolved), max_bytes - used
+                )
+                if isinstance(chunk, PdfFailure):
+                    break
+                parts.append(chunk)
+                used += len(chunk)
         return b"\n".join(parts)
     if isinstance(contents, pypdf.generic.StreamObject):
-        return bytes(contents.get_data())
+        chunk = _decode_stream_bounded(contents, _stream_filters(contents), max_bytes)
+        return b"" if isinstance(chunk, PdfFailure) else chunk
     return b""
 
 
@@ -880,10 +1209,8 @@ def _classify_page_rasters(
     scan: _PdfScanState,
 ) -> tuple[float, bool]:
     counts = Counter(pl.asset_key for pl in placements)
-    tiled_total = 0
     for key, cnt in counts.items():
         if cnt >= 10:
-            tiled_total += cnt
             _add_gap(
                 scan,
                 "suppression_summary",
@@ -926,6 +1253,25 @@ def _classify_page_rasters(
     return cov_ratio, is_dom
 
 
+def _xobjects_have_any_image(
+    xobjs: pypdf.generic.DictionaryObject, budget: _FormScanBudget
+) -> bool:
+    for k in xobjs:
+        try:
+            ref = xobjs.raw_get(k)
+            xo = _resolve_indirect(ref)
+        except _PYPDF_READ_ERRORS:
+            continue
+        if not isinstance(xo, pypdf.generic.StreamObject):
+            continue
+        sub = str(xo.get("/Subtype") or "")
+        if sub == "/Image":
+            return True
+        if sub == "/Form" and _form_has_image(xo, _obj_ref_key(ref, xo), budget):
+            return True
+    return False
+
+
 def _scan_pdf_pages(
     reader: pypdf.PdfReader, opts: PdfOptions, scan: _PdfScanState
 ) -> None:
@@ -933,8 +1279,11 @@ def _scan_pdf_pages(
         max_bytes=opts.max_form_xobject_bytes, max_depth=opts.max_form_xobject_depth
     )
     for pno, page in enumerate(reader.pages, start=1):
-        mbox = _normalize_box(page.mediabox)
-        cbox = _normalize_box(page.cropbox, fallback=mbox)
+        try:
+            mbox = _normalize_box(page.mediabox)
+            cbox = _intersect_boxes(_normalize_box(page.cropbox, fallback=mbox), mbox)
+        except _PYPDF_READ_ERRORS:
+            cbox = (0.0, 0.0, 612.0, 792.0)
         scan.cropboxes_by_page[pno] = cbox
         crop_area = max((cbox[2] - cbox[0]) * (cbox[3] - cbox[1]), 1.0)
 
@@ -944,25 +1293,15 @@ def _scan_pdf_pages(
 
         xobjs = _resource_xobjects(page)
         placements: list[_ImagePlacement] = []
-        if xobjs is not None:
-            has_asset = any(
-                isinstance(
-                    _resolve_indirect(xobjs.raw_get(k)), pypdf.generic.StreamObject
+        if xobjs is not None and _xobjects_have_any_image(xobjs, budget):
+            try:
+                cbytes = _page_contents_bytes(page, opts.max_decoded_stream_bytes)
+                scan_ctx = _FormScanCtx(
+                    xobjs=xobjs, cropbox=cbox, budget=budget, placements=placements
                 )
-                for k in xobjs
-            )
-            if has_asset:
-                try:
-                    cbytes = _page_contents_bytes(page)
-                    scan_ctx = _FormScanCtx(
-                        xobjs=xobjs,
-                        cropbox=cbox,
-                        budget=budget,
-                        placements=placements,
-                    )
-                    _scan_stream_for_images(cbytes, scan_ctx)
-                except (*_PYPDF_READ_ERRORS, zlib.error):
-                    pass
+                _scan_stream_for_images(cbytes, scan_ctx)
+            except (*_PYPDF_READ_ERRORS, zlib.error):
+                pass
 
         if placements:
             cov, is_dom = _classify_page_rasters(pno, placements, crop_area, scan)
@@ -973,11 +1312,25 @@ def _scan_pdf_pages(
             scan.image_dom_by_page[pno] = False
 
 
+def _rotate_box_upright(box: _Box, rotation: int) -> _Box:
+    x0, y0, x1, y1 = box
+    rot = rotation % 360
+    if rot == 90:
+        return (y0, -x1, y1, -x0)
+    if rot == 180:
+        return (-x1, -y1, -x0, -y0)
+    if rot == 270:
+        return (-y1, x0, -y0, x1)
+    return box
+
+
 def _point_in_any_box(cx: float, cy: float, boxes: list[_Box]) -> bool:
     return any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, y0, x1, y1 in boxes)
 
 
-def _rects_to_frags(tp: pypdfium2.PdfTextPage, cropbox: _Box) -> list[_TextFrag]:
+def _rects_to_frags(
+    tp: pypdfium2.PdfTextPage, cropbox: _Box, rotation: int
+) -> list[_TextFrag]:
     frags: list[_TextFrag] = []
     rect_count = int(tp.count_rects())
     cx0, cy0, cx1, cy1 = cropbox
@@ -1007,33 +1360,57 @@ def _rects_to_frags(tp: pypdfium2.PdfTextPage, cropbox: _Box) -> list[_TextFrag]
         )
         txt = " ".join(raw_txt.replace("\r", " ").replace("\n", " ").split())
         if txt:
-            frags.append(_TextFrag(txt, left, bottom, right, top))
+            u0, v0, u1, v1 = _rotate_box_upright((left, bottom, right, top), rotation)
+            frags.append(_TextFrag(txt, u0, v0, u1, v1))
     return frags
+
+
+def _iter_pdfium_unicode_chars(
+    tp: pypdfium2.PdfTextPage,
+) -> list[tuple[str, _Box]]:
+    n = int(tp.count_chars())
+    chars: list[tuple[str, _Box]] = []
+    idx = 0
+    while idx < n:
+        code = int(pypdfium2.raw.FPDFText_GetUnicode(tp.raw, idx))
+        cb = tp.get_charbox(idx)
+        box: _Box = (float(cb[0]), float(cb[1]), float(cb[2]), float(cb[3]))
+        if 0xD800 <= code <= 0xDBFF and idx + 1 < n:
+            low = int(pypdfium2.raw.FPDFText_GetUnicode(tp.raw, idx + 1))
+            if 0xDC00 <= low <= 0xDFFF:
+                cp = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
+                cb2 = tp.get_charbox(idx + 1)
+                box = (
+                    min(box[0], float(cb2[0])),
+                    min(box[1], float(cb2[1])),
+                    max(box[2], float(cb2[2])),
+                    max(box[3], float(cb2[3])),
+                )
+                chars.append((chr(cp), box))
+                idx += 2
+                continue
+        if code != 0:
+            chars.append((chr(code), box))
+        idx += 1
+    return chars
 
 
 def _chars_to_frags(
     tp: pypdfium2.PdfTextPage,
     cropbox: _Box,
     strikes: list[_Box],
+    rotation: int,
 ) -> tuple[list[_TextFrag], int, int]:
-    n = int(tp.count_chars())
-    if n == 0:
+    unicode_chars = _iter_pdfium_unicode_chars(tp)
+    if not unicode_chars:
         return [], 0, 0
-    full_range = str(tp.get_text_range(0, n) or "")
     cx0, cy0, cx1, cy1 = cropbox
     kept_chars: list[tuple[str, float, float, float, float]] = []
     struck_count = 0
     clipped_count = 0
 
-    for idx in range(min(n, len(full_range))):
-        ch = full_range[idx]
-        cb = tp.get_charbox(idx)
-        left, bottom, right, top = (
-            float(cb[0]),
-            float(cb[1]),
-            float(cb[2]),
-            float(cb[3]),
-        )
+    for ch, raw_box in unicode_chars:
+        left, bottom, right, top = raw_box
         mid_x = (left + right) * 0.5
         mid_y = (bottom + top) * 0.5
         if (
@@ -1049,7 +1426,8 @@ def _chars_to_frags(
             if not ch.isspace():
                 struck_count += 1
             continue
-        kept_chars.append((ch, left, bottom, right, top))
+        u0, v0, u1, v1 = _rotate_box_upright(raw_box, rotation)
+        kept_chars.append((ch, u0, v0, u1, v1))
 
     return _assemble_char_frags(kept_chars), struck_count, clipped_count
 
@@ -1072,12 +1450,16 @@ def _assemble_char_frags(
 
     prev_right = 0.0
     prev_mid_y = 0.0
+    prev_bottom = 0.0
     for ch, left, bottom, right, top in chars:
         if ch in ("\r", "\n"):
             _flush()
             continue
         mid_y = (bottom + top) * 0.5
-        if cur_text and (abs(mid_y - prev_mid_y) > 4.0 or (left - prev_right) > 12.0):
+        same_y = abs(mid_y - prev_mid_y) <= 4.0 or abs(bottom - prev_bottom) <= 2.5
+        if cur_text and (
+            not same_y or (left - prev_right) > 12.0 or (left - prev_right) < -4.0
+        ):
             _flush()
         if not cur_text:
             bounds.extend((left, bottom, right, top))
@@ -1089,6 +1471,7 @@ def _assemble_char_frags(
         cur_text.append(ch)
         prev_right = max(right, left)
         prev_mid_y = mid_y
+        prev_bottom = bottom
     _flush()
     return frags
 
@@ -1100,6 +1483,7 @@ def _extract_page_frags(
     strikes: list[_Box],
     scan: _PdfScanState,
 ) -> tuple[list[_TextFrag], int]:
+    rotation = int(page.get_rotation()) % 360
     tp = page.get_textpage()
     try:
         n_chars = int(tp.count_chars())
@@ -1116,10 +1500,10 @@ def _extract_page_frags(
         has_crop_diff = len("".join(bounded.split())) < len("".join(raw_all.split()))
 
         if not strikes and not has_crop_diff:
-            frags = _rects_to_frags(tp, cropbox)
+            frags = _rects_to_frags(tp, cropbox, rotation)
             return frags, sum(len(f.text) for f in frags)
 
-        frags, struck_cnt, clipped_cnt = _chars_to_frags(tp, cropbox, strikes)
+        frags, struck_cnt, clipped_cnt = _chars_to_frags(tp, cropbox, strikes, rotation)
         if struck_cnt > 0 or strikes:
             _add_gap(
                 scan,
@@ -1146,16 +1530,19 @@ def _group_rows(frags: list[_TextFrag]) -> list[list[_TextFrag]]:
     rows: list[list[_TextFrag]] = []
     cur_row: list[_TextFrag] = []
     cur_y = 0.0
+    cur_y0 = 0.0
     for frag in ordered:
         f_mid_y = (frag.y0 + frag.y1) * 0.5
-        if cur_row and abs(f_mid_y - cur_y) > 2.5:
+        if cur_row and abs(f_mid_y - cur_y) > 2.5 and abs(frag.y0 - cur_y0) > 2.0:
             cur_row.sort(key=lambda f: f.x0)
             rows.append(cur_row)
             cur_row = [frag]
             cur_y = f_mid_y
+            cur_y0 = frag.y0
         else:
             if not cur_row:
                 cur_y = f_mid_y
+                cur_y0 = frag.y0
             cur_row.append(frag)
     if cur_row:
         cur_row.sort(key=lambda f: f.x0)
@@ -1250,10 +1637,9 @@ def _extract_page_tables(
             while idx < len(lines_cells) and len(lines_cells[idx]) >= 2:
                 tbl_rows.append(tuple(lines_cells[idx]))
                 idx += 1
-            # Capture single-cell wrapped continuation row at very top of pno > 1 before a multi-cell table.
             if (
                 len(tbl_rows) >= 2
-                or (start == 0 and pno > 1)
+                or (start <= 1 and pno > 1)
                 or (idx == len(lines_cells))
             ):
                 tables.append(
@@ -1271,43 +1657,44 @@ def _extract_page_tables(
     return tables
 
 
-def _merge_cross_page_tables(
-    candidates: list[_TableCandidate],
-) -> tuple[PdfTable, ...]:
-    merged: list[PdfTable] = []
+def _merge_cross_page_tables(candidates: list[_TableCandidate]) -> tuple[PdfTable, ...]:
+    accs: list[_TableAcc] = []
     for cand in candidates:
-        rows = list(cand.rows)
         can_link = (
-            bool(merged)
+            bool(accs)
             and cand.at_top
-            and merged[-1].page_numbers[-1] == cand.page_number - 1
-            and any(
-                c.at_bottom and c.page_number == cand.page_number - 1
-                for c in candidates
-            )
-            and abs(len(merged[-1].rows[-1]) - len(rows[0])) <= 1
+            and accs[-1].at_bottom
+            and accs[-1].pages[-1] == cand.page_number - 1
+            and abs(len(accs[-1].rows[-1]) - len(cand.rows[0])) <= 1
         )
         if can_link:
-            prev = merged[-1]
-            quals = tuple(dict.fromkeys([*prev.unit_qualifiers, *cand.unit_qualifiers]))
-            merged[-1] = PdfTable(
-                table_id=prev.table_id,
-                page_numbers=tuple(
-                    dict.fromkeys([*prev.page_numbers, cand.page_number])
-                ),
-                rows=(*prev.rows, *rows),
-                unit_qualifiers=quals,
-            )
+            cur = accs[-1]
+            if cand.page_number not in cur.pages:
+                cur.pages.append(cand.page_number)
+            cur.rows.extend(cand.rows)
+            for q in cand.unit_qualifiers:
+                if q not in cur.qualifiers:
+                    cur.qualifiers.append(q)
+            cur.at_bottom = cand.at_bottom
         else:
-            merged.append(
-                PdfTable(
-                    table_id=f"tbl-{len(merged) + 1}",
-                    page_numbers=(cand.page_number,),
-                    rows=tuple(rows),
-                    unit_qualifiers=cand.unit_qualifiers,
+            accs.append(
+                _TableAcc(
+                    table_id=f"tbl-{len(accs) + 1}",
+                    pages=[cand.page_number],
+                    rows=list(cand.rows),
+                    qualifiers=list(cand.unit_qualifiers),
+                    at_bottom=cand.at_bottom,
                 )
             )
-    return tuple(merged)
+    return tuple(
+        PdfTable(
+            table_id=a.table_id,
+            page_numbers=tuple(a.pages),
+            rows=tuple(a.rows),
+            unit_qualifiers=tuple(a.qualifiers),
+        )
+        for a in accs
+    )
 
 
 def _attach_split_continuation_rows(
@@ -1326,12 +1713,16 @@ def _attach_split_continuation_rows(
             and not nxt.at_top
             and p_lines[1] in [list(r) for r in nxt.rows]
         ):
-            cur.rows.append(("", p_lines[0][0]))
+            pad = max(len(cur.rows[-1]) - 1, 1)
+            cur.rows.append((*("" for _ in range(pad)), p_lines[0][0]))
             nxt.at_top = True
 
 
 def _build_pdf_metadata(reader: pypdf.PdfReader, *, owner_perms: bool) -> PdfMetadata:
-    raw_info = reader.metadata
+    try:
+        raw_info = reader.metadata
+    except _PYPDF_READ_ERRORS:
+        raw_info = None
     title = None
     author = None
     subject = None
@@ -1525,7 +1916,7 @@ def extract_pdf(
     scan = _PdfScanState(
         decoded_stream_bytes=decoded_bytes,
         owner_permissions=owner_perms,
-        attachments=_collect_attachments(reader),
+        attachments=_collect_attachments(reader, opts.max_decoded_stream_bytes),
     )
     for att, _ in scan.attachments:
         _add_gap(
@@ -1586,7 +1977,7 @@ def extract_attachment(
         return pre
     reader, _, _ = pre
 
-    for att, payload in _collect_attachments(reader):
+    for att, payload in _collect_attachments(reader, opts.max_decoded_stream_bytes):
         if att.locator == locator:
             if (
                 expected_sha256 is not None

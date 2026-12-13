@@ -193,10 +193,10 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
   - *When:* Extracted into `Document`, `DocumentMetadata`, `EmbeddedArtifact`, and `SerializedView`.
   - *Then:* Core `Document` keeps full semantic DOM units while `primary_article` filters navigation chrome cleanly. JSON-LD and author and published fields populate declared metadata inside `DocumentMetadata` (zero script execution), `<iframe srcdoc>` detaches as a single-hop `EmbeddedArtifact`, upstream `browser_rendered_dom` caveats propagate cleanly, and cookie assent, empty-search, and paywall admissibility gates remain outside `doc-extract` for callers.
 
-- **SC-36 (`Verifies: REQ-001-010`). Cloudflare `data-cfemail` gaps and fixed-canvas `pdf2htmlEX` archives.**
-  - *Given:* HTML filings with Cloudflare `data-cfemail` obfuscated addresses (`85.4%` of NSM HTMLs) and fixed-canvas `pdf2htmlEX` pages (archives up to 363.9 MB like `bd045912...zip`) holding `<div id="pf1">` pages, 80% to 98% base64 font and image blobs, and kerning `<span class="_ _0">` tokens.
-  - *When:* Processed under static HTML cleanup.
-  - *Then:* `data-cfemail` spans emit explicit omission `CoverageGap`s instead of silent `[email protected]` corruption (`OPD-5`), while `pdf2htmlEX` base64 bloat strips cleanly with stripped-asset accounting, `<div id="pf...">` pagination mapping into `PageRecord`s, and kerning spans reconstructing whole words.
+- **SC-36 (`Verifies: REQ-001-010`, `REQ-001-012`). Cloudflare `data-cfemail` gaps vs boilerplate chrome decode, and fixed-canvas `pdf2htmlEX` archives.**
+  - *Given:* HTML filings with Cloudflare `data-cfemail` obfuscated addresses (`85.4%` of NSM HTMLs, appearing both inside footer distribution disclaimers and in substantive document body paragraphs) and fixed-canvas `pdf2htmlEX` pages (archives up to 363.9 MB like `bd045912...zip`) holding `<div id="pf1">` pages, 80% to 98% base64 font and image blobs, and kerning `<span class="_ _0">` tokens.
+  - *When:* Processed under static HTML cleanup (`ADR-003` policy).
+  - *Then:* Substantive body `data-cfemail` spans remain undecoded and emit explicit `obfuscated_contact` `CoverageGap`s instead of silent `[email protected]` corruption (`TF-68`), while non-substantive footer or regulatory disclaimer boilerplate `data-cfemail` spans decode deterministically with computed provenance without downgrading intact filings to `partial` (`RW-04-05`, `RW-04-08`, `RW-04-09`, `RW-04-13`, `RW-04-14`); meanwhile `pdf2htmlEX` base64 bloat strips cleanly with stripped-asset accounting, `<div id="pf...">` pagination mapping into `PageRecord`s, and kerning spans reconstructing whole words.
 
 ## 9. Caller-Pull Member Extraction Security, Determinism, and Offline Boundaries
 

@@ -747,3 +747,189 @@ def test_pdf_review_security_and_geometry_regressions() -> None:
     )
     assert isinstance(res_ind_arr, PdfFailure)
     assert res_ind_arr.error_code == "pdf_decoded_budget_exceeded"
+
+
+def test_pdf_wave3_fidelity_and_triage_regressions() -> None:
+    # 1. Zero-text vector/raster scan page (>=1024 B content without BT) -> needs_ocr
+    vector_scan_ops = b"0.1 w\n" + b"10 10 m 200 200 l S\n" * 60
+    assert len(vector_scan_ops) >= 1024 and b"BT" not in vector_scan_ops
+    res_vec = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>",
+                _stream_obj(vector_scan_ops),
+            ]
+        )
+    )
+    assert isinstance(res_vec, PdfDocument)
+    assert res_vec.outcome == "needs_ocr"
+    assert any(g.code == "image_dominated" for g in res_vec.gaps)
+
+    # 2. >=20 distinct micro-tile XObjects consolidate cleanly via suppression_summary
+    img_data = zlib.compress(b"\x80", level=9)
+    tile_xobjs = [
+        _image_xobject(img_data, filter_name="FlateDecode") for _ in range(22)
+    ]
+    tile_refs = " ".join(f"/ImT{i} {6 + i} 0 R" for i in range(22))
+    tile_ops = "\n".join(
+        f"q 6 0 0 4 {72 + (i % 6) * 8} {120 + (i // 6) * 6} cm /ImT{i} Do Q"
+        for i in range(22)
+    ).encode("ascii")
+    res_tiles = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                (
+                    f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]"
+                    f"/Resources<</Font<</F1 4 0 R>>/XObject<<{tile_refs}>>>>/Contents 5 0 R>>"
+                ).encode("ascii"),
+                _font_obj(),
+                _stream_obj(
+                    _text_block([(72, 720, "Signed micro tiles")]) + b"\n" + tile_ops
+                ),
+                *tile_xobjs,
+            ]
+        )
+    )
+    assert isinstance(res_tiles, PdfDocument)
+    assert res_tiles.outcome == "partial"
+    assert any(g.code == "suppression_summary" for g in res_tiles.gaps)
+    assert not any(g.code == "inline_raster_omission" for g in res_tiles.gaps)
+
+    # 3. Small decorative logo (< 0.012 page area) stays usable without inline omission gap
+    res_logo = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>/XObject<</Logo 6 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(
+                    _text_block([(72, 700, "Quarterly Note with small header logo.")])
+                    + b"\nq 60 0 0 50 72 730 cm /Logo Do Q\n"
+                ),
+                _image_xobject(img_data, filter_name="FlateDecode"),
+            ]
+        )
+    )
+    assert isinstance(res_logo, PdfDocument)
+    assert res_logo.outcome == "usable"
+    assert res_logo.gaps == ()
+
+    # 4. Separate Td/Tm spans preserve bold-like amount tokens and two-column prose order
+    col_stream = _text_block(
+        [
+            (72, 720, "Left column paragraph one opens with Principal EUR"),
+            (250, 720, "25,000,000"),
+            (72, 705, "Left column paragraph two explains the coupon rate schedule."),
+            (
+                72,
+                690,
+                "Left column paragraph three covers redemption conditions cleanly.",
+            ),
+            (
+                72,
+                675,
+                "Left column paragraph four confirms settlement conventions today.",
+            ),
+            (
+                320,
+                705,
+                "Right column section starts with distinct governance disclosures.",
+            ),
+            (
+                320,
+                690,
+                "Right column paragraph two lists additional covenants and dates.",
+            ),
+            (
+                320,
+                675,
+                "Right column paragraph three details paying agent contact points.",
+            ),
+            (
+                320,
+                660,
+                "Right column paragraph four closes the right column summary block.",
+            ),
+        ]
+    )
+    res_cols = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(col_stream),
+            ]
+        )
+    )
+    assert isinstance(res_cols, PdfDocument)
+    assert "25,000,000" in res_cols.plain_reading_order
+    l_end = res_cols.plain_reading_order.find("Left column paragraph four")
+    r_start = res_cols.plain_reading_order.find("Right column section starts")
+    assert 0 <= l_end < r_start
+
+    # 5. Non-BMP table without /StrikeOut preserves PdfTable and column tabs
+    nb_cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"2 beginbfchar <0001> <D835DC65> <0002> <0042> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    nb_tbl_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F0 4 0 R>>>>/Contents 8 0 R>>",
+            b"<</Type/Font/Subtype/Type0/BaseFont/Helvetica/Encoding/Identity-H/DescendantFonts[5 0 R]/ToUnicode 7 0 R>>",
+            b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 6 0 R/W[0[500 500 500]]>>",
+            b"<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 750/Descent -200/CapHeight 700/StemV 80>>",
+            _stream_obj(nb_cmap),
+            _stream_obj(
+                b"BT /F0 12 Tf 1 0 0 1 72 720 Tm <00010002> Tj "
+                b"1 0 0 1 272 720 Tm <00020002> Tj "
+                b"1 0 0 1 72 700 Tm <00020002> Tj "
+                b"1 0 0 1 272 700 Tm <00020002> Tj ET"
+            ),
+        ]
+    )
+    res_nb_tbl = extract_pdf(nb_tbl_pdf)
+    assert isinstance(res_nb_tbl, PdfDocument)
+    assert "\U0001d465B\tBB" in res_nb_tbl.plain_reading_order
+    assert len(res_nb_tbl.tables) == 1
+    assert res_nb_tbl.tables[0].rows == (("\U0001d465B", "BB"), ("BB", "BB"))
+
+    # 6. Vertically staggered two-column prose preserves column-major order without false tables
+    staggered = _text_block(
+        [
+            (72, 740, "Left column opening paragraph line one."),
+            (320, 732, "Right column opening paragraph line one."),
+            (72, 720, "Left column continuation line two."),
+            (320, 712, "Right column continuation line two."),
+            (72, 700, "Left column continuation line three."),
+            (320, 692, "Right column continuation line three."),
+            (72, 680, "Left column closing line four."),
+            (320, 672, "Right column closing line four."),
+        ]
+    )
+    res_stag = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(staggered),
+            ]
+        )
+    )
+    assert isinstance(res_stag, PdfDocument)
+    assert res_stag.tables == ()
+    s_l4 = res_stag.plain_reading_order.find("Left column closing line four.")
+    s_r1 = res_stag.plain_reading_order.find("Right column opening paragraph line one.")
+    assert 0 <= s_l4 < s_r1

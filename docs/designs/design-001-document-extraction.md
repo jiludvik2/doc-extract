@@ -488,7 +488,7 @@ class PageRecord:
     height_pt: float
     cropbox: tuple[float, float, float, float]
     raster_coverage_ratio: float  # CTM union clipped to CropBox (excl. spacers)
-    is_image_dominated: bool  # raster_coverage_ratio >= 0.50
+    is_image_dominated: bool  # raster_coverage_ratio >= 0.50 or zero-text scan page
     digital_char_count: int
     plain_text: str
 
@@ -542,11 +542,11 @@ def extract_attachment(
   3. Stream safety pass (strictly skipping decompression of `/Subtype /Image` pixel streams per `SC-05(b)`): validate `/Filter` chains against `{FlateDecode, ASCIIHexDecode, ASCII85Decode, LZWDecode, RunLengthDecode}` (`PdfFailure("disallowed_pdf_filter", ...)`, `TF-08`), depth `<= 4`, cumulative decoded non-image `/Contents` & `/ObjStm` bytes `<= max_decoded_stream_bytes` (`PdfFailure("pdf_decoded_budget_exceeded", ...)`, `TF-09`). Traverse Form XObjects deduplicated by `(objnum, gennum)` bounded at `max_form_xobject_bytes` / `max_form_xobject_depth` (`ADR-001`).
 - **CTM-scaled structural raster coverage (`ADR-004` + `TF-33`/`34`/`36`/`76`/`77` fix):**
   1. Record every placed `/Subtype /Image` CTM bounding box clipped to page `/CropBox` (including `1x1`-pixel images scaled via CTM).
-  2. Group placements by `(image_obj_ref, stream_sha256)` per page. If placement count `>= 10` (e.g., `TF-36` `90` tiles, `RW-02-02` `89` tiles), consolidate into one `PdfGap("suppression_summary", ..., count=N)` and exclude from un-tiled counts.
+  2. Group placements by `(image_obj_ref, stream_sha256)` per page (`>= 10` tiles, e.g., `TF-36` `90` tiles, `RW-02-02` `89` tiles) and also consolidate `>= 20` distinct `< 0.005`-area micro-tile placements on a page (`RW-02-10`) into one `PdfGap("suppression_summary", ..., count=N)`, excluding consolidated tiles from un-tiled counts.
   3. Exclude non-tiled placements that are tiny structural spacers/hairlines: `min(rendered_w_pt, rendered_h_pt) <= 2.0 and rendered_area_ratio < 0.005`.
   4. On each page, compute clipped union area ratio `raster_coverage_ratio`:
-     - If `>= 0.50`: set `PageRecord.is_image_dominated = True` and append `PdfGap("image_dominated", ..., location=f"page:{p}")` (`TF-33`, `TF-76`, `TF-77`, `RW-01-11`, `RW-01-13`).
-     - Else for each remaining non-spacer placement with `rendered_area_ratio >= 0.005` or `(rendered_w_pt >= 24.0 and rendered_h_pt >= 12.0)`: append `PdfGap("inline_raster_omission", ..., location=f"page:{p}")` (`TF-34`, `RW-02-06`).
+     - If `>= 0.50` (or `digital_char_count == 0` and either `raster_coverage_ratio > 0.0` or `len(contents_bytes) >= 1024 and b"BT" not in contents_bytes` for zero-text vector/raster scans like `RW-01-11`): set `PageRecord.is_image_dominated = True` and append `PdfGap("image_dominated", ..., location=f"page:{p}")` (`TF-33`, `TF-76`, `TF-77`, `RW-01-11`, `RW-01-13`).
+     - Else for each remaining non-spacer placement with `rendered_area_ratio >= 0.012`: append `PdfGap("inline_raster_omission", ..., location=f"page:{p}")` (`TF-34`, `RW-02-06`, depth-3 signature rasters on `RW-02-01`/`RW-02-07`, avoiding false positives on `< 1.2%` letterhead logos).
   5. After `pypdfium2` text extraction (dropping `/StrikeOut` rects with `PdfGap("strikeout_annotation", ...)` and outside-`/CropBox` chars with `PdfGap("cropbox_clipping", ...)`), determine `yield_kind`: if **all** pages have `is_image_dominated` and non-repeating digital body chars `< 100` chars/page -> `"raster_dominated"` (`PdfFailure("raster_dominated", ...)` if `fail_on_unusable`, else `outcome = "needs_ocr"`); elif empty non-raster -> `"empty_static"`; elif `gaps` non-empty -> `"partial_with_gaps"` (`"partial"`, keeping full primary content on mixed digital+chart pages `TF-76`/`TF-77`/`RW-01-13` and `RW-01-02`/`08`); else `"usable"`.
 - **Plain reading order & Hop-2:** Gutter detection stitches multi-column reading order without `#`/`**` Markdown markers (`SC-15`, `TF-30`); adjacent continuation tables spanning `/CropBox` page breaks link into one `PdfTable` (`SC-16`); nearby currency/unit headers attach to `PdfTable.unit_qualifiers`; local span helper computes `PdfSpan` excluding `[Page N]\n` page banners (`TF-39`, `RW-03-01`); `extract_attachment` locates matching `/Filespec` (`locator`), enforces `max_decoded_stream_bytes` / filter allowlist, and verifies `expected_sha256` (`TF-38`). Zero page rendering, OCR, or `lxml`/`zipfile` imports.
 

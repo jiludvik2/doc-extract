@@ -1,7 +1,10 @@
 ---
 type: architecture
 id: ARCH-001
-status: proposed
+status: accepted
+revision: 1
+accepted_on: "2026-12-13"
+acceptance_ref: "PR #7 (commit 2340876c843d27b8c5e121a3e7e2b7ca90076913) and explicit user approval on 2026-12-13"
 ---
 
 # ARCH-001: Independent-Adapter Document Extraction Architecture
@@ -16,7 +19,7 @@ Every format adapter operates standalone with **zero common intake boundary, zer
 - **Mixed-format callers** (`MarketData`, `SecurityEvidence`, `agentic-skills`, and the thin CLI) explicitly compose standalone primitives (`unwrap_single_layer` -> `sniff_format` -> `match` -> `doc_extract.<format>`) in caller code, optionally forwarding `UnwrapResult` / `SniffResult` notices into the selected format call.
 - Each adapter validates its own regular path (`_fs`), byte signatures/package markers, and access constraints directly (failing closed on wrong-format bytes or un-unwrapped `.gz` streams), emits only the native result struct (`PdfDocument`, `HtmlDocument`, `DocxDocument`, `XlsxWorkbook`, `PptxDeck`, `XmlDocument`, `PlainText`, `ZipInventory`) or `ExtractionFailure`, implements only its format-relevant Normative Table 2 outcomes and text projections, and owns its own bounded Hop-2 member reader when it emits `EmbeddedArtifact`s.
 
-This specification translates proposed [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md) and accepted [ADR-001](../decisions/adr-001-pdf-extraction-stack.md)–[ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md). Execution stays strictly in-process (`zero` network calls, `zero` subprocesses, `zero` PDF page rendering or OCR/VLM inference, `zero` persistent caches or databases, `zero` automatic multi-hop recursion). Existing bootstrap files (`src/doc_extract/cli.py`, `pyproject.toml`, `README.md`, `AGENTS.md`) remain untouched until design acceptance under `Explicit Exclusion #5`.
+This specification translates accepted [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md) and accepted [ADR-001](../decisions/adr-001-pdf-extraction-stack.md)–[ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md). Execution stays strictly in-process (`zero` network calls, `zero` subprocesses, `zero` PDF page rendering or OCR/VLM inference, `zero` persistent caches or databases, `zero` automatic multi-hop recursion). Existing bootstrap files (`src/doc_extract/cli.py`, `pyproject.toml`, `README.md`, `AGENTS.md`) remain untouched until design acceptance under `Explicit Exclusion #5`.
 
 ---
 

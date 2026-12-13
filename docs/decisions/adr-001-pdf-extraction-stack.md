@@ -1,7 +1,9 @@
 ---
 type: adr
 id: ADR-001
-status: proposed
+status: accepted
+accepted_on: "2026-12-13"
+acceptance_ref: "PR #6 (commit a246f63063eae231e7ecca500b6a68f39bce0f1b) and explicit user approval on 2026-12-13"
 ---
 
 # ADR-001: Core PDF extraction and security preflight stack

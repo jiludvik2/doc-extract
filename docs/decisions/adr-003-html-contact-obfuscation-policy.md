@@ -1,7 +1,9 @@
 ---
 type: adr
 id: ADR-003
-status: proposed
+status: accepted
+accepted_on: "2026-12-13"
+acceptance_ref: "PR #5 (commit d8e9c9ae1acd0b55d1bedb758242538d588ced24) and explicit user approval on 2026-12-13"
 ---
 
 # ADR-003: Boilerplate-scoped HTML contact obfuscation policy

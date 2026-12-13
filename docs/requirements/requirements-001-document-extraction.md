@@ -1,13 +1,16 @@
 ---
 type: requirements
 id: REQUIREMENTS-001
-status: proposed
+status: accepted
+revision: 1
+accepted_on: "2026-12-13"
+acceptance_ref: "PR #6 (commit a246f63063eae231e7ecca500b6a68f39bce0f1b) and explicit user approval on 2026-12-13"
 ---
 
 # REQUIREMENTS-001: Shared Single-Document Extraction
 
 > [!NOTE]
-> Document `status: proposed`. This brief states product-level outcomes, domain concepts, and boundary contracts before architecture and design. Detailed behavioral edge cases and empirical corpus benchmarks live in [extraction-test-scenarios.md](../verification/extraction-test-scenarios.md). Existing bootstrap files (`README.md`, `AGENTS.md`, and `src/doc_extract/cli.py`) predate these requirements and remain untouched until design acceptance.
+> Document `status: accepted` (`revision: 1`). This brief states product-level outcomes, domain concepts, and boundary contracts before architecture and design. Detailed behavioral edge cases and empirical corpus benchmarks live in [extraction-test-scenarios.md](../verification/extraction-test-scenarios.md). Existing bootstrap files (`README.md`, `AGENTS.md`, and `src/doc_extract/cli.py`) predate these requirements and remain untouched until design acceptance.
 
 ## Purpose, problem, and intended outcome
 
@@ -208,11 +211,11 @@ Five consumer repositories ground every obligation in `REQUIREMENTS-001`. Concre
 
 ## Open product decisions
 
-- **OPD-1: Default PDF extraction backend profile.** Proposed in [ADR-001](../decisions/adr-001-pdf-extraction-stack.md): pure-Python `pypdf` (`cryptography`) security and structure preflight paired with `pypdfium2` page text extraction (keeping PDF rendering and visual-omission triage excluded per [ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md)). Remains open until `ADR-001` acceptance.
-- **OPD-2: Maximum spreadsheet scale limits and streaming cell projection.** Parsing dependency selection (`lxml.etree.iterparse` over `zipfile` streams) is proposed in [ADR-002](../decisions/adr-002-html-and-ooxml-parsing-stack.md); exact default row and cell truncation budgets and opt-in streaming thresholds remain open for downstream technical design.
+- **OPD-1: Default PDF extraction backend profile.** Accepted in [ADR-001](../decisions/adr-001-pdf-extraction-stack.md) and [ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md): pure-Python `pypdf` (`cryptography`) security and structure preflight paired with `pypdfium2` page text extraction (keeping PDF rendering and visual-omission triage excluded).
+- **OPD-2: Maximum spreadsheet scale limits and streaming cell projection.** Parsing dependency selection (`lxml.etree.iterparse` over `zipfile` streams) is accepted in [ADR-002](../decisions/adr-002-html-and-ooxml-parsing-stack.md); exact default row and cell truncation budgets and opt-in streaming thresholds remain open for downstream technical design.
 - **OPD-3: Serialization defaults, coordinate basis, and `primary_article` heuristics.** Set default plain-text table formatting, default `utf8_bytes` vs `unicode_codepoints` projection basis, and chrome-filtering thresholds for `primary_article`. Open.
 - **OPD-4: Opt-in scope for framework script JSON beyond JSON-LD.** Define allowlisted script payload types, size caps, and mapping between metadata and `RecordTree` units. Open.
-- **OPD-5: De-obfuscation policy for obscured contact strings vs omission-only reporting.** Proposed in [ADR-003](../decisions/adr-003-html-contact-obfuscation-policy.md): boilerplate-scoped pure-Python decoding with computed provenance on chrome boilerplate alongside explicit `obfuscated_contact` `CoverageGap` reporting on substantive body contacts. Remains open until `ADR-003` acceptance.
+- **OPD-5: De-obfuscation policy for obscured contact strings vs omission-only reporting.** Accepted in [ADR-003](../decisions/adr-003-html-contact-obfuscation-policy.md): boilerplate-scoped pure-Python decoding with computed provenance on chrome boilerplate alongside explicit `obfuscated_contact` `CoverageGap` reporting on substantive body contacts.
 
 ## Acceptance criteria and representative examples
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import importlib
 import json
 import os
 import statistics
@@ -14,7 +15,6 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal, assert_never
 
-from tests.evaluation.adapter import DocExtractEvaluationAdapter
 from tests.evaluation.catalog import (
     ALL_CASES,
     REAL_WORLD_CASES,
@@ -586,7 +586,8 @@ def _run_adapter_tier(
         "passed": passed,
         "failed": sum(1 for item in evals if item.status == "failed"),
         "unavailable": sum(1 for item in evals if item.status == "unavailable"),
-        "all_deterministic": all(item.repeat_deterministic for item in measured),
+        "all_deterministic": bool(measured)
+        and all(item.repeat_deterministic for item in measured),
         "budget_violation_count": sum(len(item.budget_violations) for item in measured),
         "max_wall_ms": round(
             max((item.wall_ms_median for item in measured), default=0.0), 2
@@ -596,6 +597,27 @@ def _run_adapter_tier(
         ),
     }
     return summary, not failed_items
+
+
+def _run_selected_tiers(args: argparse.Namespace) -> int:
+    if not (args.run_synthetic or args.run_real_world):
+        return 0
+    adapter_mod = importlib.import_module("tests.evaluation.adapter")
+    adapter: CandidateAdapter = adapter_mod.DocExtractEvaluationAdapter()
+    exit_code = 0
+    if args.run_synthetic:
+        syn_summary, ok_syn = _run_adapter_tier(
+            adapter, "synthetic", TECHNICAL_FEATURE_CASES
+        )
+        print(json.dumps(syn_summary))
+        if not ok_syn:
+            exit_code = 1
+    if args.run_real_world:
+        rw_summary, ok_rw = _run_adapter_tier(adapter, "real_world", REAL_WORLD_CASES)
+        print(json.dumps(rw_summary))
+        if not ok_rw:
+            exit_code = 1
+    return exit_code
 
 
 def _main(argv: Sequence[str] | None = None) -> int:
@@ -646,21 +668,8 @@ def _main(argv: Sequence[str] | None = None) -> int:
             )
         if failures:
             exit_code = 1
-
-    adapter = DocExtractEvaluationAdapter()
-    if args.run_synthetic:
-        syn_summary, ok_syn = _run_adapter_tier(
-            adapter, "synthetic", TECHNICAL_FEATURE_CASES
-        )
-        print(json.dumps(syn_summary))
-        if not ok_syn:
-            exit_code = 1
-    if args.run_real_world:
-        rw_summary, ok_rw = _run_adapter_tier(adapter, "real_world", REAL_WORLD_CASES)
-        print(json.dumps(rw_summary))
-        if not ok_rw:
-            exit_code = 1
-    return exit_code
+    tier_rc = _run_selected_tiers(args)
+    return 1 if (exit_code or tier_rc) else 0
 
 
 if __name__ == "__main__":

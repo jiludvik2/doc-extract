@@ -460,6 +460,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     ns = parser.parse_args(argv)
     if ns.path is None:
+        has_args = len(sys.argv) > 1 if argv is None else bool(argv)
+        if has_args:
+            parser.error("the following arguments are required: path")
         parser.print_help()
         return 0
 

@@ -93,6 +93,34 @@ def test_cli_direct_format_bypasses_intake_and_views_work(
             assert "Home | Pricing" not in view_cap.out
         assert view_cap.err == ""
 
+    # Canonical & Markdown views across PDF, DOCX, XLSX, PPTX, and canonical on XML
+    multi_view_cases: tuple[tuple[str, str, str, str], ...] = (
+        ("pdf_minimal_digital", "doc.pdf", "pdf", "Minimal digital PDF body"),
+        ("docx_tracked_revisions", "doc.docx", "docx", "Amended coupon 5.25%"),
+        ("xlsx_swapped_book_a", "book.xlsx", "xlsx", "Alpha"),
+        (
+            "pptx_slides_hidden_labels_stale_meta",
+            "deck.pptx",
+            "pptx",
+            "Grouped Key Finding",
+        ),
+        ("xml_valid_standalone", "data.xml", "xml", "Revenue 100"),
+    )
+    for key, filename, fmt_name, needle in multi_view_cases:
+        target = tmp_path / filename
+        target.write_bytes(build_synthetic_fixture(key))
+        assert cli.main(["--format", fmt_name, "--view", "canonical", str(target)]) == 0
+        can_cap = capsys.readouterr()
+        assert needle in can_cap.out
+        assert can_cap.err == ""
+        if fmt_name != "xml":
+            assert (
+                cli.main(["--format", fmt_name, "--view", "markdown", str(target)]) == 0
+            )
+            md_cap = capsys.readouterr()
+            assert needle in md_cap.out
+            assert md_cap.err == ""
+
 
 def test_cli_flags_errors_symlinks_missing_extra_and_exit_codes(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
@@ -182,6 +210,10 @@ def test_cli_flags_errors_symlinks_missing_extra_and_exit_codes(
     with pytest.raises(SystemExit) as exc_info:
         cli.main(["--unknown-flag"])
     assert exc_info.value.code == 2
+
+    with pytest.raises(SystemExit) as missing_path_exc:
+        cli.main(["--format", "pdf", "--view", "json"])
+    assert missing_path_exc.value.code == 2
 
 
 def test_cli_subprocess_exit_codes_and_stdlib_only_isolation(tmp_path: Path) -> None:

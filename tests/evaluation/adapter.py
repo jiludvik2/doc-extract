@@ -70,9 +70,8 @@ def _failure_output(error_code: str, meta: dict[str, str]) -> CandidateOutput:
 
 def _sample_utf8_spans(plain: str, spans: Sequence[tuple[int, int]]) -> str:
     raw = plain.encode("utf-8")
-    selected = spans if len(spans) <= 400 else (*spans[:200], *spans[-200:])
     return " ".join(
-        raw[start:end].decode("utf-8", errors="strict") for start, end in selected
+        raw[start:end].decode("utf-8", errors="strict") for start, end in spans
     )
 
 

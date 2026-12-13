@@ -566,3 +566,64 @@ def test_doc_extract_adapter_passes_all_79_synthetic_cases() -> None:
                 f"det={ev.repeat_deterministic} budgets={ev.budget_violations} checks={bad_checks}"
             )
     assert not failures, "\n".join(failures)
+
+
+def test_runner_cli_summary_isolation_and_unavailable_tier_stats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    import subprocess
+    import sys
+
+    from tests.evaluation.runner import _format_failure_details, _run_adapter_tier
+
+    script = (
+        "import sys\n"
+        "from tests.evaluation.runner import _main\n"
+        "rc = _main(['--summary'])\n"
+        "assert rc == 0, f'unexpected rc={rc}'\n"
+        "leaked = sorted({'lxml', 'pypdf', 'pypdfium2', 'tests.evaluation.adapter'} & set(sys.modules))\n"
+        "assert not leaked, f'leaked modules: {leaked}'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
+    summary_payload = json.loads(proc.stdout)
+    assert summary_payload["total_cases"] == 156
+
+    monkeypatch.delenv("LLM_QUANT_FACTORY_ROOT", raising=False)
+    no_env_case = EvaluationCase(
+        case_id="RW-UNAVAIL",
+        title="missing corpus",
+        kind="real_world_fidelity",
+        format_kind="pdf",
+        source=LocalCorpusRef(
+            env_var="LLM_QUANT_FACTORY_ROOT",
+            relative_path="missing.pdf",
+            expected_bytes=1,
+            sha256="0" * 64,
+        ),
+        requirements=("REQ-001-001",),
+        scenarios=("SC-15",),
+        decisions=("TD-1-PDF",),
+        expected_outcome="usable",
+        checks=(),
+        budget=PerfBudget(),
+        source_repo="test",
+    )
+    unavail_eval = run_case(_StubAdapter(name="stub"), no_env_case, env={})
+    assert unavail_eval.status == "unavailable"
+    lines = _format_failure_details(unavail_eval)
+    assert len(lines) == 1
+    assert "RW-UNAVAIL [unavailable]" in lines[0]
+
+    empty_summary, empty_ok = _run_adapter_tier(
+        _StubAdapter(name="stub"), "unavail", (no_env_case,)
+    )
+    assert empty_ok is False
+    assert empty_summary["unavailable"] == 1
+    assert empty_summary["all_deterministic"] is False

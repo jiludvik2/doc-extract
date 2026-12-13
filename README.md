@@ -44,14 +44,21 @@ Full CLI synopsis:
 In Python, call a specific format module directly or compose `unwrap_single_layer -> sniff_format -> match` explicitly:
 
 ```python
-from doc_extract.pdf import PdfOptions, extract_pdf
-from doc_extract.sniff import sniff_format
-from doc_extract.unwrap import unwrap_single_layer
+from doc_extract.pdf import PdfDocument, PdfOptions, extract_pdf
+from doc_extract.sniff import SniffFailure, sniff_format
+from doc_extract.unwrap import UnwrapFailure, unwrap_single_layer
 
 unwrapped = unwrap_single_layer("report.pdf.gz", declared_hint="report.pdf.gz")
+if isinstance(unwrapped, UnwrapFailure):
+    raise RuntimeError(unwrapped.reason)
+
 sniffed = sniff_format(unwrapped.payload, declared_hint=unwrapped.remaining_hint)
+if isinstance(sniffed, SniffFailure):
+    raise RuntimeError(sniffed.reason)
+
 if sniffed.target_format == "pdf":
     doc = extract_pdf(unwrapped.payload, options=PdfOptions())
+    assert isinstance(doc, PdfDocument) or doc.error_code
 ```
 
 See [DESIGN-001](docs/designs/design-001-document-extraction.md) for per-module data types, Hop-2 child retrieval functions, and resource caps.

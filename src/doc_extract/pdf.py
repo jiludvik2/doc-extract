@@ -1506,12 +1506,8 @@ def _extract_page_rows(
                 tp, pno, scan, rot, has_crop_diff=has_crop
             )
         if len(raw_str) != n_chars:
-            rows = [
-                [_TextFrag(ln.strip(), 0.0, 10000.0 - k * 12, 100.0, 10010.0 - k * 12)]
-                for k, ln in enumerate(bounded.splitlines())
-                if ln.strip()
-            ]
-            return rows, sum(len(r[0].text) for r in rows)
+            frags, _, _ = _chars_to_frags(tp, cbox, [], rot)
+            return _group_rows(frags), sum(len(f.text) for f in frags)
         rows = []
         offset = 0
         for chunk in raw_str.split("\n"):
@@ -1589,12 +1585,10 @@ def _layout_page_lines(
     if not rows:
         return [], [], ""
 
-    if sum(1 for r in rows if len(r) >= 2) >= 4:
-        gutter_x = _detect_prose_gutter(rows)
-        if gutter_x is not None:
-            left_rows = [[f for f in r if f.x1 <= gutter_x] for r in rows]
-            right_rows = [[f for f in r if f.x0 >= gutter_x] for r in rows]
-            rows = [r for r in left_rows if r] + [r for r in right_rows if r]
+    if (gutter_x := _detect_prose_gutter(rows)) is not None:
+        left_rows = [[f for f in r if f.x1 <= gutter_x] for r in rows]
+        right_rows = [[f for f in r if f.x0 >= gutter_x] for r in rows]
+        rows = [r for r in left_rows if r] + [r for r in right_rows if r]
 
     lines_cells = [[f.text for f in row] for row in rows]
     page_tables = _extract_page_tables(lines_cells, pno)

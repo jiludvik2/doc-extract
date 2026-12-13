@@ -873,3 +873,63 @@ def test_pdf_wave3_fidelity_and_triage_regressions() -> None:
     l_end = res_cols.plain_reading_order.find("Left column paragraph four")
     r_start = res_cols.plain_reading_order.find("Right column section starts")
     assert 0 <= l_end < r_start
+
+    # 5. Non-BMP table without /StrikeOut preserves PdfTable and column tabs
+    nb_cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"2 beginbfchar <0001> <D835DC65> <0002> <0042> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    nb_tbl_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F0 4 0 R>>>>/Contents 8 0 R>>",
+            b"<</Type/Font/Subtype/Type0/BaseFont/Helvetica/Encoding/Identity-H/DescendantFonts[5 0 R]/ToUnicode 7 0 R>>",
+            b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 6 0 R/W[0[500 500 500]]>>",
+            b"<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 750/Descent -200/CapHeight 700/StemV 80>>",
+            _stream_obj(nb_cmap),
+            _stream_obj(
+                b"BT /F0 12 Tf 1 0 0 1 72 720 Tm <00010002> Tj "
+                b"1 0 0 1 272 720 Tm <00020002> Tj "
+                b"1 0 0 1 72 700 Tm <00020002> Tj "
+                b"1 0 0 1 272 700 Tm <00020002> Tj ET"
+            ),
+        ]
+    )
+    res_nb_tbl = extract_pdf(nb_tbl_pdf)
+    assert isinstance(res_nb_tbl, PdfDocument)
+    assert "\U0001d465B\tBB" in res_nb_tbl.plain_reading_order
+    assert len(res_nb_tbl.tables) == 1
+    assert res_nb_tbl.tables[0].rows == (("\U0001d465B", "BB"), ("BB", "BB"))
+
+    # 6. Vertically staggered two-column prose preserves column-major order without false tables
+    staggered = _text_block(
+        [
+            (72, 740, "Left column opening paragraph line one."),
+            (320, 732, "Right column opening paragraph line one."),
+            (72, 720, "Left column continuation line two."),
+            (320, 712, "Right column continuation line two."),
+            (72, 700, "Left column continuation line three."),
+            (320, 692, "Right column continuation line three."),
+            (72, 680, "Left column closing line four."),
+            (320, 672, "Right column closing line four."),
+        ]
+    )
+    res_stag = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(staggered),
+            ]
+        )
+    )
+    assert isinstance(res_stag, PdfDocument)
+    assert res_stag.tables == ()
+    s_l4 = res_stag.plain_reading_order.find("Left column closing line four.")
+    s_r1 = res_stag.plain_reading_order.find("Right column opening paragraph line one.")
+    assert 0 <= s_l4 < s_r1

@@ -1,7 +1,10 @@
 ---
 type: architecture
 id: ARCH-001
-status: proposed
+status: accepted
+revision: 1
+accepted_on: "2026-12-13"
+acceptance_ref: "PR #8 (commit 1640db0d4848dc0955b12b5fff8e895b376b929d) and explicit user approval on 2026-12-13"
 ---
 
 # ARCH-001: Independent-Adapter Document Extraction Architecture
@@ -10,7 +13,7 @@ status: proposed
 
 `doc-extract` provides one offline, deterministic, in-process Python repository organized as **eight completely independent peer format modules** (`doc_extract.pdf`, `doc_extract.html`, `doc_extract.docx`, `doc_extract.xlsx`, `doc_extract.pptx`, `doc_extract.xml`, `doc_extract.zip`, `doc_extract.text`), paired with **standalone composable intake utilities** (`doc_extract.unwrap.unwrap_single_layer` and `doc_extract.sniff.sniff_format`) and **opt-in bottom-up stateless security helpers ONLY** (`_security.error`, `_security.fs`, `_security.zip`, `_security.xml`), alongside a thin single-file CLI consumer (`src/doc_extract/cli.py`).
 
-`status: proposed` alongside [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md) (`ADR-001`–`ADR-004` are `accepted`). It enforces complete format independence:
+`status: accepted` (revision 1) alongside [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md) (`ADR-001`–`ADR-004` are `accepted`). It enforces complete format independence:
 
 - **Zero cross-adapter code sharing other than `_security.*`:** There is **no** common outer envelope (`Document`), **no** universal AST, **no** `doc_extract.types` module, **no** shared `_spans` helper, **no** shared `docProps` metadata parser inside `_security`, **no** centralized `extract_member` hub across formats, and **no** `upstream_notices` forwarding parameter anywhere.
 - **Standalone composable intake:** `unwrap_single_layer` and `sniff_format` sit outside the format modules without importing them (and without importing each other). Known callers invoke a single `doc_extract.<format>` module directly (`funding-data`, `signal-works`, `deck-builder`); mixed callers (`MarketData`, `SecurityEvidence`, `agentic-skills`, CLI) explicitly compose `unwrap_single_layer -> sniff_format -> match target_format -> doc_extract.<format>` and retain `unwrap` / `sniff` notices themselves alongside the adapter's native output.

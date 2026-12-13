@@ -1,14 +1,17 @@
 ---
 type: design
 id: DESIGN-001
-status: proposed
+status: accepted
+revision: 1
+accepted_on: "2026-12-13"
+acceptance_ref: "PR #8 (commit 1640db0d4848dc0955b12b5fff8e895b376b929d) and explicit user approval on 2026-12-13"
 ---
 
 # DESIGN-001: Independent-Adapter Document Extraction Technical Design
 
 ## 1. Purpose, governing authority, and settled product decisions
 
-This technical design specifies exact Python 3.11+ contracts, opt-in stateless security helpers (`_security.*` ONLY), standalone composable intake modules (`unwrap`, `sniff`), eight **100%-independent** format modules, resource budgets, format-specific algorithms, Hop-2 locators, and thin CLI wiring implementing [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md) (`status: proposed`), [ARCH-001](../architecture/architecture-001-document-extraction.md) (`status: proposed`), and [ADR-001](../decisions/adr-001-pdf-extraction-stack.md)–[ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md) (`status: accepted`). Existing runtime and configuration bootstrap files (`pyproject.toml`, `uv.lock`, `src/`, `tests/`, `README.md`, `AGENTS.md`, `docs/verification/evaluation-suite.md`) remain untouched until `DESIGN-001` acceptance (`Explicit Exclusion #5`).
+This technical design (`status: accepted`, revision 1) specifies exact Python 3.11+ contracts, opt-in stateless security helpers (`_security.*` ONLY), standalone composable intake modules (`unwrap`, `sniff`), eight **100%-independent** format modules, resource budgets, format-specific algorithms, Hop-2 locators, and thin CLI wiring implementing accepted [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md), [ARCH-001](../architecture/architecture-001-document-extraction.md), and [ADR-001](../decisions/adr-001-pdf-extraction-stack.md)–[ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md). Format-specific adapters roll out in Wave 2, followed by CLI wiring, full optional extras, README/AGENTS alignment, and evaluation-catalog sync in Wave 3.
 
 ### Open product decisions settled in `DESIGN-001`
 

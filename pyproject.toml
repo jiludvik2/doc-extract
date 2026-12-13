@@ -12,14 +12,19 @@ requires-python = ">=3.11"
 authors = [{ name = "Jiri Ludvik" }]
 dependencies = []
 
+[project.optional-dependencies]
+xml = ["lxml>=6.0,<7"]
+
 [project.scripts]
 doc-extract = "doc_extract.cli:main"
 
 [dependency-groups]
 dev = [
+    "lxml>=6.0,<7",
     "mypy>=1.15,<2",
     "pytest>=8.3,<10",
     "ruff>=0.12,<1",
+    "types-lxml>=2025.0",
 ]
 
 [tool.hatch.build.targets.wheel]

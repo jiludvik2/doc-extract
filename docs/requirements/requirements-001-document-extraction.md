@@ -1,13 +1,16 @@
 ---
 type: requirements
 id: REQUIREMENTS-001
-status: proposed
+status: accepted
+revision: 1
+accepted_on: "2026-12-13"
+acceptance_ref: "PR #8 (commit 1640db0d4848dc0955b12b5fff8e895b376b929d) and explicit user approval on 2026-12-13"
 ---
 
 # REQUIREMENTS-001: Shared Single-Document Extraction
 
 > [!NOTE]
-> Document `status: proposed` (revised for 100% independent format-native adapters sharing only opt-in stateless security helpers, plus standalone composable intake utilities; architectural stack decisions [ADR-001](../decisions/adr-001-pdf-extraction-stack.md)–[ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md) are `accepted`). This brief states product-level outcomes, domain concepts, and standalone module contracts before architecture and design. Detailed behavioral edge cases and empirical corpus benchmarks live in [extraction-test-scenarios.md](../verification/extraction-test-scenarios.md). Existing bootstrap files (`README.md`, `AGENTS.md`, `pyproject.toml`, and `src/doc_extract/cli.py`) predate these requirements and remain untouched until design acceptance.
+> Document `status: accepted` (revision 1; 100% independent format-native adapters sharing only opt-in stateless security helpers, plus standalone composable intake utilities; architectural stack decisions [ADR-001](../decisions/adr-001-pdf-extraction-stack.md)–[ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md) are `accepted`). This brief states product-level outcomes, domain concepts, and standalone module contracts governing implementation across Waves 1–3. Detailed behavioral edge cases and empirical corpus benchmarks live in [extraction-test-scenarios.md](../verification/extraction-test-scenarios.md). Bootstrap documentation (`README.md`) awaits Wave 3 alignment after all format modules land.
 
 ## Purpose, problem, and intended outcome
 

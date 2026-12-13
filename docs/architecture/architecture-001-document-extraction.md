@@ -8,39 +8,39 @@ status: proposed
 
 ## Purpose, scope, and architectural invariants
 
-`doc-extract` provides one offline, deterministic, in-process Python library and thin single-file CLI that turns untrusted single files, single-layer compressed wrappers (`.gz`, `.bz2`, `.xz`), or flat `.zip` archives into one unified flat `ExtractionResult` (`Document` or `ExtractionFailure`) plus caller-invocable second-hop member byte retrieval.
+`doc-extract` provides one offline, deterministic, in-process Python library and thin single-file CLI that turns untrusted single files, single-layer compressed wrappers (`.gz`, `.bz2`, `.xz`), or flat `.zip` archives into one shared outer `ExtractionResult` envelope (`Document` or `ExtractionFailure`) carrying an explicitly tagged **format-native discriminated union `payload`** (`PdfDocument | HtmlDocument | DocxDocument | XlsxWorkbook | PptxDeck | XmlDocument | PlainText | ZipInventory`), alongside caller-invocable second-hop `extract_member()` retrieval. Callers choose either the format-sniffing `extract()` dispatcher or direct typed per-format entrypoints (`extract_pdf`, `extract_html`, `extract_docx`, `extract_xlsx`, `extract_pptx`, `extract_xml`, `extract_text`, `extract_zip_inventory`).
 
-This specification translates [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md) (`revision: 1`) and accepted [ADR-001](../decisions/adr-001-pdf-extraction-stack.md)–[ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md) into component boundaries, trust crossings, interaction flows, and technology ownership ahead of downstream module designs (`docs/designs/`). All extraction executes strictly within the caller's Python process with zero network access, zero subprocesses, zero PDF rendering or OCR/VLM inference, zero persistent caches or databases, and zero automatic multi-hop recursion.
+This Option C design keeps shared ingress, POSIX/container/XML security, unwrap, `Document` envelope, `CoverageGap`, `EmbeddedArtifact`, and byte-span projection unified while eliminating the lossy cross-format `DocumentPart` / `ContentUnit` / `ContextAttachment` AST layer. Fixing a bug in `PptxDeck`, `XlsxWorkbook`, `HtmlDocument`, or `PdfDocument` stays isolated inside that format adapter and cannot corrupt sibling formats.
 
-**Current bootstrap versus target architecture:** The repository currently contains only a package skeleton (`src/doc_extract/cli.py` parsing `--version` and `--help`) and stale pre-requirements planned extras in `README.md` (`[pdf-mupdf]`, `[pdf-strict]`, `[html-markdown]`, `[html-article]`, `[cli]` corpus cache). Those bootstrap descriptions are superseded by `REQUIREMENTS-001` and accepted `ADR-001`–`ADR-004`; `README.md` and `src/` remain untouched until design acceptance under `REQUIREMENTS-001` Explicit Exclusion #5.
+This specification translates proposed [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md) and accepted [ADR-001](../decisions/adr-001-pdf-extraction-stack.md)–[ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md). Extraction runs strictly in-process inside the caller's Python runtime (`zero` network calls, `zero` subprocesses, `zero` PDF rendering or OCR/VLM inference, `zero` persistent caches or databases, `zero` automatic multi-hop recursion). Bootstrap files (`src/doc_extract/cli.py` skeleton and stale planned extras in `README.md`) remain superseded and untouched until design acceptance under `Explicit Exclusion #5`.
 
 ---
 
 ## System context
 
-`doc-extract` is a logical, non-deployed Python library imported in-process by five consuming systems and invoked locally on single files by operators via a thin CLI wrapper. Callers retain ownership of network fetching, browser JS rendering, external OCR/VLM execution, corpus traversal, manifests, caching, and domain admissibility gates (assent overlays, paywalls, logins, empty-search checks).
+`doc-extract` is a logical, non-deployed Python library imported in-process by five consuming systems (either via format-specific `extract_<format>()` entrypoints or sniffing `extract()`) and invoked locally by CLI operators. Callers retain ownership of network fetching, browser JS rendering, external OCR/VLM execution, corpus traversal, manifests, caching, and domain admissibility gates.
 
 ```mermaid
 C4Context
-    title System Context for doc-extract (Target Logical Boundary)
+    title System Context for doc-extract (Target Option C Logical Boundary)
 
     Person(operator, "Local Operator", "Invokes thin single-file CLI on validated local paths")
 
-    System_Ext(agentic_skills, "agentic-skills", "Proposed consumer: tools/doc-extract, infer-document-schema, deck-builder")
-    System_Ext(market_data, "MarketData (llm-quant-factory)", "Proposed consumer: Bronze NSM and ESEF ZIP ingestion")
-    System_Ext(security_ev, "SecurityEvidence (llm-quant-factory)", "Proposed consumer: strict-mode extraction and UTF-8 span citations")
-    System_Ext(funding_data, "funding-data", "Proposed consumer: multi-column financial prospectus extraction")
-    System_Ext(signal_works, "signal-works", "Proposed consumer: static HTML primary_article and metadata")
+    System_Ext(agentic_skills, "agentic-skills", "Proposed consumer: tools/doc-extract, infer-document-schema (extract), deck-builder (extract_pptx/docx)")
+    System_Ext(market_data, "MarketData (llm-quant-factory)", "Proposed consumer: NSM and ESEF ZIP ingestion (extract, extract_html)")
+    System_Ext(security_ev, "SecurityEvidence (llm-quant-factory)", "Proposed consumer: strict-mode extraction and UTF-8 spans (extract)")
+    System_Ext(funding_data, "funding-data", "Proposed consumer: financial prospectus PDF extraction (extract_pdf)")
+    System_Ext(signal_works, "signal-works", "Proposed consumer: static HTML primary_article and metadata (extract_html)")
 
     System(doc_extract, "doc-extract", "Logical offline Python library and thin CLI; no server, daemon, or cache (bootstrap CLI only today)")
     System_Ext(local_fs, "Local Filesystem", "Read-only validated regular files; symlinks and special files rejected")
 
     Rel(operator, doc_extract, "Runs single-file CLI")
-    Rel(agentic_skills, doc_extract, "Extracts PDF/Office/HTML and pulls hop-2 bytes")
-    Rel(market_data, doc_extract, "Extracts .gz/.zip filings, tables, and iXBRL facts")
-    Rel(security_ev, doc_extract, "Extracts docs with fail_on_unusable and byte spans")
-    Rel(funding_data, doc_extract, "Extracts plain_reading_order prospectus text and tables")
-    Rel(signal_works, doc_extract, "Extracts primary_article HTML and passive metadata")
+    Rel(agentic_skills, doc_extract, "Extracts native payloads and pulls hop-2 bytes")
+    Rel(market_data, doc_extract, "Extracts .gz/.zip filings, tables, and StructuredFacts")
+    Rel(security_ev, doc_extract, "Extracts with fail_on_unusable and UTF-8 spans")
+    Rel(funding_data, doc_extract, "Calls extract_pdf for plain_reading_order and tables")
+    Rel(signal_works, doc_extract, "Calls extract_html for primary_article and metadata")
     Rel(doc_extract, local_fs, "Opens validated regular files read-only (skipped when raw bytes supplied)")
 
     UpdateRelStyle(operator, doc_extract, $offsetX="-30", $offsetY="-20")
@@ -51,7 +51,7 @@ C4Context
 
 ## Responsibilities and decomposition
 
-Every extraction and second-hop member read runs inside one process through five cohesive logical boundaries organized as an acyclic dependency DAG. `Entry and Admission` orchestrates validation, Pass-1/Pass-2 dispatch, Format Extractor calls, Hop-2 member routing, and final delegation to `Outcome Classification and Projection` — keeping Wave-2 format extractors decoupled from Outcome Classification and CLI concerns while centralizing trust checks in shared boundaries.
+Every call (`extract()`, `extract_<format>()`, or `extract_member()`) passes through shared entry, security, and envelope components paired with eight strictly independent format adapters organized as an acyclic dependency DAG. `DOCX`, `XLSX`, `PPTX`, `XML`, `PlainText`, and `ZipInventory` are completely separate adapters: `ZipInventory` consumes only hardened ZIP primitives while `PlainText` requires no ZIP or XML dependencies, eliminating any coupled OOXML or archive/text bundle.
 
 ```mermaid
 flowchart TD
@@ -59,106 +59,126 @@ flowchart TD
     Operator["CLI Operator"] --> CLI["Thin CLI Adapter"]
     CLI -->|CLI invocation and options| Entry
 
-    Entry -->|validated stream and format kind| PDF["Format Extractor: PDF"]
-    Entry -->|validated stream and hints| HTML["Format Extractor: HTML and iXBRL"]
-    Entry -->|validated stream and kind| OOXML["Format Extractor: OOXML and XML"]
-    Entry -->|validated stream and kind| TextZip["Format Extractor: Plain Text and ZIP Inventory"]
-    Entry -->|unwrap, ZIP or OOXML hop-2, SHA-256 verify| Security["Hardened Container and Markup Security"]
-    Entry -->|Pass-1/2 provenance, primitives, failure info| Outcome["Outcome Classification, Domain Model, and Projection"]
+    Entry -->|validated stream| PDF["Format Adapter: PDF"]
+    Entry -->|validated stream| HTML["Format Adapter: HTML and iXBRL"]
+    Entry -->|validated stream| DOCX["Format Adapter: DOCX"]
+    Entry -->|validated stream| XLSX["Format Adapter: XLSX"]
+    Entry -->|validated stream| PPTX["Format Adapter: PPTX"]
+    Entry -->|validated bytes| XML["Format Adapter: XML"]
+    Entry -->|validated stream| ZIP["Format Adapter: ZIP Inventory"]
+    Entry -->|validated bytes| TXT["Format Adapter: Plain Text"]
 
-    HTML -->|decoding and lxml.html parse| Security
-    OOXML -->|ZIP entry reads and hardened lxml.etree| Security
-    TextZip -->|ZIP bounds, paths, encryption, inventory| Security
+    HTML -->|decoding and lxml.html| Security["Hardened Container and Markup Security"]
+    DOCX -->|ZIP and lxml.etree| Security
+    XLSX -->|ZIP and iterparse| Security
+    PPTX -->|ZIP and lxml.etree| Security
+    XML -->|hardened lxml.etree| Security
+    ZIP -->|ZIP inventory| Security
+
+    Entry -->|unwrap, ZIP or OOXML hop-2, SHA-256 check| Security
+    Entry -->|provenance, payload, text segments, failure info| Outcome["Envelope, Outcome Classification, and Projection"]
 ```
 
 ### Component responsibilities and deletion-first justifications
 
 1. **Thin CLI Adapter** *(owns no extraction, security, or outcome logic)*
-   - **Owned behaviors & decisions:** Parses single-file CLI arguments (`--version`, `--help`, input path, caller policy flags, requested `SerializedView`), invokes `Entry and Admission`, formats CLI output, and maps `ExtractionResult` outcomes to exit codes. Excludes corpus traversal, caching, and manifests (`Exclusion #1`).
-   - **Owned information:** CLI argument state and exit-status mapping.
+   - **Owned behaviors & decisions:** Parses single-file CLI arguments (`--version`, `--help`, input path, policy flags, requested `SerializedView`), calls `Entry and Admission` (`extract()` or format selection), formats stdout, and sets exit codes. Excludes corpus walking, caches, and manifests (`Exclusion #1`).
+   - **Owned information:** CLI argument parsing state and exit-status mapping.
    - **Interfaces & dependencies:** Driven by local operators; depends strictly downward on `Entry and Admission Boundary` (`stdlib argparse`).
-   - **Trust crossings:** None (passes raw filesystem path untouched to `Entry and Admission` so POSIX safety happens in one place).
-   - **Deletion-first invariant:** Separating CLI argument/output formatting from library APIs keeps callers in-process (`agentic-skills`, `MarketData`, `SecurityEvidence`, `funding-data`, `signal-works`) free of CLI process/printing semantics while keeping regular-file validation unified in `Entry and Admission`.
+   - **Trust crossings:** None (forwards unvalidated CLI path to `Entry and Admission` for POSIX `O_NOFOLLOW` verification).
+   - **Deletion-first invariant:** Separating CLI flag/exit handling keeps in-process callers free of CLI I/O assumptions while leaving POSIX safety unified in `Entry and Admission`.
 
-2. **Entry and Admission Boundary** *(owns regular-file safety, bounded no-copy ingestion, Pass-1/Pass-2 sniffing and unwrap, and Hop-1/Hop-2 dispatch)*
-   - **Owned behaviors & decisions:** Enforces atomic regular-file opening (`O_NOFOLLOW | O_NONBLOCK`), checks `S_ISREG` and `st_size <= max_input_bytes` on the open descriptor (`fstat(fd)`) *before* reading any bytes (or validates `len(raw_bytes) <= max_input_bytes` zero-copy when raw bytes are supplied); passes small bounded payloads without extra copies or hands the inode-pinned read-only seekable file stream directly to streaming containers (`bd045912.zip`, streaming XLSX) to stay within `<= 128 MiB` heap; executes Pass-1 Normative Table 1 admission (caps, byte-signature sniffing vs advisory/compression hints, text-backed binary hint rejection, policy-disabled format refusal, `.rar`/`.tar` refusal); unwraps at most one bounded compressed stream (`.gz`, `.bz2`, `.xz`) via `Hardened Container and Markup Security` consuming compression hints while forwarding inner hints into Pass 2; dispatches validated inputs to the four `Format Extractors` without plugin registries; merges Pass-1/Pass-2 provenance (`compression_wrapper_notice`, `hint_mismatch_notice`, `owner_permissions_notice`) with extractor primitives; delegates final `ExtractionFailure` / `Document` classification and `SerializedView` projection to `Outcome Classification, Domain Model, and Projection`; and orchestrates caller-invocable Hop-2 `extract_member(source, artifact_locator, expected_sha256)` across hosts (ZIP/OOXML via `Hardened Container`, PDF `/EmbeddedFiles` via `PDF Extractor`, HTML `<iframe srcdoc>` via `HTML Extractor`, wrapped cleanly by Pass-1 single-stream unwrap when Hop 1 was compressed, followed by centralized `REQ-001-002` size cap and SHA-256 verification).
-   - **Owned information:** Pass-1/Pass-2 admission verdicts, sniffed vs declared format provenance, and compression wrapper diagnostics.
-   - **Interfaces & dependencies:** Provided public Python API (`extract`, `extract_member`); invokes `Hardened Container and Markup Security`, `Format Extractors`, and `Outcome Classification, Domain Model, and Projection`.
-   - **Trust crossings:** **Filesystem-to-Library (`SC-01`)** and **Untrusted Input Bounds (`REQ-001-002`, `REQ-001-003`)**.
-   - **Deletion-first invariant:** Collapsing admission into format extractors would duplicate `O_NOFOLLOW` + `fstat` regular-file opening, size-before-read enforcement, two-pass `.gz` unwrap handling, binary-hint anti-spoofing, and Normative Table 1 policy enforcement across every parser and re-introduce Hop-2 bypasses.
+2. **Entry and Admission Boundary** *(owns POSIX regular-file safety, bounded no-copy ingestion, Pass-1/Pass-2 sniffing & unwrap, `extract_<format>` format gating, and Hop-1/Hop-2 dispatch)*
+   - **Owned behaviors & decisions:**
+     - Opens paths once via POSIX `O_NOFOLLOW | O_NONBLOCK` and checks `S_ISREG` + `st_size <= max_input_bytes` on `fstat(fd)` *before* reading any bytes (or validates `len(raw_bytes) <= max_input_bytes` zero-copy), passing small buffers without copying or passing the inode-pinned seekable descriptor directly into streaming ZIP/XLSX paths to preserve `<= 128 MiB` heap on `bd045912.zip` (`267.57 MB`).
+     - Executes Pass-1 Normative Table 1 admission (`size` caps, byte-signature sniffing, single-stream `.gz`/`.bz2`/`.xz` unwrap via `Hardened Container` consuming compression hints while forwarding inner hints into Pass-2 rejection of nested wrappers, `.rar`/`.tar` refusal).
+     - Enforces identical admission and Pass-1 unwrap on both sniffing `extract()` and direct typed `extract_<format>()` calls: `extract_<format>()` accepts no conflicting `declared_hint`, never cross-dispatches to another format (`extract_pdf` fails closed under Normative Table 1 `typed_target_mismatch` on HTML/404 text/ZIPs), checks exact OOXML package markers (`[Content_Types].xml` / root relationships) to distinguish `.docx`/`.xlsx`/`.pptx` from generic `.zip`, and enforces `allow_standalone_xml` policy in `extract_xml` (`SC-09`). `extract_zip_inventory()` operates on any validated non-encrypted ZIP container (`SC-12`, `SC-13`).
+     - Orchestrates Hop-2 `extract_member(source, artifact_locator, expected_sha256)`: validates regular path + single-layer Hop-1 unwrap if compressed, routes `.zip`/OOXML `embeddings/` reads through `Hardened Container`, PDF `/EmbeddedFiles` through `PDF Adapter`, and HTML `<iframe srcdoc>` through `HTML Adapter`, then verifies `REQ-001-002` size bounds and `expected_sha256` centrally.
+     - Merges Pass-1/Pass-2 provenance with adapter outputs and delegates solely to `Envelope, Outcome Classification, and Projection`.
+   - **Trust crossings:** **Filesystem-to-Library (`SC-01`)** and **Untrusted Bounds & Signature Enforcement (`REQ-001-002`, `REQ-001-003`)**.
+   - **Deletion-first invariant:** Collapsing admission into per-format adapters would replicate `O_NOFOLLOW`/`fstat` size-before-read, two-pass `.gz` unwrapping, wrong-format failure logic, and Hop-2 digest checks across eight entrypoints.
 
-3. **Hardened Container and Markup Security Layer** *(owns ZIP, single-stream compression, Hop-2 ZIP/OOXML member reads, markup byte decoding, XML hardening, and centralized Hop-2 digest checks per `ADR-002`)*
-   - **Owned behaviors & decisions:** Enforces measured streaming decompressed-byte and expansion-ratio caps on single-stream wrappers (`.gz`, `.bz2`, `.xz`) and streaming `stdlib zipfile` reads (refusing forged central-directory sizes without full-archive RAM copies); normalizes ZIP member names rejecting traversal (`..`), absolute/drive prefixes, NUL bytes, symlinks, and case-insensitive collisions; enforces whole-archive encryption rejection (`SC-13`); provides Hop-2 bounded ZIP and OOXML `embeddings/` member extraction plus shared SHA-256 verification and `max_member_bytes` cap checks for all Hop-2 handlers; executes strict 5-step HTML/XHTML byte decoding with UTF-16/32 anti-spoofing and zero `\ufffd` noise (`SC-06`) before calling `lxml.html` (stripping optional leading `<?xml ...?>`, admitting network-off HTML/XHTML public prologs); and constructs hardened `lxml.etree` parsers (`resolve_entities=False`, `load_dtd=False`, `no_network=True`) rejecting any `<!DOCTYPE>` declaration (including comment-padded streamed prologs) in OOXML and standalone XML (`SC-04`).
-   - **Owned information:** Container/markup safety limits, validated ZIP member descriptors, decoded character streams, and encoding/security failure diagnostics.
-   - **Interfaces & dependencies:** Shared internal security service used by `Entry and Admission`, `HTML and iXBRL Extractor`, `OOXML and XML Extractor`, and `Plain Text and ZIP Inventory Extractor`. Zero upstream calls into `Format Extractors` or `Outcome`.
-   - **Trust crossings:** **Untrusted Compressed/Archive/XML Bytes (`SC-02`, `SC-03`, `SC-04`, `SC-06`, `SC-13`, `SC-37`)**.
-   - **Deletion-first invariant:** Eliminating this shared boundary would scatter `zipfile` bomb/path/encryption hardening, XML XXE flags, HTML charset anti-spoofing, and SHA-256 Hop-2 checks across DOCX, XLSX, PPTX, HTML, iXBRL, XML, `.zip`, and PDF/HTML Hop-2 paths.
+3. **Hardened Container and Markup Security Layer** *(owns stateless compression, ZIP, OOXML-ZIP, encoding, XML XXE, and Hop-2 SHA-256 primitives per `ADR-002`)*
+   - **Owned behaviors & decisions:** Streams single-stream decompressors (`.gz`, `.bz2`, `.xz`) and `stdlib zipfile` reads under measured decompressed-byte/expansion-ratio limits without buffering full archives; rejects traversal (`..`), absolute/drive prefixes, NUL bytes, symlinks, and case-insensitive collisions; rejects partially encrypted archives (`SC-13`); provides ZIP central-directory package classification markers + Hop-2 ZIP/OOXML member reads + centralized SHA-256 digest checks; runs 5-step HTML/XHTML byte decoding + UTF-16/32 anti-spoofing without `\ufffd` before `lxml.html` (stripping leading `<?xml ...?>`, network-off prologs); and supplies hardened `lxml.etree` parser / `iterparse` factories (`resolve_entities=False`, `load_dtd=False`, `no_network=True`, prolog `<!DOCTYPE>` rejection). Optionally includes a stateless pure-Python `docProps` core/app XML metadata reader shared without coupling OOXML body traversal.
+   - **Deletion-first invariant:** Eliminating this stateless layer would scatter ZIP bomb/XXE/encoding hardening and SHA-256 Hop-2 checks across every format adapter.
 
-4. **Format Extractors** *(four cohesive direct-dispatch modules returning Wave-1 domain primitives without intermediate DOM wrappers or coupling to Component 5 projection)*
-   - **PDF Extractor (`ADR-001`, `ADR-004`):** Runs `pypdf` (`cryptography`) security and structure preflight strictly before `pypdfium2` — unlocks empty-password owner-permissions PDFs with provenance while failing closed on user passwords (`SC-17`), enforces decoded non-image `/Filter` allowlists and cumulative decoded stream caps while leaving `/Subtype /Image` streams undecoded (`SC-05`), collects `/EmbeddedFiles` descriptors (and extracts `/EmbeddedFiles` bytes on Hop-2 calls returned to `Entry and Admission` for `REQ-001-002` + SHA-256 verification), `/StrikeOut` rectangles, `/CropBox` bounds, and bounded Form-XObject raster/tile metadata (`suppression_summary` vs `omission`), then extracts coordinate-ordered text via `pypdfium2` filtered by `/StrikeOut` and `/CropBox` with zero page rendering or OCR/VLM inference (`ADR-004`).
-   - **HTML and iXBRL Extractor (`ADR-002`, `ADR-003`):** Walks `lxml.html` nodes directly (zero intermediate Python DOM wrappers) across the pre-decoded DOM for all eight static dynamic-HTML patterns (React SSR `$RC` promotion vs ordinary hidden UI chrome and unhydrated loading escalation, 3-way `<noscript>`, open shadow `<template shadowrootmode="open">` vs closed/inert templates, opt-in passive JSON / JSON-LD under `OPD-4`, `<iframe srcdoc>` content detachment vs tracking suppression, pre-rendered DOM caveats, `pdf2htmlEX` base64 bloat stripping and kerning reconstruction), extracts `StructuredFact` iXBRL overlays (scale, sign, fixed-zero, `ix:continuation` stitching, hidden taxonomy isolation), classifies container roles (`article_main` vs chrome landmarks `<footer>`/`<nav>`/`<aside>` vs unclassed standalone regulatory disclaimers) *before* prose flattening so `ADR-003` boilerplate `data-cfemail` XOR decodes deterministically with computed provenance while substantive or ambiguous spans emit `obfuscated_contact` (`partial`), and extracts `<iframe srcdoc>` child payloads on Hop-2 calls returned to `Entry and Admission` for `REQ-001-002` + SHA-256 verification.
-   - **OOXML and XML Extractor (`ADR-002`):** Traverses validated streaming `zipfile` parts directly via hardened `lxml.etree` (zero `python-docx`, `openpyxl`, `python-pptx` wrappers) for DOCX (relationship-bound headers/footers across all parity slots, `w:ins`/`w:del`, `mc:AlternateContent` Choice dedup, nested tables, Hop-1 `EmbeddedArtifact` descriptors for embedded office files), single-pass streaming `lxml.etree.iterparse` for XLSX (formulas + cached values, raw formats, `1900`/serial `60`/`1904` epochs, `visible`/`hidden`/`veryHidden` visibility, comments, `LabelInfo`, trailing blank trimming, `OPD-2` configurable row/cell caps and `budget_limit` gaps), PPTX (visible/hidden slides, display labels, 0-slide masters, groups, speaker notes, native charts + Hop-1 `EmbeddedArtifact` descriptors for detachable `.xlsx` workbooks, paired `svgBlip` consolidation, connector gaps), and policy-permitted standalone XML (`RecordTree`). Actual Hop-2 OOXML embedding byte reads run through `Hardened Container and Markup Security` in Wave 1 rather than duplicating ZIP reads here.
-   - **Plain Text and Archive Inventory Extractor:** Enforces strict UTF-8 decoding with zero `\ufffd` replacement for plain text, and streams central-directory/entry bounds via `Hardened Container` to emit non-recursive flat `.zip` inventories (`DocumentPart` + `EmbeddedArtifact` descriptors paired with unexpanded gaps and zero full-member buffering).
-   - **Deletion-first invariant:** Keeping four direct format modules avoids an intermediate generic parser/DOM registry abstraction (`ADR-002` measured `~40%` Python heap/walk overhead from intermediate HTML DOM objects) while isolating format-specific library coupling (`pypdf`/`pypdfium2` vs `lxml`).
+4. **Independent Format Adapters** *(eight decoupled direct adapters emitting format-native typed payloads + adapter-ordered text segments; zero sibling imports, zero intermediate AST, zero Component 5 coupling)*
+   - **PDF Adapter (`ADR-001`, `ADR-004` -> `PdfDocument`):** Runs `pypdf` (`cryptography`) security preflight strictly before `pypdfium2` — unlocks empty-password owner PDFs vs user-password fail closed (`SC-17`), enforces non-image `/Filter` allowlists & decoded caps leaving `/Subtype /Image` streams undecoded (`SC-05`), collects `/EmbeddedFiles` (serving Hop-2 bytes back to `Entry and Admission`), `/StrikeOut` rects, `/CropBox`, and Form-XObject raster/tile metadata, then extracts multi-column reading order, cross-page logical tables linked across `PageRecord`s (`SC-16`), rotated tables, kerning, and unit qualifiers via `pypdfium2` with zero page rendering or OCR/VLMs (`ADR-004`).
+   - **HTML and iXBRL Adapter (`ADR-002`, `ADR-003` -> `HtmlDocument`):** Walks `lxml.html` nodes directly over decoded DOM across static SSR `$RC` payloads vs unhydrated loading shells (`needs_render`), 3-way `<noscript>`, open vs closed/inert shadow `<template>`, JSON-LD + opt-in passive script JSON (`OPD-4`), `<iframe srcdoc>` (`EmbeddedArtifact` + Hop-2 provider), `browser_rendered_dom` caveats, `pdf2htmlEX` base64 stripping + `PageRecord` pagination (leaving PDF-specific raster fields optional/defaulted) + kerning reconstruction, `StructuredFact` iXBRL overlays (scale, sign, `fixed-zero`, multiple facts per cell, stitched `ix:continuation` chains, isolated `<ix:hidden>`/`<ix:exclude>`), and pre-flattening container classification so boilerplate `data-cfemail` XOR decodes with provenance while substantive or ambiguous spans emit `obfuscated_contact` (`partial`).
+   - **DOCX Adapter (`ADR-002` -> `DocxDocument`):** Walks `word/*.xml` directly via hardened `lxml.etree` for section-scoped headers/footers across all `default`/`first_page`/`even_page` slots (`is_linked_to_previous`, ignoring filename indices), `w:ins`/`w:del` revisions, `mc:AlternateContent` (`Choice`) dedup, nested tables inside table cells, comments/footnotes (dropping `separator` `id=-1, 0`), and Hop-1 `word/embeddings/` `EmbeddedArtifact` descriptors.
+   - **XLSX Adapter (`ADR-002` -> `XlsxWorkbook`):** Streams worksheets and shared strings via single-pass `lxml.etree.iterparse` directly under configurable `OPD-2` row/cell budgets (`budget_limit` `CoverageGap` without buffering millions of unslotted cells upfront), preserving unexecuted formulas + cached values, types, raw formats, `unrendered` basis, leading-zero strings, sentinels, `1900` serial `60`/`1904` epochs, hidden rows/cols, `visible`/`hidden`/`very_hidden` sheet states, cell notes/threaded comments, `LabelInfo.xml` sensitivity governance labels, ignored inflated `<dimension>`, and trimmed trailing blanks.
+   - **PPTX Adapter (`ADR-002` -> `PptxDeck`):** Traverses slides directly via hardened `lxml.etree` for storage order vs `'9'` display labels, `show="0"` hidden slides, 0-slide masters (`allow_empty_static`), flattened `<p:grpSp>` groups, master chrome separation, speaker notes, native chart series/categories + Hop-1 `ppt/embeddings/*.xlsx` descriptors, paired PNG+SVG icon consolidation, `<a:uFill>` color underlines, SmartArt/`<p:cxnSp>`/`<a:custGeom>` topology gaps, and `app.xml`/section staleness telemetry.
+   - **XML Adapter (`ADR-002` -> `XmlDocument`):** Parses policy-permitted standalone XML directly via hardened `lxml.etree` (DOCTYPE rejected) into clean XML node structures (`SC-04`, `SC-09`).
+   - **ZIP Inventory Adapter (`ZipInventory`):** Streams central-directory and entry bounds via `Hardened Container` (`zipfile`) to emit non-recursive flat `.zip` archive summary (`ZipInventory`) referencing single-source `Document.embedded_artifacts` descriptors (`SC-12`, `SC-13`, `SC-37`).
+   - **Plain Text Adapter (`PlainText`):** Enforces strict UTF-8 decoding with zero `\ufffd` replacement and zero ZIP or XML parser dependency (`SC-06(a)`).
+   - **Deletion-first invariant:** Keeping eight independent adapters directly over stateless security primitives (or pure Python for `PlainText`) prevents fixing one format from touching sibling formats while eliminating `~40%` wrapper DOM overhead (`ADR-002`) and universal-AST translation.
 
-5. **Outcome Classification, Domain Model, and Projection** *(owns unified `Document`/`ExtractionFailure` domain types, metadata isolation, Normative Table 2 outcomes, and `SerializedView` spans)*
-   - **Owned behaviors & decisions:** Defines the immutable flat domain types populated by `Entry and Admission` and `Format Extractors`, enforces strict `DocumentMetadata` partitioning (author-declared properties, extractor-computed telemetry including decode provenance and wrapper notices, and governance labels), enforces zero synthetic placeholder body strings (`"[No text extracted]"` forbidden), applies Normative Table 2 centrally (`usable`, `partial`, `needs_ocr`, `needs_render`, or strict `fail_on_unusable` escalation while keeping `.zip` inventories non-failing `partial` and permitted `allow_empty_static` empty decks/HTML `usable`), and projects caller-selected `SerializedView`s (`canonical_structured`, `plain_reading_order`, `markdown`, `primary_article`) mapped to explicit `utf8_bytes` or `unicode_codepoints` source spans excluding synthetic framing (`[Page N]\n`), deleted revisions, and hidden sheets/slides by default with disclosure notes.
-   - **Owned information:** Authoritative domain primitives, centralized outcome-classification decision rules, and span-offset projection rules.
-   - **Interfaces & dependencies:** Invoked strictly by `Entry and Admission` after format/admission primitives or failure diagnostics are collected; holds no dependency on `Format Extractors` or `CLI`.
-   - **Trust crossings:** **Untrusted Declared Metadata vs Computed Telemetry (`REQ-001-013`)** and **Raw Body vs Synthetic Framing (`SC-19`)**.
-   - **Deletion-first invariant:** Centralizing Normative Table 2 classification and `SerializedView` span calculation guarantees uniform `fail_on_unusable`, `allow_empty_static`, non-synthetic body rules, and citation-span exclusion across PDF, HTML, DOCX, XLSX, PPTX, XML, and `.zip` without duplicating classification matrices inside every format extractor.
+5. **Envelope, Outcome Classification, and Projection Boundary** *(owns outer `ExtractionResult` / `Document`, `DocumentMetadata` isolation, Normative Table 2 outcomes, and non-AST `SerializedView` span calculation)*
+   - **Owned behaviors & decisions:** Assembles `Document[FormatPayload]` and `ExtractionFailure` envelopes; enforces `DocumentMetadata` partition isolation (untrusted author properties, computed telemetry including wrapper/`ADR-003`/staleness notices, and governance labels); enforces zero synthetic body strings; applies Normative Table 2 uniformly across sniffing and direct entrypoints; and drives the **non-AST Projection & Span Engine**: adapters render format-appropriate `(text, is_synthetic_framing, view_scope)` flat text segments directly for requested views, and Component 5 assembles clean default disclosures (`w:del` / hidden sheet / hidden slide suppression notices) and computes exact `utf8_bytes` or `unicode_codepoints` source spans excluding `[Page N]\n` synthetic framing (`SC-19(b)`, `SC-38`) without re-creating a universal block AST.
+   - **Deletion-first invariant:** Centralizing Normative Table 2 and UTF-8 byte-span slicing keeps `fail_on_unusable`, `allow_empty_static`, non-synthetic body enforcement, and framing-exclusion guarantees identical across all eight formats without format extractors importing projection logic.
+
+### Non-AST `SerializedView` applicability across payloads
+
+| `FormatPayload` | `canonical_structured` | `plain_reading_order` | `markdown` | `primary_article` |
+|---|---|---|---|---|
+| `PdfDocument` | Reading blocks, tables, and `[Page N]` structural framing (excluded from spans) | Clean Markdown-free text (`StrikeOut` & `/CropBox` excluded) | Structured Markdown headings & tables | Equivalent to clean primary flow (`StrikeOut` excluded) |
+| `HtmlDocument` | Landmarks, tables, SSR/shadow blocks, `pdf2htmlEX` pages | Clean Markdown-free DOM prose & decoded boilerplate chrome | Markdown headings, links, and tables | Filters site chrome (`<nav>`, `<footer>`, `<aside>`, RNS disclaimers) isolating main article |
+| `DocxDocument` | Sections, parity headers/footers, tables, `w:ins` (excludes `w:del` by default + disclosure) | Clean Markdown-free current text (`w:del` suppressed + disclosure) | Markdown sections & tables (`w:del` suppressed) | Clean body & section text without peripheral chrome |
+| `XlsxWorkbook` | Visible sheets/cells/formulas (`hidden`/`very_hidden` suppressed + disclosure notes) | Plain TSV/row-ordered visible sheet values (no Markdown, `OPD-3` formatting) | Markdown tables per visible sheet | Visible non-hidden sheet content |
+| `PptxDeck` | Visible slides, labels, notes, charts (`show="0"` & masters handled per policy + disclosure) | Clean slide text & notes in order (`show="0"` hidden suppressed + disclosure) | Markdown slide sections & tables | Visible slide-authored body content (master boilerplate isolated) |
+| `XmlDocument` | Formatted/canonical element text projection | Plain ordered element text (no Markdown) | Fenced or structured text representation | Equivalent to plain ordered element text |
+| `PlainText` | Normalized UTF-8 text | Normalized UTF-8 text | Plain UTF-8 text | Plain UTF-8 text |
+| `ZipInventory` | Archive role summary + `EmbeddedArtifact` manifest paths/digests | Readable inventory summary listing contained paths & digests | Markdown inventory list | Readable inventory summary |
 
 ### Architectural alternatives evaluated
 
-Tracing a concrete end-to-end case (`report.pdf.gz` -> `267.57 MB` `bd045912.zip` -> Hop-2 `extract_member` -> strict `fail_on_unusable` scan) across candidate structures established why the 5-component direct library architecture was selected:
+Tracing both single-format calls (`funding-data` `extract_pdf`, `deck-builder` `extract_pptx`) and mixed-format calls (`report.pdf.gz` -> `267.57 MB` `bd045912.zip` -> Hop-2 `extract_member` -> strict `fail_on_unusable`) shows why Option C was selected:
 
-| Candidate Architecture | Representative Workflow Behavior (`gz` -> `zip` -> Hop-2 -> Strict Scan) | Burden & Risk Profile | Verdict |
+| Candidate Architecture | Format Fidelity & Maintenance Isolation | Safety & Mixed-Caller Support | Verdict |
 |---|---|---|---|
-| **Unified 5-component in-process library (`ARCH-001`, Selected)** | Atomic `O_NOFOLLOW` + `fstat` size-before-read; streaming `zipfile` + Pass-1->unwrap->Pass-2 boundaries; direct `pypdf`->`pypdfium2` & `lxml` modules; centralized `Entry`->`Outcome` classification & spans | Minimal boundaries; stays `<= 128 MiB` on `bd045912.zip`; zero temp files, subprocesses, or DOM wrappers | **Selected** — owns every `REQ-001-002`..`014` invariant cleanly. |
-| **External CLI / JVM / OCR subprocess orchestration** | Requires spawning child processes (`pdftotext`, `opendataloader`, `tesseract`) and marshaling temp files/IPC across hops | Violates `REQ-001-014` (zero subprocesses), `ADR-001` (`3.16 GiB` JVM/LCMS crashes), and `ADR-004` | **Rejected** — fails offline zero-subprocess & stability rules. |
-| **Independent per-format pipelines (no shared admission/container/outcome layers)** | Duplicates regular-file TOCTOU checks, `.gz`/`.zip` bombs, XXE/charset guards, and `fail_on_unusable` logic in 6 separate pipelines | High security regression surface; replicates the exact 5-repo fragmentation `REQUIREMENTS-001` replaces | **Rejected** — breaks boundary consistency. |
-| **Generic plugin registry + intermediate wrapper DOM (`PdfBackend` ABC, custom `HtmlNode` tree, stateful Hop-2 cache)** | Adds pass-through ABC dispatch, allocates intermediate Python DOM trees (`~40%` HTML slowdown in `ADR-002`), and risks disk/stateful Hop-2 leaks | Indirection without owning distinct invariants; conflicts with `ADR-004` #4 (zero fallback hooks) and `Exclusion #1` | **Rejected** — violates deletion-first simplicity. |
+| **Option C: Shared envelope/security + independent format-native adapters (`ARCH-001`, Selected)** | Zero cross-format AST translation; bug fixes stay inside one adapter (`PptxDeck`, `XlsxWorkbook`, `HtmlDocument`, `PdfDocument`) | Full `O_NOFOLLOW`/`fstat`/ZIP/XXE/unwrap/span parity across `extract()` and direct `extract_<format>()` | **Selected** — balances native fidelity, isolated maintenance, and shared security. |
+| **Option A: Universal `DocumentPart`/`ContentUnit` AST** | Forces PPTX masters/charts, XLSX streaming cells, and HTML landmarks through generic AST translation & back | Shared security works, **but** shared AST couples format changes globally | **Rejected** — avoidable translation complexity and coupling. |
+| **Option B: Independent per-format libraries with no shared envelope or admission** | Zero cross-format AST coupling | Forces mixed-format callers (`MarketData`, `SecurityEvidence`, `tools/doc-extract`) to duplicate `.gz` unwrap, sniffing, `fail_on_unusable`, and spans | **Rejected** — fragments security and envelope behavior. |
+| **External subprocess workers or generic plugin/wrapper DOM layers** | Violates `ADR-001` (`3.16 GiB` JVM crashes) & adds `~40%` wrapper overhead (`ADR-002`) | Breaks `REQ-001-014` (zero subprocesses) & `ADR-004` #4 | **Rejected** — violates simplicity and offline bounds. |
 
 ---
 
 ## Domain ownership and interaction behavior
 
-The unified domain model (`11` conceptual entities) is specified authoritatively in [REQUIREMENTS-001 Domain Concepts](../requirements/requirements-001-document-extraction.md#conceptual-domain-model). Below is the component ownership mapping (Priority 3):
+The conceptual model is defined authoritatively in [REQUIREMENTS-001 Domain Concepts](../requirements/requirements-001-document-extraction.md#conceptual-domain-model). Below is component ownership (Priority 3):
 
-| Domain Concept (`REQUIREMENTS-001`) | Authoring / Producing Component(s) | Enforcing / Projecting Owner | Cross-Component Invariant Owned |
+| Domain Concept (`REQUIREMENTS-001`) | Authoring / Producing Component(s) | Enforcing / Projecting Owner | Key Option C Invariant |
 |---|---|---|---|
-| `ExtractionResult`, `ExtractionFailure` | `Entry and Admission`, `Hardened Container`, `Format Extractors` | `Outcome Classification and Projection` | Terminal failures emit typed code, reason, and available provenance with zero synthetic body text. |
-| `Document` | Assembled from `Entry and Admission` + `Format Extractors` primitives | `Outcome Classification and Projection` | Single-hop immutable root; zero automatic recursion into nested embeddings or ZIP entries. |
-| `DocumentMetadata` | `Entry and Admission` (Pass-1/2 provenance), `Format Extractors` (declared + decode/owner provenance) | `Outcome Classification and Projection` | Strict partition isolating untrusted author properties from computed telemetry and governance labels. |
-| `PageRecord` | `Format Extractors` (`PDF`, `HTML` `pdf2htmlEX`, `PPTX` slides) | `Outcome Classification and Projection` | Physical pagination stays decoupled from logical `DocumentPart`s (`SC-16`). |
-| `DocumentPart` | `Format Extractors` (complete visibility: `visible`, `hidden`, `very_hidden`) | `Outcome Classification and Projection` | Preserves author display labels and visibility states independent of order; hidden parts omitted from default views. |
-| `ContentUnit` | `Format Extractors` (`Text`, `Grid`, `Visual`, `Formula`, `RecordTree`, `ExternalRef`) | `Outcome Classification and Projection` | Unified tables/cells with nested units; deleted revisions and `/StrikeOut` excluded from default clean views. |
-| `ContextAttachment` | `Format Extractors` (headers, footers, footnotes, endnotes, speaker notes, chrome, comments, unit qualifiers) | `Outcome Classification and Projection` | Section/slide/unit relationship parity preserved regardless of internal OOXML part numbering. |
-| `EmbeddedArtifact` | `Format Extractors` (`.zip` entries, OOXML `embeddings/`, PDF `/EmbeddedFiles`, HTML `<iframe srcdoc>`) | `Entry and Admission` + `Hardened Container` (`extract_member`) | Paired with unexpanded gap in Hop 1; bounded SHA-256-verified member bytes retrieved on Hop-2 `extract_member`. |
-| `StructuredFact` | `HTML and iXBRL Extractor` | `Outcome Classification and Projection` | Preserves concept, context, unit, scale, sign polarity, fixed-zero, and stitched continuations cleanly. |
-| `CoverageGap` | `Entry and Admission`, `Format Extractors` | `Outcome Classification and Projection` | Unconditional `omission` for inline body rasters/strikeouts; consolidates repetitive tiles (`suppression_summary`); `obfuscated_contact` on substantive body prose (`ADR-003`). |
-| `SerializedView` | Projected on demand (`canonical_structured`, `plain_reading_order`, `markdown`, `primary_article`) | `Outcome Classification and Projection` | Source spans (`utf8_bytes` or `unicode_codepoints`) exclude synthetic framing (`[Page N]\n`) and never split UTF-8 sequences. |
+| `ExtractionResult`, `ExtractionFailure` | `Entry & Admission`, `Hardened Container`, independent `Format Adapters` | `Envelope, Outcome Classification & Projection` | Typed envelope (`Document[Payload]` or `ExtractionFailure`); zero synthetic body text on failure. |
+| `Document` | Assembled from `Entry & Admission` + one `Format Adapter` | `Envelope, Outcome Classification & Projection` | Single-hop immutable root carrying `outcome`, `metadata`, `payload`, `embedded_artifacts`, `gaps`, `views`. |
+| `DocumentMetadata` | `Entry & Admission` (Pass-1/2 provenance), `Format Adapters` (declared + decode/owner provenance) | `Envelope, Outcome Classification & Projection` | Untrusted declared metadata strictly separated from computed telemetry and governance labels. |
+| `FormatPayload` (`8`-variant union) | Matching independent `Format Adapter` | `Format Adapter` + typed `Entry` signature guard | `PdfDocument`, `HtmlDocument`, `DocxDocument`, `XlsxWorkbook`, `PptxDeck`, `XmlDocument`, `PlainText`, or `ZipInventory`; checked exhaustively (`mypy`). |
+| `PageRecord` | `PDF Adapter` and `HTML Adapter` (`pdf2htmlEX`) | `Envelope, Outcome Classification & Projection` | Physical pagination decoupled from logical cross-page tables (`SC-16`). |
+| `StructuredFact` | `HTML and iXBRL Adapter` (`HtmlDocument`) | `Envelope, Outcome Classification & Projection` | Preserves scale, sign polarity, `fixed-zero`, multiple facts/cell, `ix:continuation` chains, isolated hidden/excluded subtrees. |
+| `EmbeddedArtifact` | Independent `Format Adapters` (`PDF`, `HTML`, `DOCX`, `PPTX`, `ZIP Inventory`) (single list on `Document.embedded_artifacts`) | `Entry & Admission` + `Hardened Container` (`extract_member`) | Single source of truth for pullable `.zip`, OOXML, PDF, and `srcdoc` children + SHA-256 digests (`SC-37`). |
+| `CoverageGap` | `Entry & Admission`, independent `Format Adapters` | `Envelope, Outcome Classification & Projection` | Unconditional `omission` gaps for inline rasters/`StrikeOut`; consolidates tiles (`suppression_summary`); `obfuscated_contact` on substantive prose (`ADR-003`). |
+| `SerializedView` | Adapter-rendered text segments | `Projection & Span Engine` (`Outcome`) | Non-AST span projection (`utf8_bytes` / `unicode_codepoints`) excluding synthetic framing (`[Page N]\n`). |
 
-### Single-stream unwrap, two-hop caller pull, and strict PDF execution order
+### Dual entrypoints, two-hop caller pull, and strict PDF execution order
 
-For Priority 4 end-to-end branching (Pass-1 Normative Table 1 admission, single-stream `.gz`/`.bz2`/`.xz` unwrap blocking nested wrappers, Pass-2 inner admission, and Normative Table 2 classification), `ARCH-001` directly reuses the normative flowchart in [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md#conceptual-domain-model) without duplicating it.
+For Priority 4 end-to-end admission branching (Pass-1 Normative Table 1 admission, single-stream `.gz`/`.bz2`/`.xz` unwrap blocking nested compression, Pass-2 admission across `extract()` and `extract_<format>()`, and Normative Table 2 outcome classification), `ARCH-001` directly reuses the normative flowchart in [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md#conceptual-domain-model).
 
 Two interaction sequences depend strictly on execution order (Priority 5):
 
-1. **Two-hop caller-pull and strict failure sequence (`SC-10`, `SC-11`, `SC-37`):** Validates `fstat(fd)` size bounds before reading, merges Pass-1/Pass-2 provenance with extractor primitives in `Entry and Admission`, routes every Pass-1, unwrap, security, extractor, or `fail_on_unusable` rejection cleanly through `Outcome` as `ExtractionFailure`, and partitions Hop-2 `extract_member` across host families before centralized SHA-256 + bound checks.
+1. **Unified & direct extraction, non-AST projection, and Hop-2 sequence (`SC-07`, `SC-10`, `SC-11`, `SC-37`):** Covers both `extract()` and direct typed `extract_<format>()`, enforces `fstat` size-before-read and format-signature matching before payload build, merges provenance with adapter text segments inside `Outcome & Projection`, handles all failure branches cleanly, and dispatches Hop-2 `extract_member()` by host container before centralized SHA-256 verification.
 
 ```mermaid
 sequenceDiagram
     participant C as Caller
     participant EA as Entry and Admission
     participant SEC as Hardened Container and Security
-    participant FE as Format Extractor
-    participant OUT as Outcome and Projection
+    participant FA as Independent Format Adapter
+    participant OUT as Envelope and Projection
 
-    C->>EA: extract(source, hint, policy)
+    C->>EA: extract(source, hint, policy, views) or extract_<format>(source, policy, views)
     EA->>EA: Atomic O_NOFOLLOW + fstat size check (zero-copy bytes / inode-pinned stream)
-    alt Pass-1 unsafe, oversized, locked, disallowed, text-binary mismatch, or unsupported archive
-        EA->>OUT: Pass-1 rejection reason + hint provenance
+    alt Pass-1 unsafe, oversized, locked, disallowed, text-binary mismatch, target mismatch, or unsupported archive
+        EA->>OUT: Pass-1 rejection reason + provenance
         OUT-->>EA: ExtractionFailure (zero synthetic body)
     else Pass-1 wrapped (.gz / .bz2 / .xz) or admitted directly
         opt Single-stream wrapper (.gz / .bz2 / .xz)
@@ -169,29 +189,29 @@ sequenceDiagram
                 OUT-->>EA: ExtractionFailure
             else Inner stream valid
                 SEC-->>EA: Bounded inner stream + compression_wrapper_notice
-                EA->>EA: Pass-2 Normative Table 1 check (reject nested compression)
+                EA->>EA: Pass-2 Normative Table 1 check (reject nested wrap or typed_target_mismatch)
             end
         end
-        alt Pass-2 rejected (nested wrapper, bomb, disallowed, mismatch)
+        alt Pass-2 rejected (nested wrap, bomb, disallowed, typed_target_mismatch)
             EA->>OUT: Pass-2 rejection + merged provenance
             OUT-->>EA: ExtractionFailure
-        else Admitted stream + inner hints
-            EA->>FE: Dispatch verified stream and merged hints
+        else Admitted stream + target format verified
+            EA->>FA: Dispatch directly to matching Format Adapter
             opt Archive, OOXML, XML, or HTML security parse
-                FE->>SEC: Streaming ZIP / hardened lxml.etree / strict byte decode
-                SEC-->>FE: Validated streams or security failure
+                FA->>SEC: Streaming ZIP / hardened lxml.etree / strict byte decode
+                SEC-->>FA: Safe streams or security failure
             end
-            alt Extractor security or parse failure
-                FE-->>EA: Typed failure diagnostic + available provenance
+            alt Adapter security, package-marker, or parse failure
+                FA-->>EA: Typed failure diagnostic + available provenance
                 EA->>OUT: Build terminal ExtractionFailure
                 OUT-->>EA: ExtractionFailure
-            else Extractor succeeded
-                FE-->>EA: Primitives + EmbeddedArtifacts (SHA-256) + unexpanded gaps + extractor provenance
-                EA->>OUT: Merge Pass-1/2 + extractor provenance, evaluate Normative Table 2
+            else Adapter succeeded
+                FA-->>EA: Native Payload + EmbeddedArtifacts (SHA-256) + gaps + ordered view text segments
+                EA->>OUT: Merge Pass-1/2 provenance, evaluate Normative Table 2, compute framing-free spans
                 alt Unusable under fail_on_unusable
                     OUT-->>EA: ExtractionFailure (zero synthetic body)
                 else Admitted (usable, partial, needs_ocr, needs_render)
-                    OUT-->>EA: Document + requested SerializedView (Framing excluded from spans)
+                    OUT-->>EA: Document[FormatPayload] + requested SerializedViews
                 end
             end
         end
@@ -205,11 +225,11 @@ sequenceDiagram
             EA->>SEC: Stream entry under REQ-001-002 path and size caps
             SEC-->>EA: Bounded member bytes (or security failure)
         else PDF /EmbeddedFiles locator
-            EA->>FE: PDF Extractor reads attachment stream via pypdf preflight
-            FE-->>EA: Bounded attachment bytes (or access/filter failure)
+            EA->>FA: PDF Adapter reads attachment stream via pypdf preflight
+            FA-->>EA: Bounded attachment bytes (or access/filter failure)
         else HTML iframe srcdoc locator
-            EA->>FE: HTML Extractor decodes and resolves srcdoc payload
-            FE-->>EA: Bounded srcdoc bytes (or decode failure)
+            EA->>FA: HTML Adapter decodes and resolves srcdoc payload
+            FA-->>EA: Bounded srcdoc bytes (or decode failure)
         end
         EA->>SEC: Verify member byte cap and expected_sha256 digest
         SEC-->>EA: Digest verified bytes or ExtractionFailure
@@ -217,12 +237,12 @@ sequenceDiagram
     end
 ```
 
-2. **PDF preflight-before-extract and non-decompression order (`ADR-001`, `ADR-004`, `SC-05`, `SC-17`):** Enforces `pypdf` (`cryptography`) access, filter, decoded stream cap, `/StrikeOut`, `/CropBox`, and undecoded image-XObject inspection *before* `pypdfium2` extracts digital text, returning typed failure diagnostics or extracted domain primitives cleanly back to `Entry and Admission` with zero rendering or OCR/VLM execution.
+2. **PDF preflight-before-extract and non-decompression order (`ADR-001`, `ADR-004`, `SC-05`, `SC-17`):** Runs identical preflight security (`pypdf` + `cryptography`) before `pypdfium2` on both `extract()` and `extract_pdf()`, keeping `/Subtype /Image` pixel streams undecoded (`SC-05`) and invoking zero rendering/OCR (`ADR-004`).
 
 ```mermaid
 sequenceDiagram
     participant EA as Entry and Admission
-    participant PDF as PDF Extractor
+    participant PDF as PDF Adapter
     participant PYPDF as pypdf + cryptography Preflight
     participant PDFIUM as pypdfium2 Engine
 
@@ -241,7 +261,7 @@ sequenceDiagram
             PYPDF-->>PDF: Preflight annotations and structural coverage
             PDF->>PDFIUM: 4. Extract character/coordinate text (zero page rendering, zero OCR/VLMs)
             PDFIUM-->>PDF: Digital spans filtered by /StrikeOut and /CropBox
-            PDF-->>EA: Units, PageRecords, EmbeddedArtifacts, CoverageGaps, owner_permissions_notice
+            PDF-->>EA: PdfDocument + EmbeddedArtifacts + CoverageGaps + view segments + owner_permissions_notice
         end
     end
 ```
@@ -250,18 +270,18 @@ sequenceDiagram
 
 ## Runtime placement, trust boundaries, and model accounting
 
-- **Runtime placement:** All five components run in-process inside the caller's Python runtime (`requires-python >= 3.11`) or short-lived single-invocation CLI process. Large `.zip` archives and `XLSX` worksheets stream from the inode-pinned file handle via `zipfile` and `lxml.etree.iterparse` (`OPD-2`) without copying `267 MB` archives into Python heap (`<= 128 MiB` budget), with zero daemon servers, zero child subprocesses (`REQ-001-014`), zero persistent storage/databases/caches (`Exclusion #1`), and zero stateful Hop-2 temporary files.
+- **Runtime placement:** All components run inside the caller's Python process (`requires-python >= 3.11`) or short-lived single-invocation CLI process. Large `.zip` archives and `XLSX` worksheets stream from the inode-pinned file descriptor via `zipfile` and `lxml.etree.iterparse` (`OPD-2`) staying well within `<= 128 MiB` heap on `bd045912.zip` (`267.57 MB`) with zero servers, zero subprocesses (`REQ-001-014`), zero persistent storage/caches (`Exclusion #1`), and zero Hop-2 temp files.
 - **Explicit model coverage accounting (`models.md` Priorities 1–9):**
-  - Included or reused: Priority 2 (`C4Context`), Priority 1 (acyclic Component `flowchart`), Priority 3 (11-concept Domain-to-Component ownership mapping reusing `REQUIREMENTS-001`'s `classDiagram`), Priority 4 (reusing `REQUIREMENTS-001`'s Normative Pass-1/Pass-2 `flowchart`), Priority 5 (2 order-critical `sequenceDiagram`s), Priority 8 (reusing `REQUIREMENTS-001` Normative Tables 1 & 2).
-  - Justifiably omitted (`n/a`): Priority 6 (`stateDiagram-v2` — calls and Hop-2 `extract_member` are stateless single-shot operations with no persisted session lifecycle), Priority 7 (`C4Deployment` — embedded library/CLI running in caller host with zero subprocesses or network nodes), and Priority 9 (`timeline` — offline batch extraction with no protocol deadline state machine).
+  - Included or reused: Priority 2 (`C4Context`), Priority 1 (acyclic Component `flowchart`), Priority 3 (Option C Envelope + 8-Payload mapping reusing `REQUIREMENTS-001`'s `classDiagram`), Priority 4 (reusing `REQUIREMENTS-001`'s Pass-1/Pass-2 `flowchart`), Priority 5 (2 order-critical `sequenceDiagram`s), Priority 8 (reusing `REQUIREMENTS-001` Normative Tables 1 & 2).
+  - Justifiably omitted (`n/a`): Priority 6 (`stateDiagram-v2` — stateless single-shot extraction and Hop-2 member reads), Priority 7 (`C4Deployment` — single-process embedded library/CLI), Priority 9 (`timeline` — offline deterministic batch execution).
 
 ### Core trust boundaries
 
-1. **Filesystem and size-cap atomic boundary (`Entry and Admission`):** Opens paths once via POSIX `O_NOFOLLOW | O_NONBLOCK` and verifies `S_ISREG` plus `st_size <= max_input_bytes` via `fstat(fd)` *before* reading, keeps raw `bytes` zero-copy after `len <= max_input_bytes`, and uses the inode-pinned descriptor or immutable stream across `pypdf`/`pypdfium2` and streaming containers so swaps or oversized files never cause TOCTOU or unbounded allocation.
-2. **Container, encoding & XML parser boundary (`Hardened Container and Markup Security`):** Enforces real streaming decompressed byte/ratio bounds, ZIP entry path/symlink/collision rejection, archive-wide encryption failure, centralized Hop-2 SHA-256 verification, strict pre-parse HTML decoding without `\ufffd`/UTF-16 spoofing, and DTD/XXE prevention (`<!DOCTYPE>` blocked in OOXML/XML; network-off public prologs admitted in HTML/XHTML).
-3. **PDF stream & non-decompression boundary (`PDF Extractor`):** Keeps image XObject streams undecoded during preflight (`SC-05`), unlocks owner-only PDFs cleanly, excludes `/StrikeOut` and off-`/CropBox` text, and forbids any page rendering or OCR/VLM execution (`ADR-004`).
-4. **HTML container-role & fail-safe boundary (`HTML and iXBRL Extractor`):** Separates semantic chrome (`<footer>`, `<nav>`, `<aside>`) and standalone regulatory distribution attribution disclaimers (`ADR-003`) from substantive prose/tables *before* prose serialization, failing safe to undecoded `obfuscated_contact` (`partial`) whenever classification or hex decoding is ambiguous.
-5. **Metadata & projection span boundary (`Outcome Classification, Domain Model, and Projection`):** Untrusted author metadata never overwrites computed telemetry (`DocumentMetadata`), deleted revisions and hidden parts remain excluded from clean default projections with disclosure notices, and synthetic framing stays strictly outside UTF-8 source-content span offsets.
+1. **Filesystem, size-cap, and format-signature boundary (`Entry and Admission`):** Opens paths atomically via `O_NOFOLLOW | O_NONBLOCK`, enforces `S_ISREG` and `st_size <= max_input_bytes` via `fstat(fd)` *before* reading, keeps raw `bytes` zero-copy, enforces Pass-1 1-layer unwrap on both `extract()` and `extract_<format>()`, and rejects mismatched format bytes on direct calls (`SC-07`, `SC-08`).
+2. **Container, encoding & XML parser boundary (`Hardened Container and Markup Security`):** Enforces streaming decompressed byte/ratio bounds, ZIP entry path/symlink/collision rejection, archive-wide encryption failure, centralized Hop-2 SHA-256 digest checks, strict 5-step HTML decoding without `\ufffd`/UTF-16 spoofing, and DTD/XXE prevention (`<!DOCTYPE>` blocked in OOXML/XML; network-off prologs admitted in HTML/XHTML).
+3. **PDF stream & non-decompression boundary (`PDF Adapter`):** Keeps image XObject streams undecoded during preflight (`SC-05`), excludes `/StrikeOut` and off-`/CropBox` text, and forbids rendering or OCR/VLM execution (`ADR-004`).
+4. **HTML container-role & fail-safe boundary (`HTML and iXBRL Adapter`):** Separates semantic chrome and standalone regulatory attribution disclaimers (`ADR-003`) from substantive prose/tables *before* prose flattening, failing safe to undecoded `obfuscated_contact` (`partial`) whenever ambiguous.
+5. **Metadata & span-offset boundary (`Envelope, Outcome Classification, and Projection`):** Untrusted declared metadata never overwrites computed telemetry (`DocumentMetadata`), deleted revisions and hidden parts remain omitted from default projections with disclosures, and synthetic framing stays strictly outside UTF-8 source-content span offsets.
 
 ---
 
@@ -272,15 +292,15 @@ sequenceDiagram
 | `pypdf` + `cryptography` | PDF security/structure preflight: AES-256/RC4 access, filter allowlists, undecoded image scan, `/StrikeOut`, `/CropBox`, `/EmbeddedFiles`, Form-XObject metadata | [ADR-001](../decisions/adr-001-pdf-extraction-stack.md) | `accepted` | Plain `pypdf` text extraction (`109/114` checks, `/CropBox` & StrikeOut failures); `PyMuPDF` (`AGPL-3.0`) |
 | `pypdfium2` | Post-preflight digital PDF text & coordinate extraction; zero page rendering or OCR | [ADR-001](../decisions/adr-001-pdf-extraction-stack.md), [ADR-004](../decisions/adr-004-pdf-visual-omission-triage-policy.md) | `accepted` | `pdftotext` (`GPL-2.0`/subprocess), `kreuzberg`, `opendataloader-pdf` (JVM crashes), `pdfplumber`, `pdfminer.six`, `pymupdf4llm`, `markitdown`, `docling`, OCR/VLMs (`ocrmac`, `docling-layout-heron`, `RapidOCR`, `tesseract`, MLX VLMs) |
 | `lxml` (`lxml.html`) | Pre-decoded HTML/XHTML/iXBRL DOM traversal (static dynamic-HTML patterns, SSR, shadow DOM, `iframe srcdoc`, iXBRL facts) | [ADR-002](../decisions/adr-002-html-and-ooxml-parsing-stack.md) | `accepted` | `selectolax`, `resiliparse`, `beautifulsoup4`, `markdownify`, `html5lib`, `justhtml`, `trafilatura`, `readability-lxml`, `markitdown`, `kreuzberg` |
-| `lxml` (`lxml.etree` + `iterparse`) | Hardened OOXML (`DOCX`, `PPTX`), standalone XML, and single-pass streaming `XLSX` parser (XXE/DTD/network off) | [ADR-002](../decisions/adr-002-html-and-ooxml-parsing-stack.md) | `accepted` | `python-docx`, `openpyxl`, `python-calamine`, `python-pptx`, `mammoth`, `markitdown`, `kreuzberg` |
-| Python stdlib (`zipfile`, `gzip`, `bz2`, `lzma`, POSIX `os`/`stat`, `argparse`) | Single-stream unwrap, hardened streaming ZIP checks, flat `.zip` inventory, Hop-2 ZIP/OOXML reads, SHA-256 checks, regular-file safety, thin CLI | [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md), [ADR-002](../decisions/adr-002-html-and-ooxml-parsing-stack.md) | `accepted` | External `.rar`/`.tar` binaries; stateful temp caches; `[cli]` corpus cache in bootstrap `README.md` |
+| `lxml` (`lxml.etree` + `iterparse`) | Hardened direct parsers for independent DOCX, PPTX, standalone XML, and single-pass streaming XLSX adapters (XXE/DTD/network off) | [ADR-002](../decisions/adr-002-html-and-ooxml-parsing-stack.md) | `accepted` | `python-docx`, `openpyxl`, `python-calamine`, `python-pptx`, `mammoth`, `markitdown`, `kreuzberg` |
+| Python stdlib (`zipfile`, `gzip`, `bz2`, `lzma`, POSIX `os`/`stat`, `argparse`) | Single-stream unwrap, hardened streaming ZIP checks, flat `.zip` inventory, Hop-2 ZIP/OOXML reads, SHA-256 verification, regular-file safety, thin CLI | [REQUIREMENTS-001](../requirements/requirements-001-document-extraction.md), [ADR-002](../decisions/adr-002-html-and-ooxml-parsing-stack.md) | `accepted` | External `.rar`/`.tar` binaries; stateful temp caches; `[cli]` corpus cache in bootstrap `README.md` |
 | Pure-Python `data-cfemail` XOR codec | Boilerplate-scoped Cloudflare contact decode (semantic chrome landmarks + standalone regulatory disclaimers) with fail-safe omission | [ADR-003](../decisions/adr-003-html-contact-obfuscation-policy.md) | `accepted` | Global `data-cfemail` decode (breaks `TF-68`); uniform gap-only across NSM disclaimers |
 
 ### Open downstream design parameters (`docs/designs/`)
 
-- **`OPD-2` numeric limits:** Exact default spreadsheet row/cell truncation budgets and opt-in streaming thresholds (dependency `lxml.etree.iterparse` over `zipfile` streams is settled in `ADR-002`).
+- **`OPD-2` numeric limits:** Exact default spreadsheet row/cell truncation budgets and opt-in streaming thresholds on `XlsxWorkbook` (dependency `lxml.etree.iterparse` over `zipfile` streams is settled in `ADR-002`).
 - **`OPD-3` projection defaults:** Default plain-text table layout formatting, default `utf8_bytes` vs `unicode_codepoints` span coordinate basis, and numeric chrome-filtering thresholds for `primary_article`.
-- **`OPD-4` framework script JSON:** Allowlisted opt-in script JSON payload types beyond JSON-LD, byte caps, and `DocumentMetadata` vs `RecordTree` field mapping.
+- **`OPD-4` framework script JSON:** Allowlisted opt-in script JSON payload types beyond JSON-LD, byte caps, and `DocumentMetadata` vs `HtmlDocument.passive_scripts` field mapping.
 - **Format-level design mechanics:** Exact `64 MiB`/`2,000,000`-byte/`<= 2px`/tile numeric heuristics noted in `ADR-001` benchmarks, `ADR-003` DOM disclaimer-matching predicates and `DocumentMetadata` decode provenance field names, and unified `EmbeddedArtifact` locator representation across `.zip`, OOXML embeddings, PDF `/EmbeddedFiles`, and HTML `iframe srcdoc`.
 - **Verification & bootstrap alignment deferred from `REQUIREMENTS-001`/`ADR-004`:** Updating `tests/evaluation/catalog_real_world.py`'s `14` pre-alignment `TD-1-PDF` `expected_outcome="usable"` entries (`evaluation-suite.md` `OPD-1` note) alongside design/implementation, and replacing bootstrap `README.md`/`src/doc_extract/cli.py` placeholders upon design acceptance (`Explicit Exclusion #5`).
 
@@ -290,8 +310,8 @@ sequenceDiagram
 
 Downstream technical design and implementation follow strict authority-first dependency ordering:
 
-1. **Wave 1 — Core domain, admission, security & outcome foundation (prerequisite for all extractors):** Finalize shared Wave-1 domain primitives (`Document`, `ExtractionFailure`, `DocumentMetadata`, `PageRecord`, `DocumentPart`, `ContentUnit`, `ContextAttachment`, `EmbeddedArtifact`, `StructuredFact`, `CoverageGap`, `SerializedView`), `Entry and Admission Boundary` (`O_NOFOLLOW` + `fstat` size-before-read, Pass-1/Pass-2 Normative Table 1, Hop-2 orchestration), `Hardened Container and Markup Security Layer` (including `.zip`/OOXML `embeddings/` Hop-2 extraction and shared SHA-256 + bound verification), and centralized Normative Table 2 classification.
-2. **Wave 2 — Independent format extractors (depend strictly on Wave 1 domain primitives and shared security only; zero cross-extractor or Wave-3 imports):** Implement PDF Extractor (`pypdf` preflight -> `pypdfium2`, plus `/EmbeddedFiles` Hop-2 provider), HTML/iXBRL Extractor (`lxml.html` + `ADR-003`, plus `iframe srcdoc` Hop-2 provider), OOXML/XML Extractor (`lxml.etree` + streaming XLSX `iterparse` generating Hop-1 embedding descriptors for Wave-1 Hop-2 reads), and Plain-Text/ZIP Inventory Extractor in any order against `TD-1`..`TD-6`.
-3. **Wave 3 — Projections, CLI & repository alignment:** Finalize `SerializedView` projectors (`OPD-3`, framing-free UTF-8 spans), wire `Thin CLI Adapter` over Wave-1 `extract`, update bootstrap `README.md` / `AGENTS.md` (`Explicit Exclusion #5`), and align the `14` `TD-1-PDF` `catalog_real_world.py` / `evaluation-suite.md` outcomes tracked in `ADR-004`.
+1. **Wave 1 — Shared envelope, ingress security, Hop-2 ZIP/OOXML & span projection:** Finalize shared typed contracts (`Document[FormatPayload]`, `ExtractionFailure`, `DocumentMetadata`, `PageRecord` with optional PDF-specific raster fields for `pdf2htmlEX` compatibility, `EmbeddedArtifact`, `CoverageGap`, `SerializedView`), `Entry and Admission` (`O_NOFOLLOW` + `fstat`, Pass-1/Pass-2 Normative Table 1 including `typed_target_mismatch`, both `extract()` and direct `extract_<format>()` signature enforcement, Hop-2 orchestration), `Hardened Container and Markup Security Layer` (including `.zip`/OOXML `embeddings/` Hop-2 reads and centralized SHA-256 verification), Normative Table 2 classifier, and framing-free Span Engine.
+2. **Wave 2 — Eight independent format adapters (depend strictly on Wave 1 only; zero cross-adapter or Wave-3 imports):** Implement PDF Adapter (`pypdf` -> `pypdfium2` + `/EmbeddedFiles` Hop-2 provider), HTML/iXBRL Adapter (`lxml.html` + `ADR-003` + `iframe srcdoc` Hop-2 provider + shared `PageRecord`), DOCX Adapter, XLSX Adapter (`iterparse`), PPTX Adapter, XML Adapter, ZIP Inventory Adapter, and Plain Text Adapter independently in any order against `TD-1`..`TD-6`.
+3. **Wave 3 — CLI wiring & repository alignment:** Wire `Thin CLI Adapter` over Wave-1 `extract` / `extract_<format>`, update bootstrap `README.md` / `AGENTS.md` (`Explicit Exclusion #5`), and align the `14` `TD-1-PDF` `catalog_real_world.py` / `evaluation-suite.md` outcomes tracked in `ADR-004`.
 
-**Architectural verification obligations:** Every downstream design and implementation milestone must verify acyclic module dependencies matching the component DAG above, zero un-ADR'd main dependencies, strict preservation of `Explicit Exclusions #1`–`#5` (no corpus caches, subprocesses, rendering, OCR, auto-recursion, or visual-triage hooks), and full four-layer diagram checks (semantic fidelity, `check_mermaid.py --acyclic` + `check_artifact.py --cross-check`, Layer 3 visual inspection, and target Markdown rendering).
+**Architectural verification obligations:** Verify acyclic module dependencies matching the component DAG (specifically zero dependencies among the eight Wave-2 format adapters), strict discriminated-union typing (`mypy` `strict = true`, `disallow_any_explicit = true`, `exhaustive-match`), zero un-ADR'd main dependencies, strict preservation of `Explicit Exclusions #1`–`#5`, and full four-layer diagram verification.

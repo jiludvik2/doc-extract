@@ -36,10 +36,10 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 ## 2. Format Sniffing, Access State, Compression, and Archives
 
-- **SC-07 (`Verifies: REQ-001-003`). Binary vs HTML hint mismatch admission and disagreement telemetry.**
-  - *Given:* `e93c247b...html` whose bytes begin with `%PDF-`, and `aib-original.pdf` containing WAF HTML bytes disguised with a `.pdf` hint.
-  - *When:* `doc-extract` sniffs leading magic signatures past whitespace, comments, or BOMs via Normative Table 1.
-  - *Then:* Both dispatch according to sniffed bytes (`extract_pdf` and HTML extraction) and record explicit `hint_mismatch_notice` inside `DocumentMetadata` computed provenance.
+- **SC-07 (`Verifies: REQ-001-003`). Binary vs HTML hint mismatch admission and direct `extract_<format>()` fail-closed rejection.**
+  - *Given:* `e93c247b...html` whose bytes begin with `%PDF-`, and `aib-original.pdf` containing WAF HTML bytes disguised with a `.pdf` hint, plus a plain `.zip` passed directly to `extract_docx()`.
+  - *When:* Evaluated through Normative Table 1 via sniffing `extract()` vs direct typed `extract_<format>()` calls.
+  - *Then:* Sniffing `extract()` dispatches `e93c247b...html` to the PDF adapter and `aib-original.pdf` to the HTML adapter with `hint_mismatch_notice` in `DocumentMetadata` computed provenance, whereas direct `extract_pdf(aib-original.pdf)`, `extract_html(e93c247b...html)`, and `extract_docx(plain.zip)` classify as `typed_target_mismatch` (`typed_format_mismatch_failure`) and fail closed as `ExtractionFailure`.
 
 - **SC-08 (`Verifies: REQ-001-003`). Binary container hints backed by plain-text error pages.**
   - *Given:* Raw UTF-8 ASCII text `b"404 Not Found"` or `"Access Denied"` delivered with `declared_hint` set to PDF, DOCX, PPTX, XLSX, ZIP, or gzip (`incompatible_text_for_binary_hint`).
@@ -47,19 +47,19 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
   - *Then:* `doc-extract` rejects the payload fail-closed (`reject_signature_mismatch`) rather than returning HTTP error prose as an extracted PDF (`SecurityEvidence`).
 
 - **SC-09 (`Verifies: REQ-001-003`). Policy-disallowed formats including legacy binaries, macros, and disabled raw XML.**
-  - *Given:* Legacy binary Word files (`.doc`, 34 files observed in NSM), macro-enabled office containers (`.docm`, `.pptm`, `.xlsm`), or standalone `<ExtractivesReport>` raw XML delivered with `application/octet-stream` when the caller disables standalone XML (`disallowed_by_policy`).
+  - *Given:* Legacy binary Word files (`.doc`, 34 files observed in NSM), macro-enabled office containers (`.docm`, `.pptm`, `.xlsm`), or standalone `<ExtractivesReport>` raw XML called via `extract()` (with `application/octet-stream`) or directly via `extract_xml()` when the caller disables standalone XML (`disallowed_by_policy`).
   - *When:* Evaluated through Normative Table 1 (`disallowed_by_policy`).
   - *Then:* All fail closed deterministically with `reject_disallowed_format`.
 
-- **SC-10 (`Verifies: REQ-001-003`, `REQ-001-004`). Single-stream `.gz` unwrap with matching hint and inner owner-locked PDF.**
-  - *Given:* (a) Gzipped extensionless HTML blobs (`55` of `415` sampled `MarketData` Bronze files starting with `\x1f\x8b`) with absent or `.gz` hints, and (b) a `.gz`-wrapped PDF carrying only owner permissions restrictions (`report.pdf.gz`).
+- **SC-10 (`Verifies: REQ-001-003`, `REQ-001-004`). Single-stream `.gz` unwrap across `extract()` and direct `extract_<format>()` calls.**
+  - *Given:* (a) Gzipped extensionless HTML blobs (`55` of `415` sampled `MarketData` Bronze files starting with `\x1f\x8b`) called via `extract()` (with absent/`.gz` hint) or directly via `extract_html()`, (b) a `.gz`-wrapped owner-permissions PDF (`report.pdf.gz`) called via `extract()` or `extract_pdf()`, and (c) `report.pdf.gz` passed to `extract_html()`.
   - *When:* Normative Table 1 Pass 1 unwraps one bounded layer (`REQ-001-002` caps), consumes the `.gz` wrapper hint, and routes the unwrapped stream into Pass 2.
-  - *Then:* Both succeed cleanly without spurious outer-extension mismatch warnings, returning extracted content with both `compression_wrapper_notice` and (for (b)) `owner_permissions_notice` in `DocumentMetadata` computed telemetry.
+  - *Then:* Cases (a) and (b) succeed cleanly without spurious outer-extension mismatch warnings, returning extracted content with `compression_wrapper_notice` and (for (b)) `owner_permissions_notice` in `DocumentMetadata` computed telemetry, while case (c) fails closed at Pass 2 as `typed_target_mismatch` (`ExtractionFailure`).
 
 - **SC-11 (`Verifies: REQ-001-004`). Single-stream `.gz` failure boundaries across Pass 2.**
-  - *Given:* Four malformed or disallowed wrapped inputs: `.gz` containing a second `.gz` layer (`nested.html.gz.gz`), a gzip bomb exceeding the decompressed limit, a gzip-wrapped `.rar` (`archive.rar.gz`), and a gzip-wrapped `.tar` (`bundle.tar.gz`).
+  - *Given:* Four malformed or disallowed wrapped inputs: `.gz` containing a second `.gz` layer (`nested.html.gz.gz`), a gzip bomb exceeding the decompressed limit, a gzip-wrapped `.rar` (`archive.rar.gz`), and a gzip-wrapped `.tar` (`bundle.tar.gz`), invoked via either `extract()` or direct `extract_<format>()`.
   - *When:* Pass 1 unwraps at most one bounded layer and Pass 2 validates the inner payload.
-  - *Then:* Nested gzip and bombs fail closed immediately without chaining decompression loops, while `.rar.gz` and `.tar.gz` route cleanly through Pass 2 to the typed `unsupported_archive` failure.
+  - *Then:* Nested gzip and bombs fail closed immediately without chaining decompression loops, while `.rar.gz` and `.tar.gz` route cleanly through Pass 2 to the typed `unsupported_archive` failure (`ExtractionFailure`).
 
 - **SC-12 (`Verifies: REQ-001-004`, `REQ-001-011`, `REQ-001-012`). Flat single-hop `.zip` inventory for general and ESEF archives.**
   - *Given:* Both a general multi-file `.zip` containing a PDF plus HTML notice and an ESEF archive (`39d14aa8...zip` among 410 NSM ZIPs) bundling `META-INF/`, taxonomy schemas, canonical `reports/...-T01.html`, and duplicate `*_viewer.html`.
@@ -85,8 +85,8 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 - **SC-16 (`Verifies: REQ-001-005`, `REQ-001-007`). Logical table continuity across physical PDF page breaks.**
   - *Given:* A financial prospectus PDF splitting one logical terms table across physical pages 7 and 8 (observed in ISIN `XS2213808863`) plus clauses spanning pages 2 to 4.
-  - *When:* Mapped into `PageRecord`s and logical `DocumentPart` / `ContentUnit` structures.
-  - *Then:* The table remains one logical `Grid` unit linked cleanly to multiple `PageRecord` coordinates rather than splitting into two unrelated partial tables.
+  - *When:* Mapped into physical `PageRecord`s and logical prose/table structures inside `PdfDocument`.
+  - *Then:* The table remains one logical table linked cleanly across multiple `PageRecord` coordinates rather than splitting into two unrelated partial tables.
 
 - **SC-17 (`Verifies: REQ-001-003`). Owner-permissions-only PDF admission vs user-password lock.**
   - *Given:* `48` of `49` NSM `/Encrypt` PDFs unlockable with an empty user password vs locked `16f84a38...pdf` requiring a non-empty user password.
@@ -95,7 +95,7 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 - **SC-18 (`Verifies: REQ-001-006`, `REQ-001-012`). Inline ~1% raster formulas, `StrikeOut` annotations, unit qualifiers, and tiled signatures.**
   - *Given:* (a) `11.2%` (46 of 412) EBRD PDFs embedding ~1% page-area inline raster SOFR formulas (ISIN `US29874QEU40`, page 12), `3.6%` (15 of 412) using `OMML` italic math glyphs with graphic fraction lines, `StrikeOut` over `"UK "` still present in underlying stream bytes (ISIN `XS3111903269`, page 1), and currency unit qualifiers (ISIN `XS3259376534`, page 11), plus (b) 90 identical micro-tiled signature images on page 5 (ISIN `XS3275333477`).
-  - *When:* Extracted into `Document`, `ContextAttachment`, and `CoverageGap`.
+  - *When:* Extracted into `PdfDocument`, `CoverageGap`, and table attachments inside `Document`.
   - *Then:* Unique inline formula rasters and live `StrikeOut` annotations always emit `omission` `CoverageGap`s regardless of large-area thresholds (with struck `"UK "` excluded from default clean prose), unit qualifiers attach to owning tables, and the 90 repetitive signature tiles consolidate cleanly into a single `suppression_summary` gap.
 
 - **SC-19 (`Verifies: REQ-001-012`, `REQ-001-013`). Watermark-masked scans and synthetic framing isolation on 494-page PDF.**
@@ -107,7 +107,7 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 - **SC-20 (`Verifies: REQ-001-006`). Section-scoped headers with inverted part numbers, tables, and 6 parity slots.**
   - *Given:* Multi-section DOCX (`two-sections.docx`, `SecurityEvidence`) where `word/header2.xml` binds to Section 1 (`"Amounts in pence"`) and `word/header1.xml` binds to Section 2 (`"Amounts in pounds"`), alongside tables (`11.3%` of NSM DOCXs) and text boxes (`23.2%`) inside headers and footers across `default`, `first_page`, and `even_page` parity plus `is_linked_to_previous`.
-  - *When:* Extracted into `DocumentPart`s and structured `ContextAttachment`s.
+  - *When:* Extracted into section structures and header/footer attachments inside `DocxDocument`.
   - *Then:* Each header or footer table binds strictly to its logical owning section by OOXML section relationship (ignoring `header1`/`header2` archive naming order), preserving nested table cells cleanly.
 
 - **SC-21 (`Verifies: REQ-001-006`, `REQ-001-013`). Tracked revisions (`w:ins` and `w:del`) separation.**
@@ -117,8 +117,8 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 - **SC-22 (`Verifies: REQ-001-006`, `REQ-001-007`). `mc:AlternateContent` deduplication, nested cell tables, and footnote separators.**
   - *Given:* `1b0d6b54...docx` duplicating 56 text boxes across `mc:AlternateContent` (`Choice` and `Fallback`), nested tables inside parent table cells, and `handout.docx` containing structural `separator` (`id=-1` and `0`) footnotes inside `word/footnotes.xml`.
-  - *When:* Normalized into `ContentUnit`s and `ContextAttachment`s.
-  - *Then:* Duplicate `AlternateContent` branches collapse into one unit (`Choice`), nested table cells retain nested `Grid` units (`ADR-0023`), and separator boilerplate drops without emitting false footnote noise.
+  - *When:* Parsed into structured blocks, nested tables, and footnote attachments inside `DocxDocument`.
+  - *Then:* Duplicate `AlternateContent` branches collapse into one occurrence (`Choice`), nested table cells retain inner nested tables (`ADR-0023`), and separator boilerplate drops without emitting false footnote noise.
 
 - **SC-23 (`Verifies: REQ-001-011`). Embedded Excel workbooks in DOCX and PDF `/EmbeddedFiles` attachments.**
   - *Given:* (a) `dc4b0b18...docx` containing 12 charts and 4 embedded `.xlsx` files under `word/embeddings/`, and (b) a PDF carrying embedded file specifications under `/EmbeddedFiles`.
@@ -134,8 +134,8 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 - **SC-25 (`Verifies: REQ-001-008`, `REQ-001-011`). Grouped shapes, master chrome, speaker notes, and native charts with `.xlsx` embeddings.**
   - *Given:* Nested `<p:grpSp>` grouped shapes, repeated master and layout placeholder chrome, speaker notes (`deck-builder/scripts/deliver.py`), and native PPTX chart XML backed by `ppt/embeddings/*.xlsx`.
-  - *When:* Extracted into `DocumentPart`, `ContextAttachment`, `Visual` units, and `EmbeddedArtifact`.
-  - *Then:* Recursive groups flatten cleanly in slide reading order, master boilerplate isolates from slide-authored text, speaker notes bind as `ContextAttachment`s, chart categories and series extract directly, and backing `.xlsx` files expose single-hop `EmbeddedArtifact` descriptors.
+  - *When:* Extracted into `PptxDeck` structures and `Document.embedded_artifacts`.
+  - *Then:* Recursive groups flatten cleanly in slide reading order, master boilerplate isolates from slide-authored text, speaker notes bind cleanly to each slide, chart categories and series extract directly, and backing `.xlsx` files expose single-hop `EmbeddedArtifact` descriptors.
 
 - **SC-26 (`Verifies: REQ-001-008`, `REQ-001-012`). Paired PNG+SVG icon consolidation, underline color emphasis, and diagram topology gaps.**
   - *Given:* `golden.pptx` containing 54 co-located PNG and SVG Lucide icon pairs, `<a:uFill>` color underlines tied to Slide 12 legends, unattached `<p:cxnSp>` connectors and `<a:custGeom>` feedback loops (`observable-work-draft.pptx` Slide 2, `golden.pptx` Slides 6 and 8), and SmartArt graphics.
@@ -151,7 +151,7 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 
 - **SC-28 (`Verifies: REQ-001-007`). Formulas, literals, unrendered locales, leading-zero strings, sentinels, and epochs.**
   - *Given:* Workbooks containing unexecuted formula `=10/200` formatted `5%` next to literal `0.05` formatted `£0.05`, text `"00123"` vs integer `123`, explicit `"Not Applicable"` strings vs blank or merged cells, unrendered locale cells (`unrendered` display basis), and Excel `1900` date serial `60` vs `1904` epoch workbooks (`SecurityEvidence` `ADR-0023`).
-  - *When:* Extracted into unified `Grid` structures without evaluating formulas (preserving raw formulas alongside cached values).
+  - *When:* Extracted into `XlsxWorkbook` sheets and typed cells without evaluating formulas (preserving raw formulas alongside cached values).
   - *Then:* Formula text, cached value, cell value type, raw format pattern, display basis, sentinel strings, and epoch distortion flags (`1900` fictitious leap day serial `60`) stay completely intact.
 
 - **SC-29 (`Verifies: REQ-001-005`, `REQ-001-007`, `REQ-001-013`). Sheet visibility (`visible`, `hidden`, `very_hidden`) and comments.**
@@ -186,12 +186,12 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 - **SC-34 (`Verifies: REQ-001-010`). Shadow DOM extraction vs closed or inert `<template>` exclusion.**
   - *Given:* HTML containing `<template shadowrootmode="open">` (14.5 KB Block Energy content) and `[data-se-open-shadow-root]`, alongside `<template shadowrootmode="closed">` and inert `<template>` blocks referenced by page scripts.
   - *When:* Extracted statically (`html_shell.py`).
-  - *Then:* Open declarative and serialized shadow trees extract into structured `DocumentPart`s, while closed and inert `<template>` blocks are excluded with omission notices when script-referenced.
+  - *Then:* Open declarative and serialized shadow trees extract into `HtmlDocument` regions cleanly, while closed and inert `<template>` blocks are excluded with omission notices when script-referenced.
 
 - **SC-35 (`Verifies: REQ-001-010`, `REQ-001-011`, `REQ-001-013`). Landmarks, passive JSON meta, inline frames, and pre-rendered DOM boundaries.**
   - *Given:* (a) An article HTML page with `<nav>`, footer chrome, author and published date tags, and `<script type="application/ld+json">` (`signal-works`), (b) tracking 1x1 `<iframe>`s (`84.6%` of NSM HTMLs) vs content `<iframe srcdoc="...">` frames, and (c) Playwright `browser_rendered_dom` (`Cadogan` `exact-rendered.html`) containing an undismissed cookie banner and `"No results match your search criteria"` caused by blocked XHR or CORS requests, or a Medium `"Member-only story"` paywall.
   - *When:* Extracted into `Document`, `DocumentMetadata`, `EmbeddedArtifact`, and `SerializedView`.
-  - *Then:* Core `Document` keeps full semantic DOM units while `primary_article` filters navigation chrome cleanly. JSON-LD and author and published fields populate declared metadata inside `DocumentMetadata` (zero script execution), `<iframe srcdoc>` detaches as a single-hop `EmbeddedArtifact`, upstream `browser_rendered_dom` caveats propagate cleanly, and cookie assent, empty-search, and paywall admissibility gates remain outside `doc-extract` for callers.
+  - *Then:* Core `HtmlDocument` retains all semantic landmark and article content while `primary_article` filters navigation chrome cleanly. JSON-LD and author and published fields populate declared metadata inside `DocumentMetadata` (zero script execution), `<iframe srcdoc>` detaches as a single-hop `EmbeddedArtifact`, upstream `browser_rendered_dom` caveats propagate cleanly, and cookie assent, empty-search, and paywall admissibility gates remain outside `doc-extract` for callers.
 
 - **SC-36 (`Verifies: REQ-001-010`, `REQ-001-012`). Cloudflare `data-cfemail` gaps vs boilerplate chrome decode, and fixed-canvas `pdf2htmlEX` archives.**
   - *Given:* HTML filings with Cloudflare `data-cfemail` obfuscated addresses (`85.4%` of NSM HTMLs, appearing both inside footer distribution disclaimers and in substantive document body paragraphs) and fixed-canvas `pdf2htmlEX` pages (archives up to 363.9 MB like `bd045912...zip`) holding `<div id="pf1">` pages, 80% to 98% base64 font and image blobs, and kerning `<span class="_ _0">` tokens.
@@ -208,7 +208,7 @@ Non-governing behavioral verification suite accompanying [REQUIREMENTS-001](../r
 - **SC-38 (`Verifies: REQ-001-001`, `REQ-001-014`). Byte determinism, exhaustive accounting, and strict offline execution.**
   - *Given:* Any admitted PDF, DOCX, PPTX, XLSX, HTML, ESEF ZIP, `.gz` stream, or XML payload containing external `http`, `https`, or `file` URIs, SVG and image hrefs, `XS2438631710` 1,564 sub-word PDF links, and `.rels` `TargetMode="External"` pointers.
   - *When:* Extracted twice under isolated network-blocked and offline environments.
-  - *Then:* `doc-extract` initiates zero network connections, zero subprocesses, and zero local reads on external targets, preserves passive URIs purely as span and reference metadata, accounts exhaustively for all significant input structures across units, attachments, metadata, suppressions, artifacts, and gaps, and emits byte-identical output across both runs.
+  - *Then:* `doc-extract` initiates zero network connections, zero subprocesses, and zero local reads on external targets, preserves passive URIs purely as span and reference metadata, accounts exhaustively for all significant input structures across format-native payloads, metadata, suppressions, artifacts, and gaps, and emits byte-identical output across both runs.
 
 ## Source Corpus Provenance
 

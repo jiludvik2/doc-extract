@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import time
 import zlib
@@ -579,3 +580,170 @@ def test_pdf_review_security_and_geometry_regressions() -> None:
     assert "\U0001d465B" in res_nb.plain_reading_order
     assert res_nb.outcome == "partial"
     assert [g.code for g in res_nb.gaps] == ["strikeout_annotation"]
+
+    # 8. Unpaired UTF-16 surrogate in /ToUnicode does not crash span UTF-8 encoding
+    lone_cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"2 beginbfchar <0001> <D835> <0002> <004F> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    lone_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F0 4 0 R>>>>/Annots[9 0 R]/Contents 8 0 R>>",
+            b"<</Type/Font/Subtype/Type0/BaseFont/Helvetica/Encoding/Identity-H/DescendantFonts[5 0 R]/ToUnicode 7 0 R>>",
+            b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 6 0 R/W[0[500 500 500]]>>",
+            b"<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 750/Descent -200/CapHeight 700/StemV 80>>",
+            _stream_obj(lone_cmap),
+            _stream_obj(b"BT /F0 12 Tf 72 720 Td <00010002> Tj ET"),
+            b"<</Type/Annot/Subtype/StrikeOut/Rect[20 20 30 30]>>",
+        ]
+    )
+    res_lone = extract_pdf(lone_pdf)
+    assert isinstance(res_lone, PdfDocument)
+    assert "O" in res_lone.plain_reading_order
+    assert len(res_lone.text_spans) >= 1
+
+    # 9. Valid /LZWDecode (>512 codes -> bit width increment) + LZW bomb rejection
+    lzw_lines = [
+        f"({' '.join(f'Token{j:03d}-{chr(65 + j % 26)}{chr(97 + (j * 7) % 26)}' for j in range(row, row + 7))}) Tj 0 -16 Td"
+        for row in range(0, 280, 7)
+    ]
+    lzw_plain = b"BT /F1 8 Tf 72 760 Td " + " ".join(lzw_lines).encode("ascii") + b" ET"
+    lzw_encoded = pypdf.filters._LzwCodec().encode(lzw_plain)  # type: ignore[attr-defined]
+    lzw_stream = (
+        f"<</Filter/LZWDecode/Length {len(lzw_encoded)}>>\nstream\n".encode("ascii")
+        + lzw_encoded
+        + b"\nendstream"
+    )
+    res_lzw = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                lzw_stream,
+            ]
+        )
+    )
+    assert isinstance(res_lzw, PdfDocument)
+    assert res_lzw.outcome == "usable"
+    assert res_lzw.decoded_stream_bytes == len(lzw_plain)
+    assert "Token000-Aa" in res_lzw.plain_reading_order
+    assert "Token279-" in res_lzw.plain_reading_order
+
+    lzw_bomb_data = pypdf.filters._LzwCodec().encode(b"A" * 20_000)  # type: ignore[attr-defined]
+    res_lzw_bomb = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                f"<</Filter/LZWDecode/Length {len(lzw_bomb_data)}>>\nstream\n".encode(
+                    "ascii"
+                )
+                + lzw_bomb_data
+                + b"\nendstream",
+            ]
+        ),
+        options=PdfOptions(max_decoded_stream_bytes=4096),
+    )
+    assert isinstance(res_lzw_bomb, PdfFailure)
+    assert res_lzw_bomb.error_code == "pdf_decoded_budget_exceeded"
+
+    # 10. Valid /ASCII85Decode (with z quad) and invalid overflow tuples fail closed
+    a85_prefix = _text_block([(72, 720, "ASCII85 Revenue 42m")]) + b"\n%"
+    a85_pad = (4 - len(a85_prefix) % 4) % 4
+    a85_plain = a85_prefix + b" " * a85_pad + b"\x00\x00\x00\x00"
+    a85_data = base64.a85encode(a85_plain, adobe=False) + b"~>"
+    assert b"z" in a85_data
+    res_a85 = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                f"<</Filter/ASCII85Decode/Length {len(a85_data)}>>\nstream\n".encode(
+                    "ascii"
+                )
+                + a85_data
+                + b"\nendstream",
+            ]
+        )
+    )
+    assert isinstance(res_a85, PdfDocument)
+    assert "ASCII85 Revenue 42m" in res_a85.plain_reading_order
+    assert res_a85.decoded_stream_bytes == len(a85_plain)
+
+    for bad_a85 in (b"uuuuu~>", b"u~>"):
+        res_bad_a85 = extract_pdf(
+            build_pdf(
+                [
+                    b"<</Type/Catalog/Pages 2 0 R>>",
+                    b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                    b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>",
+                    f"<</Filter/ASCII85Decode/Length {len(bad_a85)}>>\nstream\n".encode(
+                        "ascii"
+                    )
+                    + bad_a85
+                    + b"\nendstream",
+                ]
+            )
+        )
+        assert isinstance(res_bad_a85, PdfFailure)
+        assert res_bad_a85.error_code == "corrupt_or_empty_document"
+
+    # 11. 24pt display heading with descenders does not split mid-word across orientations
+    big_pdf_0 = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(b"BT /F1 24 Tf 72 720 Td (Top gap gym Qty) Tj ET"),
+        ]
+    )
+    res_big_0 = extract_pdf(big_pdf_0)
+    assert isinstance(res_big_0, PdfDocument)
+    assert "Top gap gym Qty" in res_big_0.plain_reading_order
+    assert res_big_0.tables == ()
+
+    big_pdf_270 = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/Rotate 270/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(b"BT /F1 24 Tf 100 100 Td (Top gap gym Qty) Tj ET"),
+        ]
+    )
+    res_big_270 = extract_pdf(big_pdf_270)
+    assert isinstance(res_big_270, PdfDocument)
+    assert "Top gap gym Qty" in res_big_270.plain_reading_order
+    assert res_big_270.tables == ()
+
+    # 12. Indirect /Contents array with spoofed /Subtype /Image is caught
+    big_bomb = zlib.compress(b"A" * 200_000, level=9)
+    res_ind_arr = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>",
+                b"[5 0 R]",
+                f"<</Subtype/Image/Filter/FlateDecode/Length {len(big_bomb)}>>\nstream\n".encode(
+                    "ascii"
+                )
+                + big_bomb
+                + b"\nendstream",
+            ]
+        ),
+        options=PdfOptions(max_decoded_stream_bytes=4096),
+    )
+    assert isinstance(res_ind_arr, PdfFailure)
+    assert res_ind_arr.error_code == "pdf_decoded_budget_exceeded"

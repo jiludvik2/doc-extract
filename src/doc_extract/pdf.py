@@ -258,6 +258,7 @@ class _FormScanBudget:
     max_bytes: int
     max_depth: int
     bytes_used: int = 0
+    expansions: int = 0
     has_image_cache: dict[tuple[int, int], bool] = field(default_factory=dict)
     charged_forms: set[tuple[int, int]] = field(default_factory=set)
 
@@ -361,6 +362,13 @@ def _resolve_indirect(obj: object) -> object:
     return obj.get_object() if isinstance(obj, pypdf.generic.IndirectObject) else obj
 
 
+def _safe_resolve(obj: object) -> object | None:
+    try:
+        return _resolve_indirect(obj)
+    except _PYPDF_READ_ERRORS:
+        return None
+
+
 def _to_float(obj: object) -> float:
     val = _resolve_indirect(obj)
     return float(val) if isinstance(val, (int, float, str)) else float(str(val))
@@ -411,21 +419,30 @@ def _decode_asciihex_bounded(data: bytes, max_allowed: int) -> bytes | PdfFailur
     )
 
 
-def _append_a85_group(group: list[int], out: bytearray, max_allowed: int) -> bool:
+def _append_a85_group(
+    group: list[int], out: bytearray, max_allowed: int
+) -> PdfFailure | None:
     if not group:
-        return True
+        return None
     orig_len = len(group)
+    if orig_len == 1:
+        return PdfFailure("corrupt_or_empty_document", "Truncated /ASCII85Decode tuple")
     while len(group) < 5:
         group.append(84)
     val = 0
     for digit in group:
         val = val * 85 + digit
-    chunk = val.to_bytes(4, "big", signed=False)[: max(orig_len - 1, 0)]
+    if val > 0xFFFFFFFF:
+        return PdfFailure(
+            "corrupt_or_empty_document",
+            "Invalid /ASCII85Decode tuple exceeds 32-bit range",
+        )
+    chunk = val.to_bytes(4, "big", signed=False)[: orig_len - 1]
     if len(out) + len(chunk) > max_allowed:
-        return False
+        return _budget_err("Decoded /ASCII85Decode stream exceeds byte budget")
     out.extend(chunk)
     group.clear()
-    return True
+    return None
 
 
 def _decode_ascii85_bounded(data: bytes, max_allowed: int) -> bytes | PdfFailure:
@@ -447,10 +464,13 @@ def _decode_ascii85_bounded(data: bytes, max_allowed: int) -> bytes | PdfFailure
             out.extend(b"\x00\x00\x00\x00")
         elif 33 <= ch <= 117:
             group.append(ch - 33)
-            if len(group) == 5 and not _append_a85_group(group, out, max_allowed):
-                return _budget_err("Decoded /ASCII85Decode stream exceeds byte budget")
-    if group and not _append_a85_group(group, out, max_allowed):
-        return _budget_err("Decoded /ASCII85Decode stream exceeds byte budget")
+            if (
+                len(group) == 5
+                and (err := _append_a85_group(group, out, max_allowed)) is not None
+            ):
+                return err
+    if group and (err := _append_a85_group(group, out, max_allowed)) is not None:
+        return err
     return bytes(out)
 
 
@@ -486,12 +506,13 @@ def _read_lzw_bits(data: bytes, bit_pos: int, width: int) -> tuple[int, int] | N
 
 
 def _decode_lzw_bounded(data: bytes, max_allowed: int) -> bytes | PdfFailure:
-    table: list[bytes] = [bytes([i]) for i in range(258)]
+    base = [bytes([i]) for i in range(256)] + [b"", b""]
+    table = base.copy()
     width, prev, out, bit_pos = 9, None, bytearray(), 0
     while (nxt := _read_lzw_bits(data, bit_pos, width)) is not None:
         code, bit_pos = nxt
         if code == 256:
-            table, width, prev = [bytes([i]) for i in range(258)], 9, None
+            table, width, prev = base.copy(), 9, None
             continue
         if code == 257:
             break
@@ -600,6 +621,11 @@ def _check_filters_and_budget(
             seen.add(ref_key)
             try:
                 obj = pypdf.generic.IndirectObject(oid, gen, reader).get_object()
+                if not isinstance(obj, pypdf.generic.StreamObject):
+                    continue
+                res = _validate_single_stream(
+                    obj, opts.max_decoded_stream_bytes - decoded_total, opts
+                )
             except pypdf.errors.LimitReachedError as exc:
                 return PdfFailure(
                     "pdf_decoded_budget_exceeded",
@@ -608,11 +634,6 @@ def _check_filters_and_budget(
                 )
             except _PYPDF_READ_ERRORS:
                 continue
-            if not isinstance(obj, pypdf.generic.StreamObject):
-                continue
-            res = _validate_single_stream(
-                obj, opts.max_decoded_stream_bytes - decoded_total, opts
-            )
             if isinstance(res, PdfFailure):
                 return res
             decoded_total += res[0]
@@ -651,16 +672,16 @@ def _iter_embedded_filespecs(
         if id(node) in seen_nodes:
             continue
         seen_nodes.add(id(node))
-        arr = _resolve_indirect(node.get("/Names"))
+        arr = _safe_resolve(node.get("/Names"))
         if isinstance(arr, pypdf.generic.ArrayObject):
             for idx in range(0, len(arr) - 1, 2):
-                fspec = _resolve_indirect(arr[idx + 1])
+                fspec = _safe_resolve(arr[idx + 1])
                 if isinstance(fspec, pypdf.generic.DictionaryObject):
-                    specs.append((str(_resolve_indirect(arr[idx])), fspec))
-        kids = _resolve_indirect(node.get("/Kids"))
+                    specs.append((str(_safe_resolve(arr[idx]) or ""), fspec))
+        kids = _safe_resolve(node.get("/Kids"))
         if isinstance(kids, pypdf.generic.ArrayObject):
             for kid in reversed(list(kids)):
-                resolved = _resolve_indirect(kid)
+                resolved = _safe_resolve(kid)
                 if isinstance(resolved, pypdf.generic.DictionaryObject):
                     stack.append(resolved)
     return specs
@@ -674,10 +695,7 @@ def _add_indirect_ref(item: object, refs: set[tuple[int, int]]) -> None:
 def _add_page_contents_refs(page: pypdf.PageObject, refs: set[tuple[int, int]]) -> None:
     raw_c = page.raw_get("/Contents") if "/Contents" in page else None
     if isinstance(raw_c, pypdf.generic.IndirectObject):
-        try:
-            resolved_c = _resolve_indirect(raw_c)
-        except _PYPDF_READ_ERRORS:
-            resolved_c = None
+        resolved_c = _safe_resolve(raw_c)
         if isinstance(resolved_c, pypdf.generic.ArrayObject):
             raw_c = resolved_c
     if isinstance(raw_c, pypdf.generic.ArrayObject):
@@ -692,7 +710,7 @@ def _collect_critical_stream_refs(reader: pypdf.PdfReader) -> set[tuple[int, int
     for page in reader.pages:
         _add_page_contents_refs(page, refs)
     for _, fspec in _iter_embedded_filespecs(reader):
-        ef_dict = _resolve_indirect(fspec.get("/EF"))
+        ef_dict = _safe_resolve(fspec.get("/EF"))
         if isinstance(ef_dict, pypdf.generic.DictionaryObject):
             for key in ("/UF", "/F"):
                 if key in ef_dict:
@@ -790,36 +808,33 @@ def _collect_attachments(
 ) -> list[tuple[PdfAttachment, bytes]]:
     out: list[tuple[PdfAttachment, bytes]] = []
     for fallback_name, fspec in _iter_embedded_filespecs(reader):
-        uf_val = _resolve_indirect(fspec.get("/UF"))
-        f_val = _resolve_indirect(fspec.get("/F"))
+        uf_val = _safe_resolve(fspec.get("/UF"))
+        f_val = _safe_resolve(fspec.get("/F"))
         locator = str(uf_val or f_val or fallback_name)
-        ef_dict = _resolve_indirect(fspec.get("/EF"))
+        ef_dict = _safe_resolve(fspec.get("/EF"))
         if not isinstance(ef_dict, pypdf.generic.DictionaryObject):
             continue
-        stream_obj = _resolve_indirect(ef_dict.get("/UF") or ef_dict.get("/F"))
+        stream_obj = _safe_resolve(ef_dict.get("/UF") or ef_dict.get("/F"))
         if not isinstance(stream_obj, pypdf.generic.StreamObject):
             continue
-        decoded = _decode_stream_bounded(
-            stream_obj, _stream_filters(stream_obj), max_stream_bytes
-        )
+        try:
+            decoded = _decode_stream_bounded(
+                stream_obj, _stream_filters(stream_obj), max_stream_bytes
+            )
+            raw_sub = _safe_resolve(stream_obj.get("/Subtype"))
+        except _PYPDF_READ_ERRORS:
+            continue
         if isinstance(decoded, PdfFailure):
             continue
-        subtype = str(_resolve_indirect(stream_obj.get("/Subtype")) or "").lstrip("/")
+        subtype = str(raw_sub or "").lstrip("/")
         guessed, _ = mimetypes.guess_type(locator)
         media_type = (
             subtype if "/" in subtype else (guessed or "application/octet-stream")
         )
-        out.append(
-            (
-                PdfAttachment(
-                    locator,
-                    media_type,
-                    len(decoded),
-                    hashlib.sha256(decoded).hexdigest(),
-                ),
-                decoded,
-            )
+        att = PdfAttachment(
+            locator, media_type, len(decoded), hashlib.sha256(decoded).hexdigest()
         )
+        out.append((att, decoded))
     return out
 
 
@@ -843,9 +858,7 @@ def _normalize_box(raw_box: object, fallback: _Box = (0.0, 0.0, 612.0, 792.0)) -
 def _intersect_boxes(a: _Box, b: _Box) -> _Box:
     ix0, iy0 = max(a[0], b[0]), max(a[1], b[1])
     ix1, iy1 = min(a[2], b[2]), min(a[3], b[3])
-    if ix1 > ix0 and iy1 > iy0:
-        return (ix0, iy0, ix1, iy1)
-    return a
+    return (ix0, iy0, ix1, iy1) if ix1 > ix0 and iy1 > iy0 else a
 
 
 def _page_strikeout_boxes(page: pypdf.PageObject) -> list[_Box]:
@@ -981,16 +994,10 @@ def _form_matrix(form_obj: pypdf.generic.StreamObject) -> _AffineMatrix:
     if not isinstance(mat, pypdf.generic.ArrayObject) or len(mat) < 6:
         return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     try:
-        return (
-            _to_float(mat[0]),
-            _to_float(mat[1]),
-            _to_float(mat[2]),
-            _to_float(mat[3]),
-            _to_float(mat[4]),
-            _to_float(mat[5]),
-        )
-    except (ValueError, TypeError):
+        vals = tuple(_to_float(mat[i]) for i in range(6))
+    except _PYPDF_READ_ERRORS:
         return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    return (vals[0], vals[1], vals[2], vals[3], vals[4], vals[5])
 
 
 def _strip_pdf_strings_and_comments(stream_bytes: bytes) -> bytes:
@@ -1107,10 +1114,12 @@ def _expand_form_xobject(
 ) -> None:
     if (
         ctx.depth >= ctx.budget.max_depth
+        or ctx.budget.expansions >= 10_000
         or ref_key in ctx.visiting
         or not _form_has_image(xo, ref_key, ctx.budget, ctx.depth)
     ):
         return
+    ctx.budget.expansions += 1
     fdata = _decode_stream_bounded(xo, _stream_filters(xo), ctx.budget.max_bytes)
     if isinstance(fdata, PdfFailure):
         return
@@ -1256,20 +1265,9 @@ def _classify_page_rasters(
 def _xobjects_have_any_image(
     xobjs: pypdf.generic.DictionaryObject, budget: _FormScanBudget
 ) -> bool:
-    for k in xobjs:
-        try:
-            ref = xobjs.raw_get(k)
-            xo = _resolve_indirect(ref)
-        except _PYPDF_READ_ERRORS:
-            continue
-        if not isinstance(xo, pypdf.generic.StreamObject):
-            continue
-        sub = str(xo.get("/Subtype") or "")
-        if sub == "/Image":
-            return True
-        if sub == "/Form" and _form_has_image(xo, _obj_ref_key(ref, xo), budget):
-            return True
-    return False
+    return any(
+        _xobj_child_has_image(xobjs.raw_get(k), budget, -1, set())[0] for k in xobjs
+    )
 
 
 def _scan_pdf_pages(
@@ -1319,9 +1317,7 @@ def _rotate_box_upright(box: _Box, rotation: int) -> _Box:
         return (y0, -x1, y1, -x0)
     if rot == 180:
         return (-x1, -y1, -x0, -y0)
-    if rot == 270:
-        return (-y1, x0, -y0, x1)
-    return box
+    return (-y1, x0, -y0, x1) if rot == 270 else box
 
 
 def _point_in_any_box(cx: float, cy: float, boxes: list[_Box]) -> bool:
@@ -1389,7 +1385,7 @@ def _iter_pdfium_unicode_chars(
                 chars.append((chr(cp), box))
                 idx += 2
                 continue
-        if code != 0:
+        if 0 < code <= 0x10FFFF and not (0xD800 <= code <= 0xDFFF):
             chars.append((chr(code), box))
         idx += 1
     return chars
@@ -1451,12 +1447,17 @@ def _assemble_char_frags(
     prev_right = 0.0
     prev_mid_y = 0.0
     prev_bottom = 0.0
+    prev_h = 0.0
     for ch, left, bottom, right, top in chars:
         if ch in ("\r", "\n"):
             _flush()
             continue
         mid_y = (bottom + top) * 0.5
-        same_y = abs(mid_y - prev_mid_y) <= 4.0 or abs(bottom - prev_bottom) <= 2.5
+        cur_h = max(top - bottom, 0.0)
+        ref_h = max(cur_h, prev_h)
+        same_y = abs(mid_y - prev_mid_y) <= max(4.0, ref_h * 0.45) or abs(
+            bottom - prev_bottom
+        ) <= max(2.5, ref_h * 0.30)
         if cur_text and (
             not same_y or (left - prev_right) > 12.0 or (left - prev_right) < -4.0
         ):
@@ -1472,6 +1473,7 @@ def _assemble_char_frags(
         prev_right = max(right, left)
         prev_mid_y = mid_y
         prev_bottom = bottom
+        prev_h = cur_h
     _flush()
     return frags
 
@@ -1893,12 +1895,9 @@ def _extract_all_pages(
     return pages, page_lines, table_cands
 
 
-def extract_pdf(
-    source: bytes | str | PathLike[str],
-    *,
-    options: PdfOptions | None = None,
-) -> PdfDocument | PdfFailure:
-    """Validate and extract digital PDF pages, tables, attachments, and coverage gaps."""
+def _load_validated_source(
+    source: bytes | str | PathLike[str], options: PdfOptions | None
+) -> tuple[PdfOptions, bytes, pypdf.PdfReader, bool, int] | PdfFailure:
     opts = options if options is not None else PdfOptions()
     try:
         with open_regular_source(
@@ -1907,11 +1906,23 @@ def extract_pdf(
             raw = opened.stream.read()
     except SecurityError as exc:
         return _map_security_error(exc.code, exc.reason, exc.detail)
-
     pre = _open_validated_pdf(raw, opts)
     if isinstance(pre, PdfFailure):
         return pre
     reader, owner_perms, decoded_bytes = pre
+    return opts, raw, reader, owner_perms, decoded_bytes
+
+
+def extract_pdf(
+    source: bytes | str | PathLike[str],
+    *,
+    options: PdfOptions | None = None,
+) -> PdfDocument | PdfFailure:
+    """Validate and extract digital PDF pages, tables, attachments, and coverage gaps."""
+    loaded = _load_validated_source(source, options)
+    if isinstance(loaded, PdfFailure):
+        return loaded
+    opts, raw, reader, owner_perms, decoded_bytes = loaded
 
     scan = _PdfScanState(
         decoded_stream_bytes=decoded_bytes,
@@ -1963,19 +1974,10 @@ def extract_attachment(
     options: PdfOptions | None = None,
 ) -> bytes | PdfFailure:
     """Resolve and SHA-256-verify a named ``/EmbeddedFiles`` payload on Hop-2."""
-    opts = options if options is not None else PdfOptions()
-    try:
-        with open_regular_source(
-            source, max_input_bytes=opts.max_input_bytes
-        ) as opened:
-            raw = opened.stream.read()
-    except SecurityError as exc:
-        return _map_security_error(exc.code, exc.reason, exc.detail)
-
-    pre = _open_validated_pdf(raw, opts)
-    if isinstance(pre, PdfFailure):
-        return pre
-    reader, _, _ = pre
+    loaded = _load_validated_source(source, options)
+    if isinstance(loaded, PdfFailure):
+        return loaded
+    opts, _, reader, _, _ = loaded
 
     for att, payload in _collect_attachments(reader, opts.max_decoded_stream_bytes):
         if att.locator == locator:

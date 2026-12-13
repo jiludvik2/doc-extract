@@ -13,15 +13,30 @@ authors = [{ name = "Jiri Ludvik" }]
 dependencies = []
 
 [project.optional-dependencies]
+pdf = ["pypdf>=6.0,<7", "cryptography>=44.0,<47", "pypdfium2>=5.0,<6"]
+html = ["lxml>=6.0,<7"]
+docx = ["lxml>=6.0,<7"]
+xlsx = ["lxml>=6.0,<7"]
+pptx = ["lxml>=6.0,<7"]
+ooxml = ["lxml>=6.0,<7"]
 xml = ["lxml>=6.0,<7"]
+all = [
+    "cryptography>=44.0,<47",
+    "lxml>=6.0,<7",
+    "pypdf>=6.0,<7",
+    "pypdfium2>=5.0,<6",
+]
 
 [project.scripts]
 doc-extract = "doc_extract.cli:main"
 
 [dependency-groups]
 dev = [
+    "cryptography>=44.0,<47",
     "lxml>=6.0,<7",
     "mypy>=1.15,<2",
+    "pypdf>=6.0,<7",
+    "pypdfium2>=5.0,<6",
     "pytest>=8.3,<10",
     "ruff>=0.12,<1",
     "types-lxml>=2025.0",
@@ -103,3 +118,7 @@ enable_error_code = [
     "truthy-bool",
     "unused-awaitable",
 ]
+
+[[tool.mypy.overrides]]
+module = ["pypdfium2", "pypdfium2.*"]
+ignore_missing_imports = true

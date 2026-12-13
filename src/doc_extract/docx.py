@@ -1,0 +1,1171 @@
+"""Independent DOCX extraction module (sections, revisions, tables, Hop-2 pull)."""
+
+from __future__ import annotations
+
+import posixpath
+import zipfile
+from dataclasses import dataclass, field
+from os import PathLike
+from typing import BinaryIO, Literal, TypeAlias, assert_never
+
+from lxml import etree
+
+from doc_extract._security.error import SecurityError, SecurityErrorCode
+from doc_extract._security.fs import open_regular_source
+from doc_extract._security.xml import (
+    create_hardened_xml_parser,
+    scan_prolog_for_doctype,
+)
+from doc_extract._security.zip import (
+    ZipLimits,
+    classify_pk_container,
+    normalize_and_validate_entries,
+    normalize_entry_name,
+    read_verified_zip_member,
+    stream_entry_verified,
+)
+
+SpanBasis: TypeAlias = Literal["utf8_bytes", "unicode_codepoints"]
+
+DocxFailureCode: TypeAlias = Literal[
+    "unsafe_filesystem_path",
+    "input_size_exceeded",
+    "typed_target_mismatch",
+    "disallowed_format",
+    "corrupt_or_empty_document",
+    "locked_or_unsafe",
+    "unsafe_archive_path",
+    "unsafe_archive_symlink",
+    "duplicate_case_entry",
+    "zip_bomb_or_budget_exceeded",
+    "forbidden_xml_doctype",
+    "empty_static",
+    "artifact_not_found",
+    "sha256_mismatch",
+]
+
+DocxGapCode: TypeAlias = Literal[
+    "suppressed_deleted_revisions",
+    "embedded_document_not_expanded",
+    "empty_static",
+]
+
+_PK_MAGICS = (b"PK\x03\x04", b"PK\x05\x06")
+_OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+_PROLOG_SCAN_CAP = 65_536
+
+_W_NS_SET = frozenset(
+    {
+        "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "http://purl.oclc.org/ooxml/wordprocessingml/main",
+    }
+)
+_MC_NS = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+_REL_NS_SET = frozenset(
+    {
+        "http://schemas.openxmlformats.org/package/2006/relationships",
+        "http://purl.oclc.org/ooxml/package/relationships",
+    }
+)
+_R_NS_SET = frozenset(
+    {
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "http://purl.oclc.org/ooxml/officeDocument/relationships",
+    }
+)
+_EXT_MEDIA_TYPES: dict[str, str] = {
+    ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ".xls": "application/vnd.ms-excel",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".pdf": "application/pdf",
+    ".bin": "application/octet-stream",
+}
+_HF_SLOTS: tuple[
+    tuple[Literal["header", "footer"], Literal["default", "first_page", "even_page"]],
+    ...,
+] = (
+    ("header", "first_page"),
+    ("header", "even_page"),
+    ("header", "default"),
+    ("footer", "first_page"),
+    ("footer", "even_page"),
+    ("footer", "default"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class DocxFailure:
+    """Typed terminal failure returned by ``extract_docx`` or ``extract_embedding``."""
+
+    error_code: DocxFailureCode
+    reason: str
+    detail: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DocxOptions:
+    """Extraction options and security bounds for DOCX containers."""
+
+    escalation_policy: Literal["fail_on_unusable", "signal_external_needs"] = (
+        "signal_external_needs"
+    )
+    allow_empty_static: bool = False
+    span_basis: SpanBasis = "utf8_bytes"
+    max_input_bytes: int = 64 * 1024 * 1024
+    max_member_bytes: int = 16 * 1024 * 1024
+    max_total_uncompressed_bytes: int = 128 * 1024 * 1024
+    max_expansion_ratio: float = 100.0
+    ratio_floor_bytes: int = 1024 * 1024
+    include_markdown: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class DocxDeclaredMetadata:
+    """Author-declared metadata from ``docProps/core.xml``."""
+
+    title: str | None = None
+    author: str | None = None
+    subject: str | None = None
+    language: str | None = None
+    created_date: str | None = None
+    modified_date: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DocxMetadata:
+    """Isolated declared properties and computed telemetry for DOCX files."""
+
+    declared: DocxDeclaredMetadata = DocxDeclaredMetadata()
+    computed_notices: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DocxHeaderFooter:
+    """Section-scoped header/footer content for one of six parity slots."""
+
+    section_index: int
+    area: Literal["header", "footer"]
+    parity: Literal["default", "first_page", "even_page"]
+    is_linked_to_previous: bool
+    text: str
+    tables: tuple[tuple[tuple[str, ...], ...], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class DocxSection:
+    """Logical WordprocessingML section with paragraphs, tables, and headers/footers."""
+
+    section_index: int
+    paragraphs: tuple[str, ...]
+    tables: tuple[tuple[tuple[str, ...], ...], ...]
+    headers_footers: tuple[DocxHeaderFooter, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class DocxEmbedding:
+    """Flat single-hop descriptor for an embedded file under ``word/embeddings/``."""
+
+    locator: str
+    media_type: str
+    size_bytes: int
+    sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class DocxGap:
+    """Coverage gap emitted when revisions are suppressed, embeddings exist, or empty."""
+
+    code: DocxGapCode
+    message: str
+    location: str | None = None
+    count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class DocxSpan:
+    """Source-content span offset indexing ``DocxDocument.plain_reading_order``."""
+
+    start: int
+    end: int
+    basis: SpanBasis
+
+
+@dataclass(frozen=True, slots=True)
+class DocxDocument:
+    """Extracted DOCX document sections, revisions, notes, projections, and spans."""
+
+    outcome: Literal["usable", "partial"]
+    metadata: DocxMetadata
+    sections: tuple[DocxSection, ...]
+    footnotes: tuple[tuple[str, str], ...]
+    comments: tuple[tuple[str, str], ...]
+    plain_reading_order: str
+    canonical_structured: str
+    markdown: str | None
+    text_spans: tuple[DocxSpan, ...]
+    embeddings: tuple[DocxEmbedding, ...]
+    gaps: tuple[DocxGap, ...]
+
+
+@dataclass(slots=True)
+class _DocxPackageState:
+    xml_by_fold: dict[str, bytes] = field(default_factory=dict)
+    embeddings: list[DocxEmbedding] = field(default_factory=list)
+    deleted_revisions: int = 0
+    rels_map: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass(slots=True)
+class _SectionFlow:
+    paragraphs: list[str] = field(default_factory=list)
+    tables: list[tuple[tuple[str, ...], ...]] = field(default_factory=list)
+    items: list[tuple[Literal["p", "tbl"], str | tuple[tuple[str, ...], ...]]] = field(
+        default_factory=list
+    )
+
+
+def _map_security_error(
+    code: SecurityErrorCode, reason: str, detail: str | None
+) -> DocxFailure:
+    mapped: DocxFailureCode
+    match code:
+        case (
+            "unsafe_filesystem_path"
+            | "input_size_exceeded"
+            | "zip_bomb_or_budget_exceeded"
+            | "unsafe_archive_path"
+            | "unsafe_archive_symlink"
+            | "duplicate_case_entry"
+            | "locked_or_unsafe"
+            | "forbidden_xml_doctype"
+            | "artifact_not_found"
+            | "sha256_mismatch" as same_code
+        ):
+            mapped = same_code
+        case "corrupt_or_empty_archive":
+            mapped = "corrupt_or_empty_document"
+        case _:
+            assert_never(code)
+    return DocxFailure(mapped, reason, detail)
+
+
+def _split_tag(tag: object) -> tuple[str, str]:
+    if not isinstance(tag, str):
+        return ("", "")
+    if tag.startswith("{") and "}" in tag:
+        ns, local = tag[1:].split("}", 1)
+        return ns, local
+    return ("", tag)
+
+
+def _select_mc_branch(el: etree._Element) -> etree._Element | None:
+    choice = next((c for c in el if _split_tag(c.tag) == (_MC_NS, "Choice")), None)
+    if choice is not None:
+        return choice
+    return next((c for c in el if _split_tag(c.tag) == (_MC_NS, "Fallback")), None)
+
+
+def _get_rel_id(el: etree._Element) -> str | None:
+    for r_ns in _R_NS_SET:
+        val = el.attrib.get(f"{{{r_ns}}}id")
+        if val:
+            return val
+    return el.attrib.get("id")
+
+
+def _get_w_attr(el: etree._Element, local: str) -> str | None:
+    for w_ns in _W_NS_SET:
+        val = el.attrib.get(f"{{{w_ns}}}{local}")
+        if val is not None:
+            return val
+    return el.attrib.get(local)
+
+
+def _build_spans(
+    segments: list[tuple[str, bool]], basis: SpanBasis
+) -> tuple[str, tuple[DocxSpan, ...]]:
+    parts: list[str] = []
+    spans: list[DocxSpan] = []
+    cursor = 0
+    for segment_text, is_synthetic_framing in segments:
+        if not segment_text:
+            continue
+        parts.append(segment_text)
+        width = (
+            len(segment_text.encode("utf-8"))
+            if basis == "utf8_bytes"
+            else len(segment_text)
+        )
+        end = cursor + width
+        if not is_synthetic_framing and end > cursor:
+            spans.append(DocxSpan(start=cursor, end=end, basis=basis))
+        cursor = end
+    return "".join(parts), tuple(spans)
+
+
+def _check_docx_prefix(head: bytes, byte_length: int) -> DocxFailure | None:
+    if byte_length == 0:
+        return DocxFailure("corrupt_or_empty_document", "Empty DOCX input")
+    if head.startswith(_OLE2_MAGIC):
+        return DocxFailure(
+            "disallowed_format",
+            "Legacy OLE2 .doc binary format is disallowed for doc_extract.docx",
+        )
+    if not head.startswith(_PK_MAGICS):
+        return DocxFailure(
+            "typed_target_mismatch",
+            "Input does not start with a PK archive signature",
+        )
+    return None
+
+
+def _media_type_for_embedding(locator: str) -> str:
+    ext = posixpath.splitext(locator.lower())[1]
+    return _EXT_MEDIA_TYPES.get(ext, "application/octet-stream")
+
+
+def _docx_zip_limits(opts: DocxOptions) -> ZipLimits:
+    return ZipLimits(
+        max_entries=10_000,
+        max_total_uncompressed_bytes=opts.max_total_uncompressed_bytes,
+        max_member_bytes=opts.max_member_bytes,
+        max_expansion_ratio=opts.max_expansion_ratio,
+        ratio_floor_bytes=opts.ratio_floor_bytes,
+        max_input_bytes=opts.max_input_bytes,
+    )
+
+
+def _load_docx_package(
+    stream: BinaryIO,
+    opts: DocxOptions,
+) -> _DocxPackageState | DocxFailure:
+    limits = _docx_zip_limits(opts)
+    state = _DocxPackageState()
+    total_bytes = 0
+    with zipfile.ZipFile(stream, mode="r") as zf:
+        kind = classify_pk_container(zf, max_entries=limits.max_entries)
+        if kind == "disallowed_macro":
+            return DocxFailure(
+                "disallowed_format",
+                "Macro-enabled Word container (.docm) is disallowed",
+            )
+        if kind != "docx":
+            return DocxFailure(
+                "typed_target_mismatch",
+                f"PK container classified as '{kind}', expected 'docx'",
+            )
+        entries = normalize_and_validate_entries(zf, max_entries=limits.max_entries)
+        for entry in entries:
+            if entry.normalized_name.endswith("/") or entry.info.is_dir():
+                continue
+            folded = entry.normalized_name.casefold()
+            need_bytes = folded.endswith((".xml", ".rels"))
+            res = stream_entry_verified(
+                zf, entry.info, limits=limits, collect_bytes=need_bytes
+            )
+            total_bytes += res.size_bytes
+            if total_bytes > opts.max_total_uncompressed_bytes:
+                return DocxFailure(
+                    "zip_bomb_or_budget_exceeded",
+                    f"Cumulative DOCX bytes {total_bytes} exceeds cap "
+                    f"{opts.max_total_uncompressed_bytes}",
+                )
+            if need_bytes:
+                raw_part = res.content or b""
+                if not raw_part:
+                    return DocxFailure(
+                        "corrupt_or_empty_document",
+                        f"Empty XML part '{res.normalized_name}'",
+                    )
+                scan_prolog_for_doctype(raw_part[:_PROLOG_SCAN_CAP])
+                state.xml_by_fold[folded] = raw_part
+            elif folded.startswith("word/embeddings/"):
+                state.embeddings.append(
+                    DocxEmbedding(
+                        locator=res.normalized_name,
+                        media_type=_media_type_for_embedding(res.normalized_name),
+                        size_bytes=res.size_bytes,
+                        sha256=res.sha256,
+                    )
+                )
+    state.embeddings.sort(key=lambda item: item.locator)
+    return state
+
+
+def _parse_part_xml(raw: bytes, part_name: str) -> etree._Element | DocxFailure:
+    try:
+        root = etree.fromstring(raw, parser=create_hardened_xml_parser())
+    except etree.XMLSyntaxError as exc:
+        return DocxFailure(
+            "corrupt_or_empty_document",
+            f"Malformed XML in '{part_name}'",
+            detail=str(exc),
+        )
+    if root.getroottree().docinfo.doctype:
+        return DocxFailure(
+            "forbidden_xml_doctype",
+            f"Forbidden DOCTYPE in '{part_name}'",
+        )
+    return root
+
+
+def _parse_declared_metadata(xml_by_fold: dict[str, bytes]) -> DocxDeclaredMetadata:
+    raw = xml_by_fold.get("docprops/core.xml")
+    if raw is None:
+        return DocxDeclaredMetadata()
+    root = _parse_part_xml(raw, "docProps/core.xml")
+    if isinstance(root, DocxFailure):
+        return DocxDeclaredMetadata()
+    fields: dict[str, str] = {}
+    for child in root:
+        _, local = _split_tag(child.tag)
+        if child.text and child.text.strip():
+            fields[local] = child.text.strip()
+    return DocxDeclaredMetadata(
+        title=fields.get("title"),
+        author=fields.get("creator"),
+        subject=fields.get("subject"),
+        language=fields.get("language"),
+        created_date=fields.get("created"),
+        modified_date=fields.get("modified"),
+    )
+
+
+def _resolve_ooxml_target(base_part: str, target: str) -> str:
+    cleaned = target.replace("\\", "/")
+    if cleaned.startswith("/"):
+        return cleaned.lstrip("/")
+    return posixpath.normpath(posixpath.join(posixpath.dirname(base_part), cleaned))
+
+
+def _parse_rels(
+    xml_by_fold: dict[str, bytes], rels_fold: str, base_part: str
+) -> dict[str, str]:
+    raw = xml_by_fold.get(rels_fold)
+    if raw is None:
+        return {}
+    root = _parse_part_xml(raw, rels_fold)
+    if isinstance(root, DocxFailure):
+        return {}
+    out: dict[str, str] = {}
+    for rel in root:
+        ns, local = _split_tag(rel.tag)
+        if local != "Relationship" or (ns and ns not in _REL_NS_SET):
+            continue
+        if rel.attrib.get("TargetMode") == "External":
+            continue
+        rid = rel.attrib.get("Id", "")
+        target = rel.attrib.get("Target", "")
+        if rid and target:
+            out[rid] = _resolve_ooxml_target(base_part, target)
+    return out
+
+
+_INLINE_TOKEN_MAP: dict[str, str] = {
+    "delText": "",
+    "txbxContent": "",
+    "tab": "\t",
+    "br": "\n",
+    "cr": "\n",
+}
+
+
+def _collect_inline_text(el: etree._Element, state: _DocxPackageState) -> str:
+    ns, local = _split_tag(el.tag)
+    if ns == _MC_NS and local == "AlternateContent":
+        branch = _select_mc_branch(el)
+        return (
+            "".join(_collect_inline_text(c, state) for c in branch)
+            if branch is not None
+            else ""
+        )
+    if ns in _W_NS_SET:
+        if local == "del":
+            state.deleted_revisions += 1
+            return ""
+        if local in _INLINE_TOKEN_MAP:
+            return _INLINE_TOKEN_MAP[local]
+        if local in ("t", "instrText"):
+            return el.text or ""
+        if local == "tbl":
+            return _render_nested_table_inline(el, state)
+    return "".join(_collect_inline_text(c, state) for c in el)
+
+
+def _render_nested_table_inline(
+    tbl_el: etree._Element, state: _DocxPackageState
+) -> str:
+    row_texts: list[str] = []
+    for child in tbl_el:
+        ns, local = _split_tag(child.tag)
+        if ns not in _W_NS_SET or local != "tr":
+            continue
+        cell_texts: list[str] = []
+        for cell in child:
+            c_ns, c_local = _split_tag(cell.tag)
+            if c_ns in _W_NS_SET and c_local == "tc":
+                txt = _extract_cell_text(cell, state)
+                if txt:
+                    cell_texts.append(txt)
+        if cell_texts:
+            row_texts.append(" | ".join(cell_texts))
+    return "; ".join(row_texts)
+
+
+def _extract_cell_text(tc_el: etree._Element, state: _DocxPackageState) -> str:
+    segments: list[str] = []
+    for child in tc_el:
+        ns, local = _split_tag(child.tag)
+        if ns in _W_NS_SET and local == "p":
+            txt = " ".join(_collect_inline_text(child, state).split())
+            if txt:
+                segments.append(txt)
+        elif ns in _W_NS_SET and local == "tbl":
+            nested = _render_nested_table_inline(child, state)
+            if nested:
+                segments.append(nested)
+        else:
+            other = " ".join(_collect_inline_text(child, state).split())
+            if other:
+                segments.append(other)
+    return " ".join(segments)
+
+
+def _extract_table(
+    tbl_el: etree._Element, state: _DocxPackageState
+) -> tuple[tuple[str, ...], ...]:
+    rows: list[tuple[str, ...]] = []
+    for child in tbl_el:
+        ns, local = _split_tag(child.tag)
+        if ns == _MC_NS and local == "AlternateContent":
+            branch = _select_mc_branch(child)
+            if branch is not None:
+                for sub in branch:
+                    if _split_tag(sub.tag)[1] == "tbl":
+                        rows.extend(_extract_table(sub, state))
+            continue
+        if ns not in _W_NS_SET or local != "tr":
+            continue
+        cells: list[str] = []
+        for tc in child:
+            tc_ns, tc_local = _split_tag(tc.tag)
+            if tc_ns in _W_NS_SET and tc_local == "tc":
+                cells.append(_extract_cell_text(tc, state))
+        if cells:
+            rows.append(tuple(cells))
+    return tuple(rows)
+
+
+def _collect_txbx_paragraphs(
+    el: etree._Element, state: _DocxPackageState, flow: _SectionFlow
+) -> None:
+    stack: list[etree._Element] = [el]
+    while stack:
+        node = stack.pop()
+        ns, local = _split_tag(node.tag)
+        if ns == _MC_NS and local == "AlternateContent":
+            branch = _select_mc_branch(node)
+            if branch is not None:
+                stack.extend(reversed(list(branch)))
+            continue
+        if ns in _W_NS_SET and local == "del":
+            continue
+        if ns in _W_NS_SET and local == "txbxContent":
+            _walk_block_container(node, state, flow)
+            continue
+        stack.extend(reversed(list(node)))
+
+
+def _walk_block_element(
+    child: etree._Element, state: _DocxPackageState, flow: _SectionFlow
+) -> None:
+    ns, local = _split_tag(child.tag)
+    if ns == _MC_NS and local == "AlternateContent":
+        branch = _select_mc_branch(child)
+        if branch is not None:
+            _walk_block_container(branch, state, flow)
+        return
+    if ns not in _W_NS_SET:
+        _collect_txbx_paragraphs(child, state, flow)
+        return
+    if local == "del":
+        state.deleted_revisions += 1
+        return
+    if local in ("ins", "sdt", "sdtContent"):
+        _walk_block_container(child, state, flow)
+        return
+    if local == "p":
+        txt = " ".join(_collect_inline_text(child, state).split())
+        if txt:
+            flow.paragraphs.append(txt)
+            flow.items.append(("p", txt))
+        _collect_txbx_paragraphs(child, state, flow)
+    elif local == "tbl":
+        tbl = _extract_table(child, state)
+        if tbl:
+            flow.tables.append(tbl)
+            flow.items.append(("tbl", tbl))
+
+
+def _walk_block_container(
+    container: etree._Element, state: _DocxPackageState, flow: _SectionFlow
+) -> None:
+    for child in container:
+        _walk_block_element(child, state, flow)
+
+
+def _segment_body_sections(
+    body: etree._Element,
+) -> list[tuple[list[etree._Element], etree._Element | None]]:
+    segments: list[tuple[list[etree._Element], etree._Element | None]] = []
+    current: list[etree._Element] = []
+    for child in body:
+        ns, local = _split_tag(child.tag)
+        if ns in _W_NS_SET and local == "sectPr":
+            segments.append((current, child))
+            current = []
+            continue
+        current.append(child)
+        if ns in _W_NS_SET and local == "p":
+            ppr = next((c for c in child if _split_tag(c.tag)[1] == "pPr"), None)
+            sect_pr = (
+                next((c for c in ppr if _split_tag(c.tag)[1] == "sectPr"), None)
+                if ppr is not None
+                else None
+            )
+            if sect_pr is not None:
+                segments.append((current, sect_pr))
+                current = []
+    if current:
+        segments.append((current, None))
+    return segments
+
+
+_HfContent: TypeAlias = tuple[str, tuple[tuple[tuple[str, ...], ...], ...]]
+_HfSlotKey: TypeAlias = tuple[
+    Literal["header", "footer"], Literal["default", "first_page", "even_page"]
+]
+
+
+def _extract_hf_part(
+    part_path: str, state: _DocxPackageState
+) -> _HfContent | DocxFailure | None:
+    raw = state.xml_by_fold.get(part_path.casefold())
+    if raw is None:
+        return None
+    root = _parse_part_xml(raw, part_path)
+    if isinstance(root, DocxFailure):
+        return root
+    flow = _SectionFlow()
+    _walk_block_container(root, state, flow)
+    parts: list[str] = list(flow.paragraphs)
+    for tbl in flow.tables:
+        for row in tbl:
+            row_txt = " ".join(c for c in row if c)
+            if row_txt:
+                parts.append(row_txt)
+    return "\n".join(parts), tuple(flow.tables)
+
+
+def _normalize_hf_parity(
+    raw_type: str | None,
+) -> Literal["default", "first_page", "even_page"]:
+    if raw_type == "first":
+        return "first_page"
+    if raw_type == "even":
+        return "even_page"
+    return "default"
+
+
+def _collect_declared_hf(
+    sect_pr: etree._Element | None,
+    state: _DocxPackageState,
+) -> dict[_HfSlotKey, _HfContent] | DocxFailure:
+    declared: dict[_HfSlotKey, _HfContent] = {}
+    if sect_pr is None:
+        return declared
+    for child in sect_pr:
+        ns, local = _split_tag(child.tag)
+        if ns not in _W_NS_SET or local not in ("headerReference", "footerReference"):
+            continue
+        area: Literal["header", "footer"] = (
+            "header" if local == "headerReference" else "footer"
+        )
+        parity = _normalize_hf_parity(_get_w_attr(child, "type"))
+        rid = _get_rel_id(child)
+        if rid and rid in state.rels_map:
+            parsed = _extract_hf_part(state.rels_map[rid], state)
+            if isinstance(parsed, DocxFailure):
+                return parsed
+            if parsed is not None:
+                declared[(area, parity)] = parsed
+    return declared
+
+
+def _resolve_section_hf(
+    section_index: int,
+    sect_pr: etree._Element | None,
+    state: _DocxPackageState,
+    inherited: dict[_HfSlotKey, _HfContent],
+) -> tuple[DocxHeaderFooter, ...] | DocxFailure:
+    declared = _collect_declared_hf(sect_pr, state)
+    if isinstance(declared, DocxFailure):
+        return declared
+
+    out: list[DocxHeaderFooter] = []
+    for area, parity in _HF_SLOTS:
+        key = (area, parity)
+        if key in declared:
+            text, tables = declared[key]
+            if text or tables:
+                inherited[key] = (text, tables)
+                out.append(
+                    DocxHeaderFooter(
+                        section_index=section_index,
+                        area=area,
+                        parity=parity,
+                        is_linked_to_previous=False,
+                        text=text,
+                        tables=tables,
+                    )
+                )
+            else:
+                inherited.pop(key, None)
+        elif key in inherited:
+            text, tables = inherited[key]
+            out.append(
+                DocxHeaderFooter(
+                    section_index=section_index,
+                    area=area,
+                    parity=parity,
+                    is_linked_to_previous=True,
+                    text=text,
+                    tables=tables,
+                )
+            )
+    return tuple(out)
+
+
+def _extract_footnotes(
+    state: _DocxPackageState,
+) -> tuple[tuple[str, str], ...] | DocxFailure:
+    raw = state.xml_by_fold.get("word/footnotes.xml")
+    if raw is None:
+        return ()
+    root = _parse_part_xml(raw, "word/footnotes.xml")
+    if isinstance(root, DocxFailure):
+        return root
+    out: list[tuple[str, str]] = []
+    for child in root:
+        ns, local = _split_tag(child.tag)
+        if ns not in _W_NS_SET or local != "footnote":
+            continue
+        ftype = _get_w_attr(child, "type") or ""
+        fid = _get_w_attr(child, "id") or ""
+        if ftype in (
+            "separator",
+            "continuationSeparator",
+            "continuationNotice",
+        ) or fid in ("-1", "0"):
+            continue
+        flow = _SectionFlow()
+        _walk_block_container(child, state, flow)
+        text = " ".join(flow.paragraphs)
+        if text:
+            out.append((fid, text))
+    return tuple(out)
+
+
+def _extract_comments(
+    state: _DocxPackageState,
+) -> tuple[tuple[str, str], ...] | DocxFailure:
+    raw = state.xml_by_fold.get("word/comments.xml")
+    if raw is None:
+        return ()
+    root = _parse_part_xml(raw, "word/comments.xml")
+    if isinstance(root, DocxFailure):
+        return root
+    out: list[tuple[str, str]] = []
+    for child in root:
+        ns, local = _split_tag(child.tag)
+        if ns not in _W_NS_SET or local != "comment":
+            continue
+        cid = _get_w_attr(child, "id") or ""
+        flow = _SectionFlow()
+        _walk_block_container(child, state, flow)
+        text = " ".join(flow.paragraphs)
+        if text:
+            out.append((cid, text))
+    return tuple(out)
+
+
+def _append_hf_area(
+    hfs: tuple[DocxHeaderFooter, ...],
+    area: Literal["header", "footer"],
+    segments: list[tuple[str, bool]],
+    structured_lines: list[str],
+    md_lines: list[str] | None,
+) -> bool:
+    wrote = False
+    label = "Header" if area == "header" else "Footer"
+    for hf in hfs:
+        if hf.area == area and hf.text:
+            if segments:
+                segments.append(("\n", False))
+            segments.append((hf.text, False))
+            structured_lines.append(f"[{label}:{hf.parity}] {hf.text}")
+            if md_lines is not None:
+                md_lines.append(f"> {hf.text}")
+            wrote = True
+    return wrote
+
+
+def _append_section_outputs(
+    section: DocxSection,
+    flow_items: list[tuple[Literal["p", "tbl"], str | tuple[tuple[str, ...], ...]]],
+    segments: list[tuple[str, bool]],
+    structured_lines: list[str],
+    md_lines: list[str] | None,
+) -> None:
+    if segments:
+        segments.append(("\n\n", False))
+    structured_lines.append(f"[Section {section.section_index}]")
+    if md_lines is not None:
+        md_lines.append(f"## Section {section.section_index}")
+    _append_hf_area(
+        section.headers_footers, "header", segments, structured_lines, md_lines
+    )
+    for kind, item in flow_items:
+        if kind == "p":
+            assert isinstance(item, str)
+            if segments:
+                segments.append(("\n", False))
+            segments.append((item, False))
+            structured_lines.append(item)
+            if md_lines is not None:
+                md_lines.append(item)
+        else:
+            assert isinstance(item, tuple)
+            tsv = "\n".join("\t".join(row) for row in item)
+            if tsv:
+                if segments:
+                    segments.append(("\n", False))
+                segments.append((tsv, False))
+                structured_lines.extend("\t".join(row) for row in item)
+                if md_lines is not None and item:
+                    md_lines.append("| " + " | ".join(item[0]) + " |")
+                    md_lines.append("| " + " | ".join("---" for _ in item[0]) + " |")
+                    md_lines.extend("| " + " | ".join(r) + " |" for r in item[1:])
+    _append_hf_area(
+        section.headers_footers, "footer", segments, structured_lines, md_lines
+    )
+
+
+def _collect_docx_gaps(state: _DocxPackageState) -> list[DocxGap]:
+    gaps: list[DocxGap] = []
+    if state.deleted_revisions > 0:
+        gaps.append(
+            DocxGap(
+                code="suppressed_deleted_revisions",
+                message=(
+                    f"Excluded {state.deleted_revisions} w:del tracked deletion(s) "
+                    "from default prose"
+                ),
+                count=state.deleted_revisions,
+            )
+        )
+    if state.embeddings:
+        gaps.append(
+            DocxGap(
+                code="embedded_document_not_expanded",
+                message=(
+                    f"DOCX contains {len(state.embeddings)} unexpanded embedding(s) "
+                    "under word/embeddings/"
+                ),
+                count=len(state.embeddings),
+            )
+        )
+    return gaps
+
+
+def _build_sections_and_flows(
+    state: _DocxPackageState,
+    body: etree._Element,
+) -> (
+    tuple[
+        list[DocxSection],
+        list[tuple[str, bool]],
+        list[str],
+    ]
+    | DocxFailure
+):
+    inherited: dict[_HfSlotKey, _HfContent] = {}
+    sections: list[DocxSection] = []
+    plain_segments: list[tuple[str, bool]] = []
+    structured_lines: list[str] = []
+    for sec_idx, (sec_els, sect_pr) in enumerate(_segment_body_sections(body), start=1):
+        hfs = _resolve_section_hf(sec_idx, sect_pr, state, inherited)
+        if isinstance(hfs, DocxFailure):
+            return hfs
+        flow = _SectionFlow()
+        for el in sec_els:
+            _walk_block_element(el, state, flow)
+        section = DocxSection(
+            section_index=sec_idx,
+            paragraphs=tuple(flow.paragraphs),
+            tables=tuple(flow.tables),
+            headers_footers=hfs,
+        )
+        sections.append(section)
+        _append_section_outputs(
+            section, flow.items, plain_segments, structured_lines, None
+        )
+    return sections, plain_segments, structured_lines
+
+
+def _build_markdown_doc(
+    sections: list[DocxSection],
+    footnotes: tuple[tuple[str, str], ...],
+    comments: tuple[tuple[str, str], ...],
+) -> str:
+    md_lines: list[str] = []
+    for sec in sections:
+        md_lines.append(f"## Section {sec.section_index}")
+        md_lines.extend(
+            f"> {hf.text}"
+            for hf in sec.headers_footers
+            if hf.area == "header" and hf.text
+        )
+        md_lines.extend(sec.paragraphs)
+        for tbl in sec.tables:
+            if tbl:
+                md_lines.append("| " + " | ".join(tbl[0]) + " |")
+                md_lines.append("| " + " | ".join("---" for _ in tbl[0]) + " |")
+                md_lines.extend("| " + " | ".join(r) + " |" for r in tbl[1:])
+        md_lines.extend(
+            f"> {hf.text}"
+            for hf in sec.headers_footers
+            if hf.area == "footer" and hf.text
+        )
+    md_lines.extend(f"Footnote {fid}: {ftxt}" for fid, ftxt in footnotes)
+    md_lines.extend(f"Comment {cid}: {ctxt}" for cid, ctxt in comments)
+    return "\n\n".join(md_lines)
+
+
+def _handle_empty_docx(
+    meta: DocxMetadata,
+    sections: list[DocxSection],
+    gaps: list[DocxGap],
+    opts: DocxOptions,
+) -> DocxDocument | DocxFailure:
+    if opts.allow_empty_static:
+        return DocxDocument(
+            outcome="usable",
+            metadata=meta,
+            sections=tuple(sections),
+            footnotes=(),
+            comments=(),
+            plain_reading_order="",
+            canonical_structured="",
+            markdown="" if opts.include_markdown else None,
+            text_spans=(),
+            embeddings=(),
+            gaps=tuple(gaps),
+        )
+    if opts.escalation_policy == "fail_on_unusable":
+        return DocxFailure("empty_static", "DOCX contains no extractable text")
+    gaps.append(DocxGap(code="empty_static", message="DOCX contains no content"))
+    return DocxDocument(
+        outcome="partial",
+        metadata=meta,
+        sections=tuple(sections),
+        footnotes=(),
+        comments=(),
+        plain_reading_order="",
+        canonical_structured="",
+        markdown="" if opts.include_markdown else None,
+        text_spans=(),
+        embeddings=(),
+        gaps=tuple(gaps),
+    )
+
+
+def _append_notes_to_streams(
+    footnotes: tuple[tuple[str, str], ...],
+    comments: tuple[tuple[str, str], ...],
+    plain_segments: list[tuple[str, bool]],
+    structured_lines: list[str],
+) -> None:
+    for fid, ftxt in footnotes:
+        line = f"Footnote {fid}: {ftxt}"
+        if plain_segments:
+            plain_segments.append(("\n", False))
+        plain_segments.append((line, False))
+        structured_lines.append(line)
+    for cid, ctxt in comments:
+        line = f"Comment {cid}: {ctxt}"
+        if plain_segments:
+            plain_segments.append(("\n", False))
+        plain_segments.append((line, False))
+        structured_lines.append(line)
+
+
+def _build_docx_document(
+    state: _DocxPackageState,
+    body: etree._Element,
+    opts: DocxOptions,
+) -> DocxDocument | DocxFailure:
+    built = _build_sections_and_flows(state, body)
+    if isinstance(built, DocxFailure):
+        return built
+    sections, plain_segments, structured_lines = built
+
+    footnotes = _extract_footnotes(state)
+    comments = _extract_comments(state)
+    if isinstance(footnotes, DocxFailure):
+        return footnotes
+    if isinstance(comments, DocxFailure):
+        return comments
+    _append_notes_to_streams(footnotes, comments, plain_segments, structured_lines)
+
+    meta = DocxMetadata(
+        declared=_parse_declared_metadata(state.xml_by_fold),
+        computed_notices=(),
+    )
+    gaps = _collect_docx_gaps(state)
+
+    if not plain_segments and not state.embeddings:
+        return _handle_empty_docx(meta, sections, gaps, opts)
+
+    plain, spans = _build_spans(plain_segments, opts.span_basis)
+    markdown_text = (
+        _build_markdown_doc(sections, footnotes, comments)
+        if opts.include_markdown
+        else None
+    )
+    outcome: Literal["usable", "partial"] = "partial" if gaps else "usable"
+    return DocxDocument(
+        outcome=outcome,
+        metadata=meta,
+        sections=tuple(sections),
+        footnotes=footnotes,
+        comments=comments,
+        plain_reading_order=plain,
+        canonical_structured="\n".join(structured_lines),
+        markdown=markdown_text,
+        text_spans=spans,
+        embeddings=tuple(state.embeddings),
+        gaps=tuple(gaps),
+    )
+
+
+def _extract_docx_open(
+    stream: BinaryIO, byte_length: int, opts: DocxOptions
+) -> DocxDocument | DocxFailure:
+    prefix_err = _check_docx_prefix(stream.read(512), byte_length)
+    if prefix_err is not None:
+        return prefix_err
+    stream.seek(0)
+    loaded = _load_docx_package(stream, opts)
+    if isinstance(loaded, DocxFailure):
+        return loaded
+    doc_raw = loaded.xml_by_fold.get("word/document.xml")
+    if doc_raw is None:
+        return DocxFailure(
+            "typed_target_mismatch",
+            "Missing required word/document.xml part",
+        )
+    doc_root = _parse_part_xml(doc_raw, "word/document.xml")
+    if isinstance(doc_root, DocxFailure):
+        return doc_root
+    body = next((c for c in doc_root if _split_tag(c.tag)[1] == "body"), None)
+    if body is None:
+        return DocxFailure(
+            "corrupt_or_empty_document",
+            "word/document.xml lacks required w:body element",
+        )
+    loaded.rels_map = _parse_rels(
+        loaded.xml_by_fold, "word/_rels/document.xml.rels", "word/document.xml"
+    )
+    return _build_docx_document(loaded, body, opts)
+
+
+def extract_docx(
+    source: bytes | str | PathLike[str],
+    *,
+    options: DocxOptions | None = None,
+) -> DocxDocument | DocxFailure:
+    """Validate and extract a DOCX container into sections, revisions, and embeddings."""
+    opts = options if options is not None else DocxOptions()
+    try:
+        with open_regular_source(
+            source, max_input_bytes=opts.max_input_bytes
+        ) as opened:
+            return _extract_docx_open(opened.stream, opened.byte_length, opts)
+    except SecurityError as exc:
+        return _map_security_error(exc.code, exc.reason, exc.detail)
+    except zipfile.BadZipFile as exc:
+        return DocxFailure(
+            "corrupt_or_empty_document",
+            "Corrupt or invalid DOCX archive",
+            detail=str(exc),
+        )
+
+
+def _verify_docx_for_embedding(
+    source: bytes | str | PathLike[str], opts: DocxOptions
+) -> DocxFailure | None:
+    with open_regular_source(source, max_input_bytes=opts.max_input_bytes) as opened:
+        prefix_err = _check_docx_prefix(opened.stream.read(512), opened.byte_length)
+        if prefix_err is not None:
+            return prefix_err
+        opened.stream.seek(0)
+        with zipfile.ZipFile(opened.stream, mode="r") as zf:
+            kind = classify_pk_container(zf, max_entries=10_000)
+            if kind == "disallowed_macro":
+                return DocxFailure(
+                    "disallowed_format",
+                    "Macro-enabled Word container (.docm) is disallowed",
+                )
+            if kind != "docx":
+                return DocxFailure(
+                    "typed_target_mismatch",
+                    f"PK container classified as '{kind}', expected 'docx'",
+                )
+    return None
+
+
+def extract_embedding(
+    source: bytes | str | PathLike[str],
+    *,
+    locator: str,
+    expected_sha256: str | None = None,
+    options: DocxOptions | None = None,
+) -> bytes | DocxFailure:
+    """Retrieve bounded, SHA-256-verified bytes for a ``word/embeddings/*`` entry."""
+    opts = options if options is not None else DocxOptions()
+    try:
+        verify_err = _verify_docx_for_embedding(source, opts)
+        if verify_err is not None:
+            return verify_err
+        norm_locator = normalize_entry_name(locator)
+        if not norm_locator.casefold().startswith("word/embeddings/"):
+            return DocxFailure(
+                "artifact_not_found",
+                f"DOCX embedding locator must reside under word/embeddings/: '{locator}'",
+            )
+        return read_verified_zip_member(
+            source,
+            locator=norm_locator,
+            expected_sha256=expected_sha256,
+            limits=_docx_zip_limits(opts),
+        )
+    except SecurityError as exc:
+        return _map_security_error(exc.code, exc.reason, exc.detail)
+    except zipfile.BadZipFile as exc:
+        return DocxFailure(
+            "corrupt_or_empty_document",
+            "Corrupt or invalid DOCX archive",
+            detail=str(exc),
+        )

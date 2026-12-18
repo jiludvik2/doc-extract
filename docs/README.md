@@ -25,6 +25,7 @@ Every artifact under `docs/` falls into one of two distinct classes:
 | `docs/decision-support/` | Supporting probes, fixture comparisons, and decision evidence | `adr-NNN-<description>.<ext>` | Non-governing (no front matter) |
 | `docs/designs/` | Technical designs and retained design amendments | `design-NNN-<concern>.md`, `design-NNN-zNNN-amendment-<slug>.md` | `type: design` (`id: DESIGN-NNN`), `type: design-amendment` (`id: DESIGN-NNN-AMENDMENT-NNN`, `design_id: DESIGN-NNN`, `affected_scopes`) |
 | `docs/roadmaps/` | Outcome roadmaps | `roadmap-NNN-<scope>.md` | `type: roadmap`, `id: ROADMAP-NNN` |
+| `docs/guides/` | Operational consumer guides and migration cookbooks | `<kebab-case-topic>.md` | Non-governing (no front matter) |
 | docs/apis/ *(on demand)* | Wire / schema API contract families (create only if added) | `api-NNN-<api-name>/api-contract.md` (alongside wire specs) | `type: api-contract`, `id: API-NNN` (`contract_paths`) |
 | `docs/research/` | Repo-local exploratory analyses and external benchmark summaries | `<kebab-case-topic>.md` | Non-governing (no front matter) |
 | `docs/verification/` | Repo-local verification records, corpus parity runs, and fidelity test reports | `<kebab-case-record>.md` | Non-governing (no front matter) |

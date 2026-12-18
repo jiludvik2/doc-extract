@@ -61,14 +61,14 @@ if sniffed.target_format == "pdf":
     assert isinstance(doc, PdfDocument) or doc.error_code
 ```
 
-See [DESIGN-001](docs/designs/design-001-document-extraction.md) for per-module data types, Hop-2 child retrieval functions, and resource caps.
+See [DESIGN-001](docs/designs/design-001-document-extraction.md) for per-module data types, Hop-2 child retrieval functions, and resource caps, and the [Consumer Cookbook](docs/guides/consumer-cookbook.md) for Python integration recipes and adapter migration steps.
 
 ## Repository Layout & Verification
 
 ```text
 src/doc_extract/   Intake (unwrap, sniff), opt-in _security helpers, 8 format modules, thin cli
 tests/             Unit/isolation suites and 156-case offline/local evaluation suite (tests/evaluation/)
-docs/              Requirements, architecture, ADRs, DESIGN-001, and evaluation specifications
+docs/              Requirements, architecture, ADRs, DESIGN-001, guides, and evaluation specs
 ```
 
 See [docs/README.md](docs/README.md) for documentation conventions and [AGENTS.md](AGENTS.md) for repository engineering standards and delivery gates.

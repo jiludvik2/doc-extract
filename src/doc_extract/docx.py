@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import posixpath
+import re
 import zipfile
 from dataclasses import dataclass, field
 from os import PathLike
@@ -54,6 +55,7 @@ _PK_MAGICS = (b"PK\x03\x04", b"PK\x05\x06")
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _PROLOG_SCAN_CAP = 65_536
 
+_HEADING_STYLE_RE = re.compile(r"^heading\s*([1-6])$", re.IGNORECASE)
 _W_NS_SET = frozenset(
     {
         "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
@@ -216,13 +218,25 @@ class _DocxPackageState:
     rels_map: dict[str, str] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class _ParagraphFlowItem:
+    text: str
+    heading_level: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _TableFlowItem:
+    rows: tuple[tuple[str, ...], ...]
+
+
+_FlowItem: TypeAlias = _ParagraphFlowItem | _TableFlowItem
+
+
 @dataclass(slots=True)
 class _SectionFlow:
     paragraphs: list[str] = field(default_factory=list)
     tables: list[tuple[tuple[str, ...], ...]] = field(default_factory=list)
-    items: list[tuple[Literal["p", "tbl"], str | tuple[tuple[str, ...], ...]]] = field(
-        default_factory=list
-    )
+    items: list[_FlowItem] = field(default_factory=list)
 
 
 def _map_security_error(
@@ -557,6 +571,19 @@ def _extract_table(
     return tuple(rows)
 
 
+def _extract_heading_level(p_el: etree._Element) -> int | None:
+    for child in p_el:
+        ns, local = _split_tag(child.tag)
+        if ns in _W_NS_SET and local == "pPr":
+            for prop in child:
+                p_ns, p_local = _split_tag(prop.tag)
+                if p_ns in _W_NS_SET and p_local == "pStyle":
+                    val = _get_w_attr(prop, "val")
+                    match = _HEADING_STYLE_RE.match(val.strip()) if val else None
+                    return int(match.group(1)) if match else None
+    return None
+
+
 def _collect_txbx_paragraphs(
     el: etree._Element, state: _DocxPackageState, flow: _SectionFlow
 ) -> None:
@@ -599,13 +626,13 @@ def _walk_block_element(
         txt = " ".join(_collect_inline_text(child, state).split())
         if txt:
             flow.paragraphs.append(txt)
-            flow.items.append(("p", txt))
+            flow.items.append(_ParagraphFlowItem(txt, _extract_heading_level(child)))
         _collect_txbx_paragraphs(child, state, flow)
     elif local == "tbl":
         tbl = _extract_table(child, state)
         if tbl:
             flow.tables.append(tbl)
-            flow.items.append(("tbl", tbl))
+            flow.items.append(_TableFlowItem(tbl))
 
 
 def _walk_block_container(
@@ -805,7 +832,6 @@ def _append_hf_area(
     area: Literal["header", "footer"],
     segments: list[tuple[str, bool]],
     structured_lines: list[str],
-    md_lines: list[str] | None,
 ) -> bool:
     wrote = False
     label = "Header" if area == "header" else "Footer"
@@ -815,51 +841,34 @@ def _append_hf_area(
                 segments.append(("\n", False))
             segments.append((hf.text, False))
             structured_lines.append(f"[{label}:{hf.parity}] {hf.text}")
-            if md_lines is not None:
-                md_lines.append(f"> {hf.text}")
             wrote = True
     return wrote
 
 
 def _append_section_outputs(
     section: DocxSection,
-    flow_items: list[tuple[Literal["p", "tbl"], str | tuple[tuple[str, ...], ...]]],
+    flow_items: list[_FlowItem],
     segments: list[tuple[str, bool]],
     structured_lines: list[str],
-    md_lines: list[str] | None,
 ) -> None:
     if segments:
         segments.append(("\n\n", False))
     structured_lines.append(f"[Section {section.section_index}]")
-    if md_lines is not None:
-        md_lines.append(f"## Section {section.section_index}")
-    _append_hf_area(
-        section.headers_footers, "header", segments, structured_lines, md_lines
-    )
-    for kind, item in flow_items:
-        if kind == "p":
-            assert isinstance(item, str)
+    _append_hf_area(section.headers_footers, "header", segments, structured_lines)
+    for item in flow_items:
+        if isinstance(item, _ParagraphFlowItem):
             if segments:
                 segments.append(("\n", False))
-            segments.append((item, False))
-            structured_lines.append(item)
-            if md_lines is not None:
-                md_lines.append(item)
+            segments.append((item.text, False))
+            structured_lines.append(item.text)
         else:
-            assert isinstance(item, tuple)
-            tsv = "\n".join("\t".join(row) for row in item)
+            tsv = "\n".join("\t".join(row) for row in item.rows)
             if tsv:
                 if segments:
                     segments.append(("\n", False))
                 segments.append((tsv, False))
-                structured_lines.extend("\t".join(row) for row in item)
-                if md_lines is not None and item:
-                    md_lines.append("| " + " | ".join(item[0]) + " |")
-                    md_lines.append("| " + " | ".join("---" for _ in item[0]) + " |")
-                    md_lines.extend("| " + " | ".join(r) + " |" for r in item[1:])
-    _append_hf_area(
-        section.headers_footers, "footer", segments, structured_lines, md_lines
-    )
+                structured_lines.extend("\t".join(row) for row in item.rows)
+    _append_hf_area(section.headers_footers, "footer", segments, structured_lines)
 
 
 def _collect_docx_gaps(state: _DocxPackageState) -> list[DocxGap]:
@@ -895,6 +904,7 @@ def _build_sections_and_flows(
 ) -> (
     tuple[
         list[DocxSection],
+        list[tuple[DocxSection, list[_FlowItem]]],
         list[tuple[str, bool]],
         list[str],
     ]
@@ -902,6 +912,7 @@ def _build_sections_and_flows(
 ):
     inherited: dict[_HfSlotKey, _HfContent] = {}
     sections: list[DocxSection] = []
+    section_flows: list[tuple[DocxSection, list[_FlowItem]]] = []
     plain_segments: list[tuple[str, bool]] = []
     structured_lines: list[str] = []
     for sec_idx, (sec_els, sect_pr) in enumerate(_segment_body_sections(body), start=1):
@@ -918,39 +929,53 @@ def _build_sections_and_flows(
             headers_footers=hfs,
         )
         sections.append(section)
-        _append_section_outputs(
-            section, flow.items, plain_segments, structured_lines, None
-        )
-    return sections, plain_segments, structured_lines
+        section_flows.append((section, flow.items))
+        _append_section_outputs(section, flow.items, plain_segments, structured_lines)
+    return sections, section_flows, plain_segments, structured_lines
+
+
+def _escape_md_cell(cell: str) -> str:
+    return cell.replace("|", "\\|").replace("\r\n", "\n").replace("\n", "<br>")
+
+
+def _format_md_table(rows: tuple[tuple[str, ...], ...]) -> str:
+    col_count = max(len(row) for row in rows)
+    formatted: list[str] = []
+    for idx, row in enumerate(rows):
+        padded = [*(_escape_md_cell(c) for c in row), *([""] * (col_count - len(row)))]
+        formatted.append("| " + " | ".join(padded) + " |")
+        if idx == 0:
+            formatted.append("| " + " | ".join("---" for _ in range(col_count)) + " |")
+    return "\n".join(formatted)
 
 
 def _build_markdown_doc(
-    sections: list[DocxSection],
+    section_flows: list[tuple[DocxSection, list[_FlowItem]]],
     footnotes: tuple[tuple[str, str], ...],
     comments: tuple[tuple[str, str], ...],
 ) -> str:
-    md_lines: list[str] = []
-    for sec in sections:
-        md_lines.append(f"## Section {sec.section_index}")
-        md_lines.extend(
+    md_blocks: list[str] = []
+    for sec, flow_items in section_flows:
+        md_blocks.append(f"## Section {sec.section_index}")
+        md_blocks.extend(
             f"> {hf.text}"
             for hf in sec.headers_footers
             if hf.area == "header" and hf.text
         )
-        md_lines.extend(sec.paragraphs)
-        for tbl in sec.tables:
-            if tbl:
-                md_lines.append("| " + " | ".join(tbl[0]) + " |")
-                md_lines.append("| " + " | ".join("---" for _ in tbl[0]) + " |")
-                md_lines.extend("| " + " | ".join(r) + " |" for r in tbl[1:])
-        md_lines.extend(
+        for item in flow_items:
+            if isinstance(item, _ParagraphFlowItem):
+                prefix = "#" * item.heading_level + " " if item.heading_level else ""
+                md_blocks.append(prefix + item.text)
+            elif item.rows:
+                md_blocks.append(_format_md_table(item.rows))
+        md_blocks.extend(
             f"> {hf.text}"
             for hf in sec.headers_footers
             if hf.area == "footer" and hf.text
         )
-    md_lines.extend(f"Footnote {fid}: {ftxt}" for fid, ftxt in footnotes)
-    md_lines.extend(f"Comment {cid}: {ctxt}" for cid, ctxt in comments)
-    return "\n\n".join(md_lines)
+    md_blocks.extend(f"Footnote {fid}: {ftxt}" for fid, ftxt in footnotes)
+    md_blocks.extend(f"Comment {cid}: {ctxt}" for cid, ctxt in comments)
+    return "\n\n".join(md_blocks)
 
 
 def _handle_empty_docx(
@@ -1019,7 +1044,7 @@ def _build_docx_document(
     built = _build_sections_and_flows(state, body)
     if isinstance(built, DocxFailure):
         return built
-    sections, plain_segments, structured_lines = built
+    sections, section_flows, plain_segments, structured_lines = built
 
     footnotes = _extract_footnotes(state)
     comments = _extract_comments(state)
@@ -1040,7 +1065,7 @@ def _build_docx_document(
 
     plain, spans = _build_spans(plain_segments, opts.span_basis)
     markdown_text = (
-        _build_markdown_doc(sections, footnotes, comments)
+        _build_markdown_doc(section_flows, footnotes, comments)
         if opts.include_markdown
         else None
     )

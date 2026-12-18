@@ -202,6 +202,63 @@ def test_docx_sections_revisions_alternate_content_and_hop2(tmp_path: Path) -> N
     assert miss_emb.error_code == "artifact_not_found"
 
 
+def test_docx_markdown_headings_interleaving_and_gfm_tables() -> None:
+    ct = (
+        b'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        b'<Default Extension="xml" ContentType="application/xml"/></Types>'
+    )
+    doc = (
+        b'<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>'
+        b'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Annual Filing</w:t></w:r></w:p>'
+        b"<w:p><w:r><w:t>Introductory paragraph.</w:t></w:r></w:p>"
+        b"<w:tbl><w:tr>"
+        b"<w:tc><w:p><w:r><w:t>Col A</w:t></w:r></w:p></w:tc>"
+        b"<w:tc><w:p><w:r><w:t>Col B</w:t></w:r></w:p></w:tc>"
+        b"</w:tr><w:tr>"
+        b"<w:tc><w:p><w:r><w:t>A | B</w:t></w:r></w:p></w:tc>"
+        b"<w:tc><w:p><w:r><w:t>100</w:t></w:r></w:p></w:tc>"
+        b"</w:tr></w:tbl>"
+        b"<w:p><w:r><w:t>Trailing paragraph after table.</w:t></w:r></w:p>"
+        b'<w:p><w:pPr><w:pStyle w:val="Heading 2"/></w:pPr><w:r><w:t>Appendix Notes</w:t></w:r></w:p>'
+        b"<w:sectPr/></w:body></w:document>"
+    )
+    docx_bytes = build_zip_bytes(
+        [("[Content_Types].xml", ct), ("word/document.xml", doc)]
+    )
+    parsed = extract_docx(docx_bytes, options=DocxOptions(include_markdown=True))
+    assert isinstance(parsed, DocxDocument)
+
+    # Framing-free plain_reading_order retains interleaving without Markdown tokens.
+    assert "#" not in parsed.plain_reading_order
+    assert "| Col A |" not in parsed.plain_reading_order
+    plain_tokens = (
+        "Annual Filing",
+        "Introductory paragraph.",
+        "Col A\tCol B",
+        "Trailing paragraph after table.",
+        "Appendix Notes",
+    )
+    plain_positions = [parsed.plain_reading_order.index(tok) for tok in plain_tokens]
+    assert plain_positions == sorted(plain_positions)
+
+    md = parsed.markdown
+    assert md is not None
+    expected_table = "| Col A | Col B |\n| --- | --- |\n| A \\| B | 100 |"
+    assert expected_table in md
+    assert "| Col A | Col B |\n\n| --- | --- |" not in md
+    md_tokens = (
+        "## Section 1",
+        "# Annual Filing",
+        "Introductory paragraph.",
+        expected_table,
+        "Trailing paragraph after table.",
+        "## Appendix Notes",
+    )
+    md_positions = [md.index(tok) for tok in md_tokens]
+    assert md_positions == sorted(md_positions)
+
+
 def test_docx_security_and_wrong_format_failures() -> None:
     assert (
         isinstance(res44 := extract_docx(docx_xxe_doctype()), DocxFailure)

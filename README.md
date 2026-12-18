@@ -19,7 +19,7 @@ Base `doc-extract` (`dependencies = []`) runs `unwrap`, `sniff`, `zip`, `text`, 
 | Extra | Dependencies Installed | Enabled Modules |
 | :--- | :--- | :--- |
 | `(default core)` | Pure Python stdlib (`[]`) | `unwrap`, `sniff`, `zip`, `text`, CLI `--version`/`--help` |
-| `[pdf]` | `pypdf>=6.0,<7`, `cryptography>=44.0,<47`, `pypdfium2>=5.0,<6` | `doc_extract.pdf` |
+| `[pdf]` | `pypdf>=6.0,<7`, `cryptography>=50.0,<51`, `pypdfium2>=5.0,<6` | `doc_extract.pdf` |
 | `[html]` | `lxml>=6.0,<7` | `doc_extract.html` |
 | `[docx]` / `[xlsx]` / `[pptx]` / `[ooxml]` / `[xml]` | `lxml>=6.0,<7` | `doc_extract.docx`, `xlsx`, `pptx`, `xml` |
 | `[all]` | `pypdf`, `cryptography`, `pypdfium2`, `lxml` | All 8 format modules & CLI dispatch |

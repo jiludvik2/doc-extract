@@ -37,7 +37,7 @@ jobs:
         run: uv run --locked ruff format --check .
       - name: Dependency vulnerability audit
         run: |
-          uv export --locked --quiet --no-dev --format requirements-txt --no-hashes --no-emit-project > "$RUNNER_TEMP/req.txt"
+          uv export --locked --quiet --all-extras --no-dev --format requirements-txt --no-hashes --no-emit-project > "$RUNNER_TEMP/req.txt"
           if grep -qE '^[^#[:space:]]' "$RUNNER_TEMP/req.txt"; then
             python -m venv "$RUNNER_TEMP/audit-venv"
             "$RUNNER_TEMP/audit-venv/bin/pip" install --quiet --disable-pip-version-check pip-audit==2.10.1

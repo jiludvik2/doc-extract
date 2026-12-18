@@ -38,6 +38,7 @@ Use direct calls when a consumer already knows the format (PDFs, HTML/DOM, PPTX,
 
 ```python
 from pathlib import Path
+
 from doc_extract.pdf import PdfDocument, PdfFailure, PdfOptions, extract_pdf
 
 result = extract_pdf(
@@ -85,16 +86,28 @@ facts = doc.structured_facts
 When inputs arrive with untrusted extensions, compressed streams (`.gz`/`.bz2`/`.xz`), or mixed MIME types, compose `unwrap_single_layer -> sniff_format -> match` and retain intake notices (`compression_notice`, `hint_mismatch_notice`) in your own caller metadata. See [tests/evaluation/adapter.py](../../tests/evaluation/adapter.py) and [src/doc_extract/cli.py](../../src/doc_extract/cli.py) for complete reference implementations.
 
 ```python
+from collections.abc import Callable
+
 from doc_extract.docx import extract_docx
 from doc_extract.html import HtmlOptions, extract_html
 from doc_extract.pdf import PdfOptions, extract_pdf
 from doc_extract.pptx import extract_pptx
-from doc_extract.sniff import SniffFailure, SniffOptions, sniff_format
+from doc_extract.sniff import FormatTarget, SniffFailure, SniffOptions, sniff_format
 from doc_extract.text import extract_text
 from doc_extract.unwrap import UnwrapFailure, unwrap_single_layer
 from doc_extract.xlsx import XlsxOptions, extract_xlsx
 from doc_extract.xml import extract_xml
 from doc_extract.zip import extract_zip_inventory
+
+_DIRECT_ADAPTERS: dict[FormatTarget, Callable[[bytes], object]] = {
+    "pdf": lambda data: extract_pdf(data, options=PdfOptions()),
+    "docx": extract_docx,
+    "xlsx": lambda data: extract_xlsx(data, options=XlsxOptions(max_cells=200_000)),
+    "pptx": extract_pptx,
+    "xml": extract_xml,
+    "zip": extract_zip_inventory,
+    "text": extract_text,
+}
 
 
 def extract_mixed(
@@ -118,29 +131,16 @@ def extract_mixed(
     if sniffed.hint_mismatch_notice is not None:
         notices["hint_provenance"] = sniffed.hint_mismatch_notice
 
-    match sniffed.target_format:
-        case "pdf":
-            return extract_pdf(unwrapped.payload, options=PdfOptions()), notices
-        case "html":
-            return extract_html(
+    if sniffed.target_format == "html":
+        return (
+            extract_html(
                 unwrapped.payload,
                 declared_hint=sniffed.remaining_hint,
                 options=HtmlOptions(),
-            ), notices
-        case "docx":
-            return extract_docx(unwrapped.payload), notices
-        case "xlsx":
-            return extract_xlsx(
-                unwrapped.payload, options=XlsxOptions(max_cells=200_000)
-            ), notices
-        case "pptx":
-            return extract_pptx(unwrapped.payload), notices
-        case "xml":
-            return extract_xml(unwrapped.payload), notices
-        case "zip":
-            return extract_zip_inventory(unwrapped.payload), notices
-        case "text":
-            return extract_text(unwrapped.payload), notices
+            ),
+            notices,
+        )
+    return _DIRECT_ADAPTERS[sniffed.target_format](unwrapped.payload), notices
 ```
 
 ### Pattern C: Hop-2 Caller-Pull Retrieval
@@ -190,7 +190,7 @@ Keep these contract details in mind when wiring callers:
 
 - **Direct adapters never unwrap or cross-dispatch:** Passing raw `.gz` bytes or an HTML file to `extract_pdf` returns `PdfFailure`; use `unwrap_single_layer` + `sniff_format` for unknown or compressed inputs.
 - **Markdown output is opt-in:** `include_markdown` defaults to `False` on `PdfOptions`, `HtmlOptions`, `DocxOptions`, `XlsxOptions`, and `PptxOptions` (`result.markdown` is `None` unless `include_markdown=True`).
-- **`declared_hint` on direct calls:** Only `unwrap_single_layer`, `sniff_format`, and `extract_html` accept `declared_hint`; pass `sniffed.remaining_hint` into `extract_html` so HTTP `Content-Type` charset headers inform fallback decoding.
+- **`declared_hint` on direct calls:** Only `unwrap_single_layer`, `sniff_format`, and `extract_html` accept `declared_hint`; pass `sniffed.remaining_hint` into `extract_html` so HTTP `Content-Type` charset headers are tried first during decoding (before BOM and fallback heuristics).
 - **Framing-free spans:** `text_spans` (`span_basis="utf8_bytes"` by default, `"unicode_codepoints"` opt-in) index `plain_reading_order` (`text` on `PlainText`) while excluding synthetic framing like `[Page N]\n` and `[Sheet ...]\n`.
 - **`ZipInventory` never triggers `fail_on_unusable`:** `extract_zip_inventory` always yields `outcome="partial"` (with an `empty_archive` gap on empty ZIPs) so mixed pipelines can inspect and pull Hop-2 members cleanly.
 - **Spreadsheet caps (`OPD-2`):** `XlsxOptions(max_cells=None, max_rows=None)` is uncapped by default (bounded by ZIP/XML stream byte caps); untrusted scale pipelines should pass explicit `max_cells` / `max_rows` limits.

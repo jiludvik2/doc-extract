@@ -286,6 +286,7 @@ def test_synthetic_archives_and_ooxml_structural_contracts() -> None:
         "docx_tracked_revisions",
         "docx_alternate_content_and_separators",
         "docx_embedded_xlsx",
+        "docx_field_codes_lists_endnotes_media",
         "xlsx_swapped_book_a",
         "xlsx_swapped_book_b",
         "xlsx_date_epochs",
@@ -582,6 +583,30 @@ def test_doc_extract_adapter_passes_all_synthetic_cases() -> None:
                 f"det={ev.repeat_deterministic} budgets={ev.budget_violations} checks={bad_checks}"
             )
     assert not failures, "\n".join(failures)
+
+    # Multi-line contains_all checks must not pass when newlines/indentation are flattened
+    multiline_check = FactCheck(
+        check_id="ml-1",
+        kind="contains_all",
+        values=("```python\ndef run() -> int:\n    return 1\n```",),
+        scope="primary_article_markdown",
+    )
+    exact_out = CandidateOutput(
+        outcome="usable",
+        primary_text="def run() -> int: return 1",
+        metadata={
+            "primary_article_markdown": "```python\ndef run() -> int:\n    return 1\n```"
+        },
+    )
+    flattened_out = CandidateOutput(
+        outcome="usable",
+        primary_text="def run() -> int: return 1",
+        metadata={
+            "primary_article_markdown": "```python def run() -> int: return 1 ```"
+        },
+    )
+    assert evaluate_fact_checks(exact_out, (multiline_check,))[0].passed is True
+    assert evaluate_fact_checks(flattened_out, (multiline_check,))[0].passed is False
 
 
 def test_runner_cli_summary_isolation_and_unavailable_tier_stats(

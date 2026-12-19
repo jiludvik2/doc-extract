@@ -67,7 +67,7 @@ See [DESIGN-001](docs/designs/design-001-document-extraction.md) for per-module 
 
 ```text
 src/doc_extract/   Intake (unwrap, sniff), opt-in _security helpers, 8 format modules, thin cli
-tests/             Unit/isolation suites and 156-case offline/local evaluation suite (tests/evaluation/)
+tests/             Unit/isolation suites and 176-case offline/local evaluation suite (tests/evaluation/)
 docs/              Requirements, architecture, ADRs, DESIGN-001, guides, and evaluation specs
 ```
 

@@ -1714,6 +1714,7 @@ TECHNICAL_FEATURE_CASES: tuple[EvaluationCase, ...] = (
             _fc(
                 "tf80-7", "contains_all", "unextracted_media", scope="computed_notices"
             ),
+            _fc("tf80-8", "gap_present", "suppressed_deleted_revisions"),
         ),
         source_repo="deck-builder",
         hint=".docx",

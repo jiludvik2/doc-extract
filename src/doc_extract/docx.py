@@ -226,6 +226,7 @@ class _DocxPackageState:
 class _ParagraphFlowItem:
     text: str
     heading_level: int | None = None
+    is_list_item: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -484,6 +485,8 @@ def _parse_rels(
 
 _INLINE_TOKEN_MAP: dict[str, str] = {
     "delText": "",
+    "delInstrText": "",
+    "instrText": "",
     "txbxContent": "",
     "tab": "\t",
     "br": "\n",
@@ -515,7 +518,7 @@ def _collect_inline_text(el: etree._Element, state: _DocxPackageState) -> str:
             return ""
         if local in _INLINE_TOKEN_MAP:
             return _INLINE_TOKEN_MAP[local]
-        if local in ("t", "instrText"):
+        if local == "t":
             return el.text or ""
         if local == "tbl":
             return _render_nested_table_inline(el, state)
@@ -586,17 +589,34 @@ def _extract_table(
     return tuple(rows)
 
 
-def _extract_heading_level(p_el: etree._Element) -> int | None:
+def _has_active_num_pr(num_pr: etree._Element) -> bool:
+    for sub in num_pr:
+        s_ns, s_local = _split_tag(sub.tag)
+        if s_ns in _W_NS_SET and s_local == "numId":
+            val = (_get_w_attr(sub, "val") or "").strip()
+            return bool(val) and val != "0"
+    return False
+
+
+def _extract_paragraph_style(p_el: etree._Element) -> tuple[int | None, bool]:
+    heading_level: int | None = None
+    is_list_item = False
     for child in p_el:
         ns, local = _split_tag(child.tag)
         if ns in _W_NS_SET and local == "pPr":
             for prop in child:
                 p_ns, p_local = _split_tag(prop.tag)
-                if p_ns in _W_NS_SET and p_local == "pStyle":
+                if p_ns not in _W_NS_SET:
+                    continue
+                if p_local == "pStyle":
                     val = _get_w_attr(prop, "val")
                     match = _HEADING_STYLE_RE.match(val.strip()) if val else None
-                    return int(match.group(1)) if match else None
-    return None
+                    if match:
+                        heading_level = int(match.group(1))
+                elif p_local == "numPr":
+                    is_list_item = _has_active_num_pr(prop)
+            break
+    return heading_level, is_list_item
 
 
 def _collect_txbx_paragraphs(
@@ -639,8 +659,11 @@ def _walk_block_element(
     if local == "p":
         txt = " ".join(_collect_inline_text(child, state).split())
         if txt:
+            heading_level, is_list_item = _extract_paragraph_style(child)
             flow.paragraphs.append(txt)
-            flow.items.append(_ParagraphFlowItem(txt, _extract_heading_level(child)))
+            flow.items.append(
+                _ParagraphFlowItem(txt, heading_level, is_list_item=is_list_item)
+            )
         _collect_txbx_paragraphs(child, state, flow)
     elif local == "tbl":
         tbl = _extract_table(child, state)
@@ -999,7 +1022,12 @@ def _build_markdown_doc(
         )
         for item in flow_items:
             if isinstance(item, _ParagraphFlowItem):
-                prefix = "#" * item.heading_level + " " if item.heading_level else ""
+                if item.heading_level:
+                    prefix = "#" * item.heading_level + " "
+                elif item.is_list_item:
+                    prefix = "- "
+                else:
+                    prefix = ""
                 md_blocks.append(prefix + item.text)
             elif item.rows:
                 md_blocks.append(_format_md_table(item.rows))

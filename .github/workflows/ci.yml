@@ -73,6 +73,11 @@ jobs:
               "LICENSE",
           }
           pins = json.loads((vendor / "ORIGIN.json").read_text(encoding="utf-8"))["files"]
+          actual_entries = {p.name for p in vendor.iterdir()}
+          if actual_entries != expected | {"ORIGIN.json"}:
+              raise SystemExit(
+                  f"unexpected entries in {vendor}: {sorted(actual_entries ^ (expected | {'ORIGIN.json'}))}"
+              )
           if set(pins) != expected:
               raise SystemExit("repo-hygiene pin manifest must list exactly the 6 vendored files")
           for name in sorted(expected):
@@ -90,7 +95,7 @@ jobs:
       - name: Repository hygiene PR diff guard
         if: github.event_name == 'pull_request'
         run: |
-          git fetch --no-tags --depth=0 origin "${GITHUB_BASE_REF}"
+          git rev-parse --verify "refs/remotes/origin/${GITHUB_BASE_REF}" >/dev/null
           python .github/vendor/repo-hygiene/repo_hygiene.py . \
             --checks diff --diff "origin/${GITHUB_BASE_REF}" --strict \
             --exclude '.github/vendor/repo-hygiene/**'

@@ -17,7 +17,7 @@ Universal Git and PR rules (single checkout, no worktrees, implementation author
 
 ## Required local checks and delivery gates
 
-**Prerequisites:** `Python >=3.11` and `uv`, plus external user-installed CLIs `repo-hygiene` and `git-delivery` on `PATH` (and Preflight's external `check_artifact.py` script from the Preflight skill checkout when validating governing documents under `docs/`).
+**Prerequisites:** `Python >=3.11` and `uv`, plus external user-installed CLIs `deslop-please` (`0.2.0`), `betterleaks` (`1.10.1`), `repo-hygiene`, and `git-delivery` on `PATH` (and Preflight's external `check_artifact.py` script from the Preflight skill checkout when validating governing documents under `docs/`).
 
 Run all of the following from the repository root before committing or pushing:
 

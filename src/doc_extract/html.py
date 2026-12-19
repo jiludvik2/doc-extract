@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from os import PathLike
-from typing import Literal, TypeAlias
+from typing import Literal, TypeAlias, assert_never
 
 from lxml import etree, html as lxml_html
 
@@ -35,7 +35,6 @@ HtmlFailureCode: TypeAlias = Literal[
     "artifact_not_found",
     "sha256_mismatch",
 ]
-
 HtmlGapCode: TypeAlias = Literal[
     "obfuscated_contact",
     "excluded_inert_or_closed_template",
@@ -45,7 +44,6 @@ HtmlGapCode: TypeAlias = Literal[
     "script_shell_only",
     "empty_static",
 ]
-
 HtmlJsonScalar: TypeAlias = str | int | float | bool | None
 HtmlJsonValue: TypeAlias = (
     HtmlJsonScalar | dict[str, "HtmlJsonValue"] | list["HtmlJsonValue"]
@@ -72,61 +70,35 @@ _BOMS: tuple[tuple[bytes, str, str], ...] = (
     (b"\xff\xfe", "utf-16", "utf-16"),
     (b"\xfe\xff", "utf-16", "utf-16"),
 )
-_XML_DECL_RE = re.compile(r"^\ufeff?\s*<\?xml[^>]+\?>\s*", re.IGNORECASE)
+_XML_DECL_RE = re.compile(r"^\ufeff?\s*<\?xml[^>]+\?>\s*", re.I)
 _META_CHARSET_RE = re.compile(
-    rb"<meta\b[^>]*\bcharset\s*=\s*[\"']?\s*([A-Za-z0-9._-]+)",
-    re.IGNORECASE,
+    rb"<meta\b[^>]*\bcharset\s*=\s*[\"']?\s*([A-Za-z0-9._-]+)", re.I
 )
 _HTTP_EQUIV_CHARSET_RE = re.compile(
-    rb"<meta\b[^>]*\bcontent\s*=\s*[\"'][^\"']*\bcharset\s*=\s*([A-Za-z0-9._-]+)",
-    re.IGNORECASE,
+    rb"<meta\b[^>]*\bcontent\s*=\s*[\"'][^\"']*\bcharset\s*=\s*([A-Za-z0-9._-]+)", re.I
 )
 _XML_ENCODING_RE = re.compile(
-    rb"<\?xml\b[^>]*\bencoding\s*=\s*[\"']([A-Za-z0-9._-]+)[\"']",
-    re.IGNORECASE,
+    rb"<\?xml\b[^>]*\bencoding\s*=\s*[\"']([A-Za-z0-9._-]+)[\"']", re.I
 )
-_HINT_CHARSET_RE = re.compile(r"\bcharset\s*=\s*([A-Za-z0-9._-]+)", re.IGNORECASE)
+_HINT_CHARSET_RE = re.compile(r"\bcharset\s*=\s*([A-Za-z0-9._-]+)", re.I)
 _RC_RE = re.compile(r"\$RC\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)")
-_STYLE_HIDE_RE = re.compile(
-    r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.IGNORECASE
-)
-_DATA_URI_B64_RE = re.compile(r"data\s*:[^;\"'\s)]+;base64,", re.IGNORECASE)
-_PROLOG_LEAD_RE = re.compile(r"^\ufeff?\s*(?:<!--.*?-->\s*|<\?.*?\?>\s*)*", re.DOTALL)
-_DOCTYPE_RE = re.compile(
-    r"^<!doctype\b[^>\[]*(?:\[[^\]]*\][^>]*)?>", re.IGNORECASE | re.DOTALL
-)
-_HTML_DOCTYPE_RE = re.compile(r"^<!doctype\s+html(?:\s|>)", re.IGNORECASE)
-_ROOT_OPEN_TAG_RE = re.compile(r"^<([A-Za-z_][\w:.-]*)([^>]*)>", re.DOTALL)
+_STYLE_HIDE_RE = re.compile(r"(?:display\s*:\s*none|visibility\s*:\s*hidden)", re.I)
+_DATA_URI_B64_RE = re.compile(r"data\s*:[^;\"'\s)]+;base64,", re.I)
+_PROLOG_LEAD_RE = re.compile(r"^\ufeff?\s*(?:<!--.*?-->\s*|<\?.*?\?>\s*)*", re.S)
+_DOCTYPE_RE = re.compile(r"^<!doctype\b[^>\[]*(?:\[[^\]]*\][^>]*)?>", re.I | re.S)
+_HTML_DOCTYPE_RE = re.compile(r"^<!doctype\s+html(?:\s|>)", re.I)
+_ROOT_OPEN_TAG_RE = re.compile(r"^<([A-Za-z_][\w:.-]*)([^>]*)>", re.S)
 _PF_ID_RE = re.compile(r"^pf([0-9]+|[0-9a-fA-F]+)$")
-_COOKIE_TOKEN_RE = re.compile(
-    r"\b(?:cookie|consent|gdpr|onetrust|cybotcookie)\b", re.IGNORECASE
-)
+_COOKIE_TOKEN_RE = re.compile(r"\b(?:cookie|consent|gdpr|onetrust|cybotcookie)\b", re.I)
 _CODE_LANG_RE = re.compile(r"^[A-Za-z0-9_+#.-]{1,32}$")
 _BACKTICK_RUN_RE = re.compile(r"`+")
 
 _HEADING_LEVELS: dict[str, int] = {f"h{i}": i for i in range(1, 7)}
 _MD_LEAF_BLOCKS = frozenset({"p", "blockquote", "dt", "dd"})
 _MD_CONTAINER_BLOCKS = frozenset(
-    {
-        "html",
-        "body",
-        "main",
-        "article",
-        "section",
-        "header",
-        "footer",
-        "nav",
-        "aside",
-        "div",
-        "ul",
-        "ol",
-        "dl",
-        "details",
-        "summary",
-        "figure",
-        "figcaption",
-        "noscript",
-    }
+    {"html", "body", "main", "article", "section", "header", "footer", "nav", "aside"}
+) | frozenset(
+    {"div", "ul", "ol", "dl", "details", "summary", "figure", "figcaption", "noscript"}
 )
 _BLOCK_TAGS = (
     _MD_CONTAINER_BLOCKS
@@ -142,7 +114,7 @@ _CHROME_ROLES = frozenset(
     {"navigation", "banner", "complementary", "contentinfo", "dialog"}
 )
 _LINK_DENSITY_TAGS = frozenset(
-    {"div", "section", "ul", "ol", "dl", "p", "header", "figure", "fieldset"}
+    {"div", "section", "ul", "ol", "dl", "p", "figure", "fieldset"}
 )
 _RNS_CUES = (
     "london stock exchange",
@@ -397,25 +369,31 @@ def _buf_append_table_row(buf: _LineBuf, cells: list[str], *, sep: str = "\t") -
         buf.segments.append((cell, False))
 
 
-_SECURITY_ERROR_MAP: dict[SecurityErrorCode, HtmlFailureCode] = {
-    "unsafe_filesystem_path": "unsafe_filesystem_path",
-    "input_size_exceeded": "input_size_exceeded",
-    "artifact_not_found": "artifact_not_found",
-    "sha256_mismatch": "sha256_mismatch",
-    "zip_bomb_or_budget_exceeded": "corrupt_or_empty_document",
-    "unsafe_archive_path": "corrupt_or_empty_document",
-    "unsafe_archive_symlink": "corrupt_or_empty_document",
-    "duplicate_case_entry": "corrupt_or_empty_document",
-    "locked_or_unsafe": "corrupt_or_empty_document",
-    "forbidden_xml_doctype": "corrupt_or_empty_document",
-    "corrupt_or_empty_archive": "corrupt_or_empty_document",
-}
-
-
 def _map_security_error(
     code: SecurityErrorCode, reason: str, detail: str | None
 ) -> HtmlFailure:
-    return HtmlFailure(_SECURITY_ERROR_MAP[code], reason, detail)
+    mapped: HtmlFailureCode
+    match code:
+        case (
+            "unsafe_filesystem_path"
+            | "input_size_exceeded"
+            | "artifact_not_found"
+            | "sha256_mismatch"
+        ):
+            mapped = code
+        case (
+            "zip_bomb_or_budget_exceeded"
+            | "unsafe_archive_path"
+            | "unsafe_archive_symlink"
+            | "duplicate_case_entry"
+            | "locked_or_unsafe"
+            | "forbidden_xml_doctype"
+            | "corrupt_or_empty_archive"
+        ):
+            mapped = "corrupt_or_empty_document"
+        case _:
+            assert_never(code)
+    return HtmlFailure(mapped, reason, detail)
 
 
 def _build_spans(
@@ -445,19 +423,16 @@ def _check_binary_target(raw: bytes) -> HtmlFailure | None:
         return HtmlFailure("corrupt_or_empty_document", "Empty HTML payload")
     if b"%PDF-" in raw[:1024]:
         return HtmlFailure(
-            "typed_target_mismatch",
-            "PDF payload rejected by HTML extractor",
+            "typed_target_mismatch", "PDF payload rejected by HTML extractor"
         )
-    for magic in _BINARY_MAGICS:
-        if raw.startswith(magic):
-            return HtmlFailure(
-                "typed_target_mismatch",
-                "Binary or archive payload rejected by HTML extractor",
-            )
-    if len(raw) >= 265 and raw[257:263] in (b"ustar\x00", b"ustar "):
+    if any(raw.startswith(m) for m in _BINARY_MAGICS):
         return HtmlFailure(
             "typed_target_mismatch",
-            "TAR archive payload rejected by HTML extractor",
+            "Binary or archive payload rejected by HTML extractor",
+        )
+    if len(raw) >= 265 and raw[257:263] in (b"ustar\x00", b"ustar "):
+        return HtmlFailure(
+            "typed_target_mismatch", "TAR archive payload rejected by HTML extractor"
         )
     return None
 
@@ -483,12 +458,12 @@ def _has_multibyte_nul_interleaving(sample: bytes) -> bool:
 def _try_strict_decode(raw: bytes, encoding: str) -> tuple[str, str] | None:
     try:
         norm = codecs.lookup(encoding).name
-        dec = (
-            "utf-8-sig" if norm == "utf-8" and raw.startswith(b"\xef\xbb\xbf") else norm
-        )
-        return raw.decode(dec, errors="strict"), norm
+        text = raw.decode(norm, errors="strict")
     except (LookupError, UnicodeDecodeError):
         return None
+    if "\x00" in text and norm != "utf-8":
+        return None
+    return text, norm
 
 
 def _detect_bom_encoding(raw: bytes) -> tuple[str, str] | None:
@@ -496,15 +471,23 @@ def _detect_bom_encoding(raw: bytes) -> tuple[str, str] | None:
 
 
 def _decode_bom_bytes(
-    raw: bytes, dec_name: str, norm_name: str, *, had_advisory: bool
+    raw: bytes, dec_name: str, norm_name: str, *, advisory: str | None
 ) -> tuple[str, str, list[str]] | HtmlFailure:
     try:
         text = raw.decode(dec_name, errors="strict")
     except UnicodeDecodeError:
         return HtmlFailure("invalid_encoding", "Corrupt BOM-marked HTML encoding")
+    override = advisory is not None and _norm_charset_name(advisory) != norm_name
+    notices = ["encoding_override"] if override else []
     if "\x00" in text:
+        if (
+            norm_name == "utf-8"
+            and not _has_multibyte_nul_interleaving(raw[:4096])
+            and not _has_multibyte_nul_interleaving(raw)
+        ):
+            return _strip_sparse_nuls(text, norm_name, notices)
         return HtmlFailure("invalid_encoding", "Embedded NUL byte in decoded HTML")
-    return text, norm_name, (["encoding_override"] if had_advisory else [])
+    return text, norm_name, notices
 
 
 def _norm_charset_name(charset: str) -> str:
@@ -546,7 +529,7 @@ def _decode_html_bytes(
     advisory = _advisory_charset(options, declared_hint)
     meta_charset = _extract_meta_charset(raw[:8192])
     if bom := _detect_bom_encoding(raw):
-        return _decode_bom_bytes(raw, bom[0], bom[1], had_advisory=advisory is not None)
+        return _decode_bom_bytes(raw, bom[0], bom[1], advisory=advisory)
     if _has_multibyte_nul_interleaving(raw[:4096]) or _has_multibyte_nul_interleaving(
         raw
     ):
@@ -633,7 +616,9 @@ def _find_matching(
     return matches
 
 
-def _collect_raw_text(el: lxml_html.HtmlElement, *, skip_exclude: bool = False) -> str:
+def _collect_raw_text(
+    el: lxml_html.HtmlElement, *, skip_exclude: bool = False, skip_void: bool = False
+) -> str:
     parts: list[str] = []
     stack: list[tuple[lxml_html.HtmlElement, int]] = [(el, 0)]
     while stack:
@@ -643,7 +628,11 @@ def _collect_raw_text(el: lxml_html.HtmlElement, *, skip_exclude: bool = False) 
             if node is not el and node.tail:
                 parts.append(node.tail)
             continue
-        if tag == "#comment" or (skip_exclude and tag in ("ix:exclude", "ix:hidden")):
+        if (
+            tag == "#comment"
+            or (skip_exclude and tag in ("ix:exclude", "ix:hidden"))
+            or (skip_void and tag in _VOID_SKIP_TAGS)
+        ):
             if node is not el and node.tail:
                 parts.append(node.tail)
             continue
@@ -969,10 +958,12 @@ def _visit_scan_element(
     in_hidden: bool,
 ) -> None:
     tag = _local_tag(node.tag)
-    if tag == "title" and not scan.meta.title:
-        txt = " ".join(_collect_raw_text(node).split())
-        if txt:
-            scan.meta.title = txt
+    if (
+        tag == "title"
+        and not scan.meta.title
+        and (txt := " ".join(_collect_raw_text(node).split()))
+    ):
+        scan.meta.title = txt
     elif tag == "meta":
         _record_meta_element(attrs, scan.meta)
     elif tag == "script":
@@ -1001,14 +992,13 @@ def _record_data_uri_hits(
 
 
 def _resolve_continuation_refs(scan: _ScanState) -> None:
-    for cid_seed in list(scan.referenced_conts):
-        cid = cid_seed
+    for seed in list(scan.referenced_conts):
+        cid = seed
         while cid in scan.cont_map:
-            next_cid = _attrs_dict(scan.cont_map[cid]).get("continuedat", "")
-            if not next_cid or next_cid in scan.referenced_conts:
+            cid = _attrs_dict(scan.cont_map[cid]).get("continuedat", "")
+            if not cid or cid in scan.referenced_conts:
                 break
-            scan.referenced_conts.add(next_cid)
-            cid = next_cid
+            scan.referenced_conts.add(cid)
 
 
 def _scan_dom(root: lxml_html.HtmlElement, opts: HtmlOptions) -> _ScanState:
@@ -1029,12 +1019,10 @@ def _scan_dom(root: lxml_html.HtmlElement, opts: HtmlOptions) -> _ScanState:
         stack.extend((child, next_hidden) for child in reversed(list(node)))
 
     _resolve_continuation_refs(scan)
-    for node, tag, is_hidden in scan.ixbrl_nodes:
-        scan.structured_facts.append(
-            _build_structured_fact(
-                node, tag, is_hidden=is_hidden, cont_map=scan.cont_map
-            )
-        )
+    scan.structured_facts.extend(
+        _build_structured_fact(node, tag, is_hidden=is_hidden, cont_map=scan.cont_map)
+        for node, tag, is_hidden in scan.ixbrl_nodes
+    )
     if scan.data_uri_count > 0:
         _add_gap(
             scan,
@@ -1042,11 +1030,10 @@ def _scan_dom(root: lxml_html.HtmlElement, opts: HtmlOptions) -> _ScanState:
             "Stripped embedded base64 data URI assets from HTML output",
             count=scan.data_uri_count,
         )
-    if (
+    scan.has_unhydrated_shell = (
         any(tid not in scan.placeholder_ids for tid in scan.b_templates)
         and not scan.promoted_ids
-    ):
-        scan.has_unhydrated_shell = True
+    )
     return scan
 
 
@@ -1056,14 +1043,14 @@ def _decode_cfemail_hex(hex_str: str) -> str | None:
         return None
     try:
         key = int(s[:2], 16)
-        raw = bytes(int(s[i : i + 2], 16) ^ key for i in range(2, len(s), 2))
-        decoded = raw.decode("utf-8", errors="strict")
+        decoded = bytes(
+            int(s[i : i + 2], 16) ^ key for i in range(2, len(s), 2)
+        ).decode("utf-8", errors="strict")
     except (ValueError, UnicodeDecodeError):
         return None
     if "@" not in decoded or any(ch.isspace() for ch in decoded):
         return None
-    domain = decoded.split("@", 1)[1]
-    return decoded if "." in domain else None
+    return decoded if "." in decoded.split("@", 1)[1] else None
 
 
 def _has_trailing_substantive_sibling(el: lxml_html.HtmlElement) -> bool:
@@ -1191,12 +1178,7 @@ def _is_article_chrome(
     if tag in _CHROME_TAGS or role in _CHROME_ROLES:
         return True
     if tag == "header":
-        cur = node.getparent()
-        while cur is not None:
-            if _local_tag(cur.tag) == "article":
-                return False
-            cur = cur.getparent()
-        return True
+        return not any(_local_tag(a.tag) == "article" for a in node.iterancestors())
     ident = f"{attrs.get('id', '')} {attrs.get('class', '')}"
     if (
         ident.strip()
@@ -1431,19 +1413,15 @@ def _is_subtree_visible(node: lxml_html.HtmlElement, scan: _ScanState) -> bool:
 def _closest_ancestor(
     node: lxml_html.HtmlElement, tag_names: tuple[str, ...]
 ) -> lxml_html.HtmlElement | None:
-    cur = node.getparent()
-    while cur is not None:
-        if _local_tag(cur.tag) in tag_names:
-            return cur
-        cur = cur.getparent()
-    return None
+    return next(
+        (a for a in node.iterancestors() if _local_tag(a.tag) in tag_names), None
+    )
 
 
 def _extract_tables(
     root: lxml_html.HtmlElement, scan: _ScanState
 ) -> tuple[tuple[tuple[str, ...], ...], ...]:
     tables: list[tuple[tuple[str, ...], ...]] = []
-    cell_ctx = _RenderContext(scan=scan, in_table_cell=True, record_gaps=False)
     for tbl in _find_matching(root, lambda n: _local_tag(n.tag) == "table"):
         if not _is_subtree_visible(tbl, scan):
             continue
@@ -1453,6 +1431,7 @@ def _extract_tables(
                 tr, scan
             ):
                 continue
+            cell_ctx = _RenderContext(scan=scan, in_table_cell=True, record_gaps=False)
             row_cells = [
                 _render_cell_text(c, cell_ctx)
                 for c in tr
@@ -1486,7 +1465,7 @@ def _render_dom_segments(
 
 
 def _select_primary_article_root(
-    root: lxml_html.HtmlElement, scan: _ScanState
+    root: lxml_html.HtmlElement, scan: _ScanState, body_visible_len: int
 ) -> lxml_html.HtmlElement:
     def _is_article(n: lxml_html.HtmlElement) -> bool:
         return (
@@ -1510,7 +1489,8 @@ def _select_primary_article_root(
     if not visible:
         return fallback
     lengths = {
-        el: _norm_text_len(_collect_raw_text(el, skip_exclude=True)) for el in visible
+        el: _norm_text_len(_collect_raw_text(el, skip_exclude=True, skip_void=True))
+        for el in visible
     }
     visible.sort(
         key=lambda el: (
@@ -1522,11 +1502,18 @@ def _select_primary_article_root(
     )
     top = visible[0]
     parent = top.getparent()
-    if parent is not None and _is_article(top):
-        peers = [el for el in visible if el.getparent() is parent and _is_article(el)]
+    if parent is not None and parent is not root and _is_article(top):
+        top_len = lengths[top]
+        peers = [
+            el
+            for el in visible
+            if el.getparent() is parent
+            and _is_article(el)
+            and lengths[el] > 0
+            and (lengths[el] >= 100 or lengths[el] * 10 >= top_len)
+        ]
         if len(peers) >= 2:
-            body_len = _norm_text_len(_collect_raw_text(fallback, skip_exclude=True))
-            if lengths[top] < 500 and sum(lengths[p] for p in peers) * 3 < body_len:
+            if top_len < 500 and sum(lengths[p] for p in peers) * 3 < body_visible_len:
                 return fallback
             return parent
     return top
@@ -1538,13 +1525,11 @@ def _extract_pages(
     pages: list[HtmlPageRecord] = []
     for div in _find_matching(root, lambda n: _local_tag(n.tag) == "div"):
         dom_id = _attrs_dict(div).get("id", "")
-        if not _PF_ID_RE.match(dom_id):
-            continue
-        segs = _render_dom_segments(div, scan, record_gaps=False)
-        plain, _ = _build_spans(segs, "unicode_codepoints")
-        pages.append(
-            HtmlPageRecord(page_number=len(pages) + 1, dom_id=dom_id, plain_text=plain)
-        )
+        if _PF_ID_RE.match(dom_id):
+            plain, _ = _build_spans(
+                _render_dom_segments(div, scan, record_gaps=False), "unicode_codepoints"
+            )
+            pages.append(HtmlPageRecord(len(pages) + 1, dom_id, plain))
     return tuple(pages)
 
 
@@ -1554,7 +1539,24 @@ def _is_md_block_tag(tag: str) -> bool:
         or tag in _MD_LEAF_BLOCKS
         or tag in _MD_CONTAINER_BLOCKS
         or tag in ("li", "pre", "table", "template")
-        or ("-" in tag and not tag.startswith("ix:"))
+    )
+
+
+def _is_md_block_node(node: lxml_html.HtmlElement) -> bool:
+    tag = _local_tag(node.tag)
+    if tag == "#comment":
+        return False
+    if _is_md_block_tag(tag):
+        return True
+    return (
+        "-" in tag
+        and not tag.startswith("ix:")
+        and any(
+            d is not node
+            and isinstance(d.tag, str)
+            and _is_md_block_tag(_local_tag(d.tag))
+            for d in node.iter()
+        )
     )
 
 
@@ -1595,17 +1597,14 @@ def _render_leaf_md(node: lxml_html.HtmlElement, ctx: _RenderContext) -> str:
 def _append_md_container(
     node: lxml_html.HtmlElement, lines: list[str], ctx: _RenderContext
 ) -> None:
-    if not any(
-        isinstance(c.tag, str) and _is_md_block_tag(_local_tag(c.tag)) for c in node
-    ):
+    if not any(_is_md_block_node(c) for c in node):
         if txt := _render_leaf_md(node, ctx):
             lines.append(txt)
         return
     inline_buf = _LineBuf()
     _buf_append_text(inline_buf, node.text)
     for child in node:
-        ctag = _local_tag(child.tag)
-        if ctag != "#comment" and _is_md_block_tag(ctag):
+        if _is_md_block_node(child):
             _flush_inline_buf(inline_buf, lines)
             _append_md_node(child, lines, ctx)
             _buf_append_text(inline_buf, child.tail)
@@ -1619,20 +1618,18 @@ def _pre_code_lang(node: lxml_html.HtmlElement) -> str:
         (c for c in node if isinstance(c.tag, str) and _local_tag(c.tag) == "code"),
         None,
     )
-    for el in (node, code_el) if code_el is not None else (node,):
+    elems = (node, code_el) if code_el is not None else (node,)
+    vals: list[str] = []
+    for el in elems:
         attrs = _attrs_dict(el)
-        vals = [
-            attrs.get(k, "").strip() for k in ("data-language", "data-lang", "lang")
-        ]
+        vals.extend(attrs.get(k, "").strip() for k in ("data-language", "data-lang"))
         vals.extend(
             tok.split("-", 1)[1].strip()
             for tok in attrs.get("class", "").split()
             if tok.lower().startswith(("language-", "lang-"))
         )
-        for val in vals:
-            if val and _CODE_LANG_RE.match(val):
-                return val
-    return ""
+    vals.extend(_attrs_dict(el).get("lang", "").strip() for el in elems)
+    return next((v for v in vals if v and _CODE_LANG_RE.match(v)), "")
 
 
 def _walk_pre_child(
@@ -1649,6 +1646,7 @@ def _walk_pre_child(
         return True
     if tag == "template":
         if _is_open_template(attrs):
+            parts.append(el.text or "")
             for ch in el:
                 _walk_pre_node(ch, parts, ctx, is_root=False)
         parts.append(el.tail or "")
@@ -1674,6 +1672,8 @@ def _walk_pre_node(
     is_root: bool,
 ) -> None:
     if _local_tag(el.tag) == "#comment":
+        if not is_root and el.tail:
+            parts.append(el.tail)
         return
     if not is_root and _walk_pre_child(el, parts, ctx):
         return
@@ -1710,7 +1710,9 @@ def _append_md_li(
     if any(isinstance(d.tag, str) and _local_tag(d.tag) == "pre" for d in node.iter()):
         before = len(lines)
         _append_md_container(node, lines, ctx)
-        if len(lines) > before and not lines[before].startswith(("```", "- ", "#")):
+        if len(lines) > before and not lines[before].startswith(
+            ("```", "- ", "#", "| ")
+        ):
             lines[before] = f"- {lines[before]}"
     elif txt := _render_leaf_md(node, ctx):
         lines.append(f"- {txt}")
@@ -1917,7 +1919,7 @@ def extract_html(
     )
     canonical_structured, _ = _build_spans(canonical_segments, opts.span_basis)
 
-    art_root = _select_primary_article_root(root, scan)
+    art_root = _select_primary_article_root(root, scan, len(plain))
     _ensure_link_metrics(art_root, scan)
     art_segments = _render_dom_segments(
         art_root, scan, in_article_only=True, record_gaps=False
@@ -1980,7 +1982,6 @@ def extract_iframe_srcdoc(
     scan = _ScanState(meta=_MetaScratch())
     for iframe_el in _find_matching(root, lambda n: _local_tag(n.tag) == "iframe"):
         _record_iframe_element(_attrs_dict(iframe_el), scan)
-
     for artifact, payload in scan.iframes:
         if artifact.locator != locator:
             continue

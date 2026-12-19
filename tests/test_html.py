@@ -590,11 +590,15 @@ def test_html_fenced_code_blocks_custom_elements_and_li_pre() -> None:
         b"<article><h1>Install</h1>"
         b"<pre data-language='python'><code>"
         b"<button>Copy</button>"
-        b"def greet(name: str) -&gt; str:\n    return f'hi {name}'\n"
+        b"def greet(name: str) -&gt; str:<!--$-->\n    return f'hi {name}'\n"
         b"<span style='display:none'>SECRET</span>"
+        b"<template shadowrootmode='open'># open\n<span># end</span></template>"
         b"</code></pre>"
-        b"<pre class='language-md'><code>Outer ```fence``` inside</code></pre>"
-        b"<ul><li><p>Run setup:</p><pre lang='bash'><code>uv sync<br>uv run pytest</code></pre></li></ul>"
+        b"<pre lang='en'><code class='language-md'>Outer ```fence``` inside</code></pre>"
+        b"<pre>   \n   </pre>"
+        b"<div>Updated <relative-time datetime='2026-01-01'>yesterday</relative-time> by Alice</div>"
+        b"<ul><li><p>Run setup:</p><pre lang='bash'><code>uv sync<br>uv run pytest</code></pre></li>"
+        b"<li><table><tr><th>K</th></tr><tr><td>V</td></tr></table><pre><code>ok</code></pre></li></ul>"
         b"<details><summary>More</summary><p>Detail prose.</p></details>"
         b"</article></react-app></turbo-frame></main></body></html>"
     )
@@ -602,12 +606,18 @@ def test_html_fenced_code_blocks_custom_elements_and_li_pre() -> None:
     assert isinstance(res, HtmlDocument)
     md = res.primary_article_markdown or ""
     assert "# Install" in md
-    assert "```python\ndef greet(name: str) -> str:\n    return f'hi {name}'\n```" in md
+    assert (
+        "```python\ndef greet(name: str) -> str:\n    return f'hi {name}'\n# open\n# end\n```"
+        in md
+    )
     assert "Copy" not in md
     assert "SECRET" not in md
     assert "````md\nOuter ```fence``` inside\n````" in md
+    assert "Updated yesterday by Alice" in md
     assert "- Run setup:" in md
     assert "```bash\nuv sync\nuv run pytest\n```" in md
+    assert "\n| K |\n| --- |\n| V |\n" in md
+    assert "- | K |" not in md
     assert "Detail prose." in md
 
 
@@ -618,47 +628,90 @@ def test_html_sparse_ssr_nul_bytes_and_utf16_rejection() -> None:
         b'<script>window.__R={i:"__root__\x00{}",s:"ok"};</script>'
         b"</body></html>"
     )
-    res = extract_html(
-        ssr_html,
-        options=HtmlOptions(advisory_charset="utf-8", include_markdown=True),
-    )
-    assert isinstance(res, HtmlDocument)
-    assert res.resolved_encoding == "utf-8"
-    assert "nul_bytes_stripped" in res.metadata.computed_notices
-    assert "\x00" not in res.plain_reading_order
-    assert "Substantive package documentation prose." in (
-        res.primary_article_markdown or ""
-    )
+    for opts in (
+        HtmlOptions(advisory_charset="utf-8", include_markdown=True),
+        HtmlOptions(include_markdown=True),
+    ):
+        res = extract_html(ssr_html, options=opts)
+        assert isinstance(res, HtmlDocument)
+        assert res.resolved_encoding == "utf-8"
+        assert "nul_bytes_stripped" in res.metadata.computed_notices
+        assert "\x00" not in res.plain_reading_order
+        assert "Substantive package documentation prose." in (
+            res.primary_article_markdown or ""
+        )
 
-    # Un-BOMed UTF-16LE remains rejected even with an advisory single-byte charset
-    utf16_fail = extract_html(
-        html_utf16_spoof(),
-        options=HtmlOptions(advisory_charset="latin-1"),
+    # UTF-8 BOM + matching advisory charset does not emit false encoding_override; sparse NUL still works
+    bom_matching = extract_html(
+        b"\xef\xbb\xbf" + ssr_html,
+        options=HtmlOptions(advisory_charset="utf-8"),
     )
-    assert isinstance(utf16_fail, HtmlFailure)
-    assert utf16_fail.error_code == "invalid_encoding"
+    assert isinstance(bom_matching, HtmlDocument)
+    assert "encoding_override" not in bom_matching.metadata.computed_notices
+    assert "nul_bytes_stripped" in bom_matching.metadata.computed_notices
+
+    # Un-BOMed UTF-16LE (ASCII or low-NUL CJK) and non-magic binary with NULs remain rejected
+    for bad_payload, opts in (
+        (html_utf16_spoof(), HtmlOptions(advisory_charset="latin-1")),
+        (
+            ("<p>" + ("漢字日本語テスト" * 20) + "</p>").encode("utf-16-le"),
+            HtmlOptions(),
+        ),
+        (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"A" * 200, HtmlOptions()),
+    ):
+        fail = extract_html(bad_payload, options=opts)
+        assert isinstance(fail, HtmlFailure)
+        assert fail.error_code == "invalid_encoding"
 
 
 def test_html_multi_article_peers_and_nested_span_chrome_safety() -> None:
-    # Changelog with sibling substantive <article> entries keeps all peers, excludes outer chrome
+    # Changelog with sibling substantive <article> entries + large hydration script stays scoped to feed
     changelog = (
         b"<html><body><nav><a href='/1'>Docs</a> <a href='/2'>Pricing</a></nav>"
+        b"<div class='promo'>Outer sidebar promo text.</div>"
         b"<div class='feed'>"
         b"<article><h2>Dec 18</h2><p>"
-        + (b"Release notes alpha. " * 30)
+        + (b"Release notes alpha. " * 10)
         + b"</p></article>"
         b"<article><h2>Dec 16</h2><p>"
-        + (b"Release notes beta. " * 30)
+        + (b"Release notes beta. " * 10)
         + b"</p></article>"
-        b"</div><footer>Footer chrome</footer></body></html>"
+        b"</div><script id='__NEXT_DATA__' type='application/json'>"
+        + (b'{"k":"' + b"x" * 10000 + b'"}')
+        + b"</script><footer>Footer chrome</footer></body></html>"
     )
     res_log = extract_html(changelog, options=HtmlOptions(include_markdown=True))
     assert isinstance(res_log, HtmlDocument)
     log_md = res_log.primary_article_markdown or ""
     assert "Release notes alpha." in log_md
     assert "Release notes beta." in log_md
+    assert "Outer sidebar promo text." not in log_md
     assert "Footer chrome" not in log_md
     assert "Pricing" not in log_md
+
+    # Dominant single <article> + empty sibling <article> does not widen to <body>
+    dom_plus_empty = (
+        b"<html><body><div class='sidebar'>Sidebar blurb.</div>"
+        b"<article><p>" + (b"Primary deep narrative prose. " * 60) + b"</p></article>"
+        b"<article></article></body></html>"
+    )
+    res_dom = extract_html(dom_plus_empty, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_dom, HtmlDocument)
+    assert "Primary deep narrative prose." in (res_dom.primary_article_markdown or "")
+    assert "Sidebar blurb." not in (res_dom.primary_article_markdown or "")
+
+    # Nested <table> with iXBRL continuedAt preserves continuation in inner table too
+    nested_tbl_ix = (
+        b'<html xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"><body>'
+        b"<table><tr><td><table><tr><td>"
+        b'<ix:nonNumeric continuedAt="c1">Part 1</ix:nonNumeric>'
+        b"</td></tr></table></td></tr></table>"
+        b'<ix:continuation id="c1">Part 2</ix:continuation>'
+        b"</body></html>"
+    )
+    res_nt = extract_html(nested_tbl_ix, declared_hint=".xhtml")
+    assert isinstance(res_nt, HtmlDocument)
+    assert res_nt.tables == ((("Part 1 Part 2",),), (("Part 1 Part 2",),))
 
     # Landing page with small <article> feature cards falls back to body so sibling sections survive
     cards = (

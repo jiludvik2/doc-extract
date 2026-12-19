@@ -7,7 +7,8 @@ import hashlib
 import json
 import re
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from datetime import date
 from decimal import Decimal, InvalidOperation
 from os import PathLike
 from typing import Literal, TypeAlias, assert_never
@@ -304,6 +305,7 @@ class _MetaScratch:
     author: str | None = None
     language: str | None = None
     published_date: str | None = None
+    time_published_date: str | None = None
     modified_date: str | None = None
     extra: list[tuple[str, str]] = field(default_factory=list)
     extra_seen: set[tuple[str, str]] = field(default_factory=set)
@@ -341,6 +343,7 @@ class _RenderContext:
     table_sep: str = "\t"
     record_gaps: bool = True
     emitted_conts: set[str] = field(default_factory=set)
+    include_md_links: bool = False
 
 
 @dataclass(slots=True)
@@ -1020,13 +1023,21 @@ def _build_structured_fact(
 
 
 def _record_time_element(
-    attrs: dict[str, str], scan: _ScanState, *, in_hidden: bool
+    node: lxml_html.HtmlElement, attrs: dict[str, str], scan: _ScanState
 ) -> None:
-    if scan.meta.published_date or in_hidden or _is_hidden_element(attrs, scan):
+    if scan.meta.time_published_date or not _is_subtree_visible(node, scan):
         return
     dt = (attrs.get("datetime") or "").strip()
-    if len(dt) >= 10 and dt[:4].isdigit() and dt[4:5] == "-" and dt[7:8] == "-":
-        scan.meta.published_date = dt
+    if (
+        len(dt) >= 10
+        and dt[:10].isascii()
+        and (len(dt) == 10 or dt[10] in ("T", "t", " "))
+    ):
+        try:
+            date.fromisoformat(dt[:10])
+        except ValueError:
+            return
+        scan.meta.time_published_date = dt
 
 
 def _visit_scan_element(
@@ -1048,8 +1059,8 @@ def _visit_scan_element(
         _process_script_element(node, attrs, opts, scan)
     elif tag == "iframe":
         _record_iframe_element(attrs, scan)
-    elif tag == "time":
-        _record_time_element(attrs, scan, in_hidden=in_hidden)
+    elif tag == "time" and not in_hidden:
+        _record_time_element(node, attrs, scan)
     elif tag == "template" and attrs.get("id", "").startswith("B:"):
         scan.b_templates.append(attrs["id"])
     elif tag == "ix:continuation" and attrs.get("id"):
@@ -1351,6 +1362,23 @@ def _render_table_row(
         _buf_append_text(buf, tr_el.tail)
 
 
+def _append_continuations(
+    cont_id: str | None, buf: _LineBuf, ctx: _RenderContext
+) -> None:
+    if not cont_id:
+        return
+    cont_ctx = replace(ctx, inside_cont=True)
+    while cont_id and cont_id in ctx.scan.cont_map and cont_id not in ctx.emitted_conts:
+        ctx.emitted_conts.add(cont_id)
+        cont_node = ctx.scan.cont_map[cont_id]
+        _buf_append_text(buf, " ")
+        if cont_node.text:
+            _buf_append_text(buf, cont_node.text)
+        for c_child in cont_node:
+            _render_element(c_child, buf, cont_ctx)
+        cont_id = _attrs_dict(cont_node).get("continuedat")
+
+
 def _render_standard_element(
     node: lxml_html.HtmlElement,
     tag: str,
@@ -1365,27 +1393,7 @@ def _render_standard_element(
         _buf_append_text(buf, node.text)
     for child in node:
         _render_element(child, buf, ctx)
-
-    cont_id = attrs.get("continuedat")
-    cont_ctx = _RenderContext(
-        scan=ctx.scan,
-        in_article_only=ctx.in_article_only,
-        inside_cont=True,
-        in_table_cell=ctx.in_table_cell,
-        table_sep=ctx.table_sep,
-        record_gaps=ctx.record_gaps,
-        emitted_conts=ctx.emitted_conts,
-    )
-    while cont_id and cont_id in ctx.scan.cont_map and cont_id not in ctx.emitted_conts:
-        ctx.emitted_conts.add(cont_id)
-        cont_node = ctx.scan.cont_map[cont_id]
-        _buf_append_text(buf, " ")
-        if cont_node.text:
-            _buf_append_text(buf, cont_node.text)
-        for c_child in cont_node:
-            _render_element(c_child, buf, cont_ctx)
-        cont_id = _attrs_dict(cont_node).get("continuedat")
-
+    _append_continuations(attrs.get("continuedat"), buf, ctx)
     if is_block:
         _buf_break_line(buf)
     elif ctx.in_table_cell and tag in _BLOCK_TAGS:
@@ -1419,6 +1427,37 @@ def _should_skip_element(
     )
 
 
+def _render_md_anchor(
+    node: lxml_html.HtmlElement,
+    attrs: dict[str, str],
+    buf: _LineBuf,
+    ctx: _RenderContext,
+) -> None:
+    href = (attrs.get("href") or "").strip()
+    inner = _LineBuf()
+    inner_ctx = replace(ctx, in_table_cell=True, include_md_links=False)
+    if node.text:
+        _buf_append_text(inner, node.text)
+    for child in node:
+        _render_element(child, inner, inner_ctx)
+    _buf_break_line(inner)
+    label = " ".join(seg for seg, synth in inner.segments if not synth)
+    if (
+        label
+        and href.lower().startswith(("http://", "https://"))
+        and not any(
+            ch.isspace() or ord(ch) < 32 or ord(ch) == 127 or ch in "()<>"
+            for ch in href
+        )
+    ):
+        safe_label = label.replace("[", "\\[").replace("]", "\\]")
+        _buf_append_text(buf, f"[{safe_label}]({href})")
+    elif label:
+        _buf_append_text(buf, label)
+    if node.tail:
+        _buf_append_text(buf, node.tail)
+
+
 def _render_element(
     node: lxml_html.HtmlElement,
     buf: _LineBuf,
@@ -1436,6 +1475,9 @@ def _render_element(
         return
     if "__cf_email__" in attrs.get("class", "") or "data-cfemail" in attrs:
         _handle_cfemail(node, attrs, buf, ctx)
+        return
+    if tag == "a" and ctx.include_md_links:
+        _render_md_anchor(node, attrs, buf, ctx)
         return
     if tag == "tr" and not ctx.in_table_cell:
         _render_table_row(node, buf, ctx)
@@ -1598,11 +1640,10 @@ def _is_md_block_tag(tag: str) -> bool:
     )
 
 
-def _flush_inline_md(parts: list[str], lines: list[str]) -> None:
-    if not parts:
-        return
-    txt = " ".join("".join(parts).split())
-    parts.clear()
+def _flush_inline_buf(buf: _LineBuf, lines: list[str]) -> None:
+    _buf_break_line(buf)
+    txt = " ".join(seg for seg, synth in buf.segments if not synth)
+    buf.segments.clear()
     if txt:
         lines.append(txt)
 
@@ -1611,85 +1652,27 @@ def _append_md_table(
     tbl_el: lxml_html.HtmlElement, lines: list[str], scan: _ScanState
 ) -> None:
     tbls = _extract_tables(tbl_el, scan)
-    if not tbls:
+    if not tbls or not tbls[0]:
         return
+    cols = max(len(r) for r in tbls[0])
     tbl_lines: list[str] = []
     for idx, row in enumerate(tbls[0]):
-        tbl_lines.append("| " + " | ".join(c.replace("|", "\\|") for c in row) + " |")
+        padded = [*(c.replace("|", "\\|") for c in row), *([""] * (cols - len(row)))]
+        tbl_lines.append("| " + " | ".join(padded) + " |")
         if idx == 0:
-            tbl_lines.append("| " + " | ".join("---" for _ in row) + " |")
-    if tbl_lines:
-        lines.append("\n".join(tbl_lines))
+            tbl_lines.append("| " + " | ".join("---" for _ in range(cols)) + " |")
+    lines.append("\n".join(tbl_lines))
 
 
-def _format_md_anchor(
-    el: lxml_html.HtmlElement, attrs: dict[str, str], scan: _ScanState
-) -> str:
-    href = (attrs.get("href") or "").strip()
-    inner: list[str] = [el.text] if el.text else []
-    for child in el:
-        txt, _ = _build_spans(
-            _render_dom_segments(child, scan, record_gaps=False), "unicode_codepoints"
-        )
-        if txt:
-            inner.append(txt)
-    label = " ".join("".join(inner).split())
-    if (
-        label
-        and href.startswith(("http://", "https://"))
-        and not any(ch.isspace() or ch in "()" for ch in href)
-    ):
-        safe_label = label.replace("[", "\\[").replace("]", "\\]")
-        return f"[{safe_label}]({href})"
-    return label
-
-
-def _walk_inline_md(
-    el: lxml_html.HtmlElement, parts: list[str], ctx: _RenderContext
-) -> None:
-    tag = _local_tag(el.tag)
-    if tag == "#comment":
-        return
-    attrs = _attrs_dict(el)
-    if _should_skip_md(el, tag, attrs, ctx):
-        return
-    if tag == "br":
-        parts.append(" ")
-        return
-    if tag == "a":
-        parts.append(_format_md_anchor(el, attrs, ctx.scan))
-        return
-    pad = " " if (tag in _MD_LEAF_BLOCKS or tag in ("div", "li")) else ""
-    parts.append(pad)
-    if el.text:
-        parts.append(el.text)
-    for child in el:
-        _walk_inline_md(child, parts, ctx)
-        if child.tail:
-            parts.append(child.tail)
-    parts.append(pad)
-
-
-def _render_inline_md(node: lxml_html.HtmlElement, ctx: _RenderContext) -> str:
-    parts: list[str] = []
-    _walk_inline_md(node, parts, ctx)
-    return " ".join("".join(parts).split())
-
-
-def _should_skip_md(
-    node: lxml_html.HtmlElement, tag: str, attrs: dict[str, str], ctx: _RenderContext
-) -> bool:
-    return (
-        tag in _VOID_SKIP_TAGS
-        or tag == "iframe"
-        or _is_hidden_element(attrs, ctx.scan)
-        or (tag == "noscript" and _should_skip_noscript(node))
-        or (
-            tag == "ix:continuation"
-            and attrs.get("id", "") in ctx.scan.referenced_conts
-        )
-        or (ctx.in_article_only and _is_article_chrome(node, attrs))
-    )
+def _render_leaf_md(node: lxml_html.HtmlElement, ctx: _RenderContext) -> str:
+    buf = _LineBuf()
+    if node.text:
+        _buf_append_text(buf, node.text)
+    for child in node:
+        _render_element(child, buf, ctx)
+    _append_continuations(_attrs_dict(node).get("continuedat"), buf, ctx)
+    _buf_break_line(buf)
+    return " ".join(seg for seg, synth in buf.segments if not synth)
 
 
 def _append_md_container(
@@ -1698,21 +1681,22 @@ def _append_md_container(
     if not any(
         isinstance(c.tag, str) and _is_md_block_tag(_local_tag(c.tag)) for c in node
     ):
-        if txt := _render_inline_md(node, ctx):
+        if txt := _render_leaf_md(node, ctx):
             lines.append(txt)
         return
-    inline_parts: list[str] = [node.text] if node.text else []
+    inline_buf = _LineBuf()
+    if node.text:
+        _buf_append_text(inline_buf, node.text)
     for child in node:
         ctag = _local_tag(child.tag)
-        if ctag != "#comment":
-            if _is_md_block_tag(ctag):
-                _flush_inline_md(inline_parts, lines)
-                _append_md_node(child, lines, ctx)
-            elif txt := _render_inline_md(child, ctx):
-                inline_parts.append(txt)
-        if child.tail:
-            inline_parts.append(child.tail)
-    _flush_inline_md(inline_parts, lines)
+        if ctag != "#comment" and _is_md_block_tag(ctag):
+            _flush_inline_buf(inline_buf, lines)
+            _append_md_node(child, lines, ctx)
+            if child.tail:
+                _buf_append_text(inline_buf, child.tail)
+        else:
+            _render_element(child, inline_buf, ctx)
+    _flush_inline_buf(inline_buf, lines)
 
 
 def _append_md_node(
@@ -1722,7 +1706,7 @@ def _append_md_node(
     if tag == "#comment":
         return
     attrs = _attrs_dict(node)
-    if _should_skip_md(node, tag, attrs, ctx):
+    if _should_skip_element(node, tag, attrs, ctx):
         return
     if tag == "template":
         srm = attrs.get("shadowrootmode", "").lower()
@@ -1732,7 +1716,7 @@ def _append_md_node(
     elif tag == "table":
         _append_md_table(node, lines, ctx.scan)
     elif tag in _HEADING_LEVELS or tag == "li" or tag in _MD_LEAF_BLOCKS:
-        if txt := _render_inline_md(node, ctx):
+        if txt := _render_leaf_md(node, ctx):
             prefix = (
                 "#" * _HEADING_LEVELS[tag] + " "
                 if tag in _HEADING_LEVELS
@@ -1747,7 +1731,13 @@ def _format_markdown(
     root: lxml_html.HtmlElement, scan: _ScanState, *, in_article_only: bool = False
 ) -> str:
     lines: list[str] = []
-    _append_md_node(root, lines, _RenderContext(scan, in_article_only=in_article_only))
+    ctx = _RenderContext(
+        scan=scan,
+        in_article_only=in_article_only,
+        record_gaps=False,
+        include_md_links=True,
+    )
+    _append_md_node(root, lines, ctx)
     return "\n\n".join(lines)
 
 
@@ -1767,7 +1757,7 @@ def _build_metadata(
         title=scan.meta.title or scan.meta.og_title,
         author=scan.meta.author,
         language=scan.meta.language,
-        published_date=scan.meta.published_date,
+        published_date=scan.meta.published_date or scan.meta.time_published_date,
         modified_date=scan.meta.modified_date,
         extra=tuple(scan.meta.extra),
     )

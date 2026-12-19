@@ -535,3 +535,50 @@ def test_html_primary_article_markdown_links_tables_and_metadata() -> None:
     assert isinstance(res_no_md, HtmlDocument)
     assert res_no_md.markdown is None
     assert res_no_md.primary_article_markdown is None
+
+    # Regression checks: cfemail, inert <template>, iXBRL continuedAt, inline whitespace, ragged GFM tables, HTTPS/unsafe href
+    res_cf = extract_html(
+        html_cfemail_and_pdf2htmlex(), options=HtmlOptions(include_markdown=True)
+    )
+    assert isinstance(res_cf, HtmlDocument)
+    assert "[email" not in (res_cf.markdown or "")
+    assert "[email" not in (res_cf.primary_article_markdown or "")
+
+    res_ix = extract_html(
+        ixbrl_signed_scaled_continuations(),
+        options=HtmlOptions(include_markdown=True),
+        declared_hint=".xhtml",
+    )
+    assert isinstance(res_ix, HtmlDocument)
+    assert "Narrative Part 1 Narrative Part 2 Complete." in (res_ix.markdown or "")
+
+    edge_html = (
+        b"<html><body><article>"
+        b"<div style='display:none'><time datetime='1999-01-01'>Old1</time></div>"
+        b"<div hidden><time datetime='1999-01-02'>Old2</time></div>"
+        b"<template><time datetime='1999-01-03'>Old3</time></template>"
+        b"<time datetime='2026-99-99'>Bad1</time>"
+        b"<time datetime='2026-ab-cd'>Bad2</time>"
+        b"<time datetime='2020-01-01'>Earlier</time>"
+        b"<p>Visible <template>Inert secret</template> "
+        b"<a href='HTTPS://example.com/spec'><b>Full</b> <i>Spec</i></a> "
+        b"<a href='https://example.com/a>b'>Angle</a></p>"
+        b"<div><span>See </span><a href='https://example.com/x'>link</a><p>Para</p></div>"
+        b"<div>Line one<br>Line two<p>Next</p></div>"
+        b"<blockquote><section>One</section><section>Two</section></blockquote>"
+        b"<table><tr><th colspan='2'>Header</th></tr><tr><td>A</td><td>42</td></tr></table>"
+        b"</article>"
+        b'<script type=\'application/ld+json\'>{"datePublished": "2026-08-01"}</script>'
+        b"</body></html>"
+    )
+    res_edge = extract_html(edge_html, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_edge, HtmlDocument)
+    assert res_edge.metadata.declared.published_date == "2026-08-01"
+    emd = res_edge.primary_article_markdown or ""
+    assert "Inert secret" not in emd
+    assert "[Full Spec](HTTPS://example.com/spec)" in emd
+    assert "Angle" in emd and "https://example.com/a>b" not in emd
+    assert "See [link](https://example.com/x)\n\nPara" in emd
+    assert "Line one Line two\n\nNext" in emd
+    assert "> One Two" in emd
+    assert "| Header |  |\n| --- | --- |\n| A | 42 |" in emd

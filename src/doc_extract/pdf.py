@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import io
 import mimetypes
@@ -1316,18 +1317,36 @@ def _point_in_any_box(cx: float, cy: float, boxes: list[_Box]) -> bool:
     return any(x0 <= cx <= x1 and y0 <= cy <= y1 for x0, y0, x1, y1 in boxes)
 
 
-def _char_box(tp: pypdfium2.PdfTextPage, idx: int) -> _Box:
-    cb = tp.get_charbox(idx)
-    return (float(cb[0]), float(cb[1]), float(cb[2]), float(cb[3]))
+def _make_charbox_reader(tp: pypdfium2.PdfTextPage) -> Callable[[int], _Box]:
+    raw = tp.raw
+    left, right = ctypes.c_double(), ctypes.c_double()
+    bottom, top = ctypes.c_double(), ctypes.c_double()
+    l_ref, r_ref = ctypes.byref(left), ctypes.byref(right)
+    b_ref, t_ref = ctypes.byref(bottom), ctypes.byref(top)
+    get_box = pypdfium2.raw.FPDFText_GetCharBox
+
+    def _read(idx: int) -> _Box:
+        if not get_box(raw, idx, l_ref, r_ref, b_ref, t_ref):
+            raise pypdfium2.PdfiumError("Failed to get charbox.")
+        return (left.value, bottom.value, right.value, top.value)
+
+    return _read
 
 
 def _merge_boxes(a: _Box, b: _Box) -> _Box:
-    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+    return (
+        a[0] if a[0] < b[0] else b[0],
+        a[1] if a[1] < b[1] else b[1],
+        a[2] if a[2] > b[2] else b[2],
+        a[3] if a[3] > b[3] else b[3],
+    )
 
 
 def _wide_raw_gap(b1: _Box, b2: _Box) -> bool:
-    sep_x = max(0.0, max(b1[0], b2[0]) - min(b1[2], b2[2]))
-    sep_y = max(0.0, max(b1[1], b2[1]) - min(b1[3], b2[3]))
+    sep_x = (b2[0] if b2[0] > b1[0] else b1[0]) - (b1[2] if b1[2] < b2[2] else b2[2])
+    sep_y = (b2[1] if b2[1] > b1[1] else b1[1]) - (b1[3] if b1[3] < b2[3] else b2[3])
+    if sep_x <= 12.0 and sep_y <= 12.0:
+        return False
     lim = max(
         12.0, max(b1[2] - b1[0], b1[3] - b1[1], b2[2] - b2[0], b2[3] - b2[1], 0.0) * 1.1
     )
@@ -1342,17 +1361,18 @@ def _skip_spaces(raw_str: str, idx: int, end: int) -> int:
 
 def _iter_pdfium_unicode_chars(tp: pypdfium2.PdfTextPage) -> list[tuple[str, _Box]]:
     n, idx = int(tp.count_chars()), 0
+    read_box = _make_charbox_reader(tp)
     chars: list[tuple[str, _Box]] = []
     while idx < n:
         code, box = (
             int(pypdfium2.raw.FPDFText_GetUnicode(tp.raw, idx)),
-            _char_box(tp, idx),
+            read_box(idx),
         )
         if 0xD800 <= code <= 0xDBFF and idx + 1 < n:
             low = int(pypdfium2.raw.FPDFText_GetUnicode(tp.raw, idx + 1))
             if 0xDC00 <= low <= 0xDFFF:
                 cp = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
-                chars.append((chr(cp), _merge_boxes(box, _char_box(tp, idx + 1))))
+                chars.append((chr(cp), _merge_boxes(box, read_box(idx + 1))))
                 idx += 2
                 continue
         if 0 < code <= 0x10FFFF and not (0xD800 <= code <= 0xDFFF):
@@ -1425,7 +1445,7 @@ def _append_frag(
 
 
 def _extract_line_row(
-    tp: pypdfium2.PdfTextPage, raw_line: str, base_off: int, rot: int
+    read_box: Callable[[int], _Box], raw_line: str, base_off: int, rot: int
 ) -> list[_TextFrag]:
     line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
     stripped = line.strip()
@@ -1434,20 +1454,20 @@ def _extract_line_row(
     s = len(line) - len(line.lstrip())
     e = s + len(stripped)
     frags: list[_TextFrag] = []
-    cstart, pos, rbox = s, s, _char_box(tp, base_off + s)
+    cstart, pos, rbox = s, s, read_box(base_off + s)
     while (sp := line.find(" ", pos, e)) >= 0:
         nxt = _skip_spaces(line, sp + 1, e)
         if nxt >= e:
             break
         if sp - 1 >= cstart:
-            b1, b2 = _char_box(tp, base_off + sp - 1), _char_box(tp, base_off + nxt)
+            b1, b2 = read_box(base_off + sp - 1), read_box(base_off + nxt)
             if _wide_raw_gap(b1, b2):
                 _append_frag(frags, line[cstart:sp], rbox, b1, rot)
                 cstart, rbox = nxt, b2
             else:
                 rbox = _merge_boxes(rbox, b2)
         pos = nxt
-    _append_frag(frags, line[cstart:e], rbox, _char_box(tp, base_off + e - 1), rot)
+    _append_frag(frags, line[cstart:e], rbox, read_box(base_off + e - 1), rot)
     frags.sort(key=lambda f: f.x0)
     return frags
 
@@ -1492,15 +1512,15 @@ def _extract_page_rows(
         if n_chars == 0:
             return [], 0
         raw_str = str(tp.get_text_range(0, n_chars) or "")
-        bounded = str(
-            tp.get_text_bounded(
-                cbox[0] - 0.5, cbox[1] - 0.5, cbox[2] + 0.5, cbox[3] + 0.5
+        has_crop = False
+        if cbox != mbox:
+            bounded = str(
+                tp.get_text_bounded(
+                    cbox[0] - 0.5, cbox[1] - 0.5, cbox[2] + 0.5, cbox[3] + 0.5
+                )
+                or ""
             )
-            or ""
-        )
-        has_crop = cbox != mbox and len("".join(bounded.split())) < len(
-            "".join(raw_str.split())
-        )
+            has_crop = len("".join(bounded.split())) < len("".join(raw_str.split()))
         if scan.strikeouts_by_page.get(pno) or has_crop:
             return _extract_clipped_or_struck_rows(
                 tp, pno, scan, rot, has_crop_diff=has_crop
@@ -1508,10 +1528,11 @@ def _extract_page_rows(
         if len(raw_str) != n_chars:
             frags, _, _ = _chars_to_frags(tp, cbox, [], rot)
             return _group_rows(frags), sum(len(f.text) for f in frags)
+        read_box = _make_charbox_reader(tp)
         rows = []
         offset = 0
         for chunk in raw_str.split("\n"):
-            if row := _extract_line_row(tp, chunk, offset, rot):
+            if row := _extract_line_row(read_box, chunk, offset, rot):
                 rows.append(row)
             offset += len(chunk) + 1
         return rows, sum(len(f.text) for r in rows for f in r)

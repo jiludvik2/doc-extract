@@ -69,6 +69,8 @@ def _failure_output(error_code: str, meta: dict[str, str]) -> CandidateOutput:
 
 
 def _sample_utf8_spans(plain: str, spans: Sequence[tuple[int, int]]) -> str:
+    if plain.isascii():
+        return " ".join(plain[start:end] for start, end in spans)
     raw = plain.encode("utf-8")
     return " ".join(
         raw[start:end].decode("utf-8", errors="strict") for start, end in spans

@@ -15,6 +15,7 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: '1'
       BETTERLEAKS_VERSION: '1.10.1'
+      DESLOP_VERSION: '0.2.0'
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -35,6 +36,69 @@ jobs:
         run: uv run --locked ruff check .
       - name: Format check
         run: uv run --locked ruff format --check .
+      - name: Check tracked gitignored files
+        run: |
+          tracked_ignored="$(git ls-files -ci --exclude-standard)"
+          if [ -n "$tracked_ignored" ]; then
+            printf 'Tracked gitignored files found:\n%s\n' "$tracked_ignored" >&2
+            exit 1
+          fi
+      - name: Install pinned deslop-please
+        run: |
+          asset="$RUNNER_TEMP/deslop-please-v${DESLOP_VERSION}.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/deterministic-machines/deslop-please/releases/download/v${DESLOP_VERSION}/deslop-please-x86_64-unknown-linux-musl-v${DESLOP_VERSION}.tar.gz" \
+            --output "$asset"
+          echo "af80470b3d7cccb7218e066f8d505d72492d00fc1736c5843955badbeef2ac0d  $asset" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/deslop-please-bin"
+          tar -xzf "$asset" -C "$RUNNER_TEMP/deslop-please-bin"
+          echo "$RUNNER_TEMP/deslop-please-bin" >> "$GITHUB_PATH"
+      - name: Architecture lint (deslop-please)
+        run: |
+          [ "$(deslop-please --version)" = "deslop-please ${DESLOP_VERSION}" ]
+          deslop-please doc_extract --lang python --json
+      - name: Repository hygiene (strict)
+        run: |
+          python - <<'PY'
+          import hashlib, json, re
+          from pathlib import Path
+
+          vendor = Path(".github/vendor/repo-hygiene")
+          expected = {
+              "repo_hygiene.py",
+              "_check_config.py",
+              "_check_links.py",
+              "_diff_guard.py",
+              "_hygiene_model.py",
+              "LICENSE",
+          }
+          pins = json.loads((vendor / "ORIGIN.json").read_text(encoding="utf-8"))["files"]
+          actual_entries = {p.name for p in vendor.iterdir()}
+          if actual_entries != expected | {"ORIGIN.json"}:
+              raise SystemExit(
+                  f"unexpected entries in {vendor}: {sorted(actual_entries ^ (expected | {'ORIGIN.json'}))}"
+              )
+          if set(pins) != expected:
+              raise SystemExit("repo-hygiene pin manifest must list exactly the 6 vendored files")
+          for name in sorted(expected):
+              path = vendor / name
+              digest = pins[name]["sha256"]
+              if path.resolve() != path.absolute() or "archive" in path.resolve().parts[:-1]:
+                  raise SystemExit(f"repo-hygiene file must not resolve via symlink/archive: {name}")
+              if not re.fullmatch(r"[0-9a-f]{64}", digest):
+                  raise SystemExit(f"invalid sha256 pin for {name}")
+              if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                  raise SystemExit(f"sha256 mismatch for {name}")
+          print("repo-hygiene vendored pins verified")
+          PY
+          python .github/vendor/repo-hygiene/repo_hygiene.py . --strict --exclude '.github/vendor/repo-hygiene/**'
+      - name: Repository hygiene PR diff guard
+        if: github.event_name == 'pull_request'
+        run: |
+          git rev-parse --verify "refs/remotes/origin/${GITHUB_BASE_REF}" >/dev/null
+          python .github/vendor/repo-hygiene/repo_hygiene.py . \
+            --checks diff --diff "origin/${GITHUB_BASE_REF}" --strict \
+            --exclude '.github/vendor/repo-hygiene/**'
       - name: Dependency vulnerability audit
         run: |
           uv export --locked --quiet --all-extras --no-dev --format requirements-txt --no-hashes --no-emit-project > "$RUNNER_TEMP/req.txt"
@@ -48,9 +112,9 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 \
             "https://github.com/betterleaks/betterleaks/releases/download/v${BETTERLEAKS_VERSION}/betterleaks_${BETTERLEAKS_VERSION}_linux_x64.tar.gz" \
             --output "$RUNNER_TEMP/betterleaks.tar.gz"
-          echo "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  $RUNNER_TEMP/betterleaks.tar.gz" | sha256sum --check
+          echo "c174b42d7aa60caf58c0c3e555c0e4bed01fe6b0d99a412bce777b5af4ce913e  $RUNNER_TEMP/betterleaks.tar.gz" | sha256sum --check --strict
           mkdir -p "$RUNNER_TEMP/betterleaks-bin"
           tar -xzf "$RUNNER_TEMP/betterleaks.tar.gz" -C "$RUNNER_TEMP/betterleaks-bin" betterleaks
           echo "$RUNNER_TEMP/betterleaks-bin" >> "$GITHUB_PATH"
       - name: Betterleaks history scan
-        run: betterleaks git --no-banner --redact=100 .
+        run: .security/betterleaks/check-secrets.sh history

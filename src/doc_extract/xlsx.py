@@ -109,9 +109,14 @@ _BUILTIN_NUMFMTS: dict[int, str] = {
 
 _BUILTIN_DATE_IDS = frozenset(range(14, 23)) | frozenset({45, 46, 47})
 _DATE_TOKEN_RE = re.compile(r"[ymdhs]", re.IGNORECASE)
-_COL_ROW_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 _QUOTED_SEGMENT_RE = re.compile(r'"[^"]*"|\\.')
 _BRACKET_LOCALE_RE = re.compile(r"\[[^\]]*\]")
+_COL_LETTER_CACHE: dict[str, int] = {chr(65 + i): i + 1 for i in range(26)}
+_DEFAULT_XF_INFO: tuple[str, bool, Literal["rendered", "unrendered"]] = (
+    "General",
+    False,
+    "rendered",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -246,12 +251,25 @@ class _SheetMeta:
     path: str
 
 
+@dataclass(frozen=True, slots=True)
+class _WorksheetTags:
+    c: str
+    v: str
+    f: str
+    inline_s: str
+
+
+_NO_NS_TAGS = _WorksheetTags(c="c", v="v", f="f", inline_s="is")
+
+
 @dataclass(slots=True)
 class _WorkbookContext:
     entries_by_fold: dict[str, ValidatedZipEntry] = field(default_factory=dict)
     buffered_by_fold: dict[str, bytes] = field(default_factory=dict)
     sst: list[str] = field(default_factory=list)
-    xf_formats: list[tuple[int, str]] = field(default_factory=list)
+    xf_formats: list[tuple[str, bool, Literal["rendered", "unrendered"]]] = field(
+        default_factory=list
+    )
     persons: dict[str, str] = field(default_factory=dict)
     date_epoch: Literal[1900, 1904] = 1900
     cells_scanned: int = 0
@@ -320,6 +338,21 @@ def _col_letter_to_index(letters: str) -> int:
     return total
 
 
+def _parse_col_index(raw_coord: str) -> int | None:
+    letters = raw_coord.rstrip("0123456789")
+    if not letters or len(letters) == len(raw_coord):
+        return None
+    cached = _COL_LETTER_CACHE.get(letters)
+    if cached is not None:
+        return cached
+    if not (letters.isascii() and letters.isalpha()):
+        return None
+    idx = _col_letter_to_index(letters)
+    if len(_COL_LETTER_CACHE) < 1024:
+        _COL_LETTER_CACHE[letters] = idx
+    return idx
+
+
 def _build_spans(
     segments: list[tuple[str, bool]], basis: SpanBasis
 ) -> tuple[str, tuple[XlsxSpan, ...]]:
@@ -331,9 +364,9 @@ def _build_spans(
             continue
         parts.append(segment_text)
         width = (
-            len(segment_text.encode("utf-8"))
-            if basis == "utf8_bytes"
-            else len(segment_text)
+            len(segment_text)
+            if (basis != "utf8_bytes" or segment_text.isascii())
+            else len(segment_text.encode("utf-8"))
         )
         end = cursor + width
         if not is_synthetic_framing and end > cursor:
@@ -578,7 +611,12 @@ def _load_styles(ctx: _WorkbookContext) -> None:
                 continue
             nfid_str = xf.attrib.get("numFmtId", "0")
             nfid = int(nfid_str) if nfid_str.isdigit() else 0
-            ctx.xf_formats.append((nfid, custom.get(nfid, "General")))
+            fmt_code = custom.get(nfid, "General")
+            is_date = _is_date_format(nfid, fmt_code)
+            basis: Literal["rendered", "unrendered"] = (
+                "unrendered" if fmt_code != "General" else "rendered"
+            )
+            ctx.xf_formats.append((fmt_code, is_date, basis))
 
 
 def _extract_si_text(si_el: etree._Element) -> str:
@@ -606,12 +644,11 @@ def _load_shared_strings(zf: zipfile.ZipFile, ctx: _WorkbookContext) -> None:
     if entry is None:
         return
     with zf.open(entry.info, "r") as stream:
-        for event, elem in iterparse_xml_stream(cast(BinaryIO, stream)):
-            if event != "end":
-                continue
-            if _split_tag(elem.tag)[1] == "si":
-                ctx.sst.append(_extract_si_text(elem))
-                _clear_elem_and_preceding(elem)
+        for _event, elem in iterparse_xml_stream(
+            cast(BinaryIO, stream), events=("end",), tag="{*}si"
+        ):
+            ctx.sst.append(_extract_si_text(elem))
+            _clear_elem_and_preceding(elem)
 
 
 def _load_persons(ctx: _WorkbookContext) -> None:
@@ -779,15 +816,56 @@ def _check_is_1900_serial_60(
     return 60.0 <= num < 61.0
 
 
+def _tags_for_row(row_tag: object) -> _WorksheetTags:
+    if isinstance(row_tag, str) and row_tag.startswith("{"):
+        end = row_tag.find("}")
+        if end != -1:
+            prefix = row_tag[: end + 1]
+            return _WorksheetTags(
+                c=f"{prefix}c",
+                v=f"{prefix}v",
+                f=f"{prefix}f",
+                inline_s=f"{prefix}is",
+            )
+    return _NO_NS_TAGS
+
+
+def _scan_cell_children(
+    c_el: etree._Element,
+    tags: _WorksheetTags,
+) -> tuple[etree._Element | None, etree._Element | None, etree._Element | None]:
+    f_el: etree._Element | None = None
+    v_el: etree._Element | None = None
+    is_el: etree._Element | None = None
+    for child in c_el:
+        ctag = child.tag
+        if v_el is None and (
+            ctag == tags.v
+            or (isinstance(ctag, str) and (ctag == "v" or ctag.endswith("}v")))
+        ):
+            v_el = child
+        elif f_el is None and (
+            ctag == tags.f
+            or (isinstance(ctag, str) and (ctag == "f" or ctag.endswith("}f")))
+        ):
+            f_el = child
+        elif is_el is None and (
+            ctag == tags.inline_s
+            or (isinstance(ctag, str) and (ctag == "is" or ctag.endswith("}is")))
+        ):
+            is_el = child
+    return f_el, v_el, is_el
+
+
 def _decode_cell_value(
     c_el: etree._Element,
     ctype: str,
-    fmt_info: tuple[int, str],
+    *,
+    is_date_fmt: bool,
     ctx: _WorkbookContext,
+    tags: _WorksheetTags,
 ) -> tuple[CellValueKind, str | None, str | None]:
-    f_el = next((c for c in c_el if _split_tag(c.tag)[1] == "f"), None)
-    v_el = next((c for c in c_el if _split_tag(c.tag)[1] == "v"), None)
-    is_el = next((c for c in c_el if _split_tag(c.tag)[1] == "is"), None)
+    f_el, v_el, is_el = _scan_cell_children(c_el, tags)
     formula = f_el.text if (f_el is not None and f_el.text) else None
     raw_v = v_el.text if v_el is not None else None
 
@@ -811,7 +889,7 @@ def _decode_cell_value(
         result = ("error", raw_v, formula)
     elif raw_v is None or raw_v == "":
         result = ("empty", None, formula)
-    elif ctype == "d" or _is_date_format(fmt_info[0], fmt_info[1]):
+    elif ctype == "d" or is_date_fmt:
         result = ("date_serial", raw_v, formula)
     else:
         result = ("number", raw_v, formula)
@@ -823,30 +901,38 @@ def _parse_cell(
     row_num: int,
     fallback_col: int,
     ctx: _WorkbookContext,
+    tags: _WorksheetTags,
 ) -> tuple[XlsxCell, int]:
-    raw_coord = c_el.attrib.get("r", "")
-    col_match = _COL_ROW_RE.match(raw_coord)
-    if col_match is not None:
-        col_idx = _col_letter_to_index(col_match.group(1))
+    raw_coord = c_el.get("r")
+    col_idx = _parse_col_index(raw_coord) if raw_coord else None
+    if col_idx is not None and raw_coord is not None:
         coord = raw_coord
     else:
         col_idx = fallback_col
         coord = f"{_col_index_to_letter(col_idx)}{row_num}"
 
-    s_attr = c_el.attrib.get("s", "")
-    fmt_info = (0, "General")
-    if s_attr.isdigit():
+    s_attr = c_el.get("s")
+    fmt_info = _DEFAULT_XF_INFO
+    if s_attr is not None and s_attr.isdigit():
         si = int(s_attr)
         if 0 <= si < len(ctx.xf_formats):
             fmt_info = ctx.xf_formats[si]
 
-    ctype = c_el.attrib.get("t", "n")
-    v_kind, cached_val, formula = _decode_cell_value(c_el, ctype, fmt_info, ctx)
-    is_serial_60 = _check_is_1900_serial_60(cached_val, v_kind, ctx.date_epoch)
-    num_fmt = fmt_info[1]
-    basis: Literal["rendered", "unrendered"] = (
-        "unrendered" if num_fmt != "General" else "rendered"
-    )
+    ctype = c_el.get("t", "n")
+    num_fmt, is_date_fmt, basis = fmt_info
+    if ctype == "n" and not is_date_fmt and len(c_el) == 1 and c_el[0].tag == tags.v:
+        raw_fast = c_el[0].text
+        v_kind: CellValueKind = "number" if raw_fast else "empty"
+        cached_val: str | None = raw_fast if raw_fast else None
+        formula: str | None = None
+        is_serial_60 = False
+    else:
+        v_kind, cached_val, formula = _decode_cell_value(
+            c_el, ctype, is_date_fmt=is_date_fmt, ctx=ctx, tags=tags
+        )
+        is_serial_60 = v_kind == "date_serial" and _check_is_1900_serial_60(
+            cached_val, v_kind, ctx.date_epoch
+        )
     return (
         XlsxCell(
             coordinate=coord,
@@ -887,27 +973,32 @@ def _stream_worksheet_rows(
     rows: list[tuple[XlsxCell, ...]] = []
     hidden_rows: list[int] = []
     hidden_cols: set[str] = set()
+    tags: _WorksheetTags | None = None
     with zf.open(entry.info, "r") as stream:
-        for event, elem in iterparse_xml_stream(cast(BinaryIO, stream)):
-            if event != "end":
-                continue
-            local = _split_tag(elem.tag)[1]
-            if local == "col":
+        for _event, elem in iterparse_xml_stream(
+            cast(BinaryIO, stream), events=("end",), tag=("{*}row", "{*}col")
+        ):
+            etag = elem.tag
+            if isinstance(etag, str) and (etag == "col" or etag.endswith("}col")):
                 _record_hidden_col(elem, hidden_cols)
                 _clear_elem_and_preceding(elem)
                 continue
-            if local != "row":
-                continue
+            if tags is None:
+                tags = _tags_for_row(etag)
             if opts.max_rows is not None and ctx.rows_scanned >= opts.max_rows:
                 ctx.budget_hit = True
                 _clear_elem_and_preceding(elem)
                 break
             ctx.rows_scanned += 1
-            r_attr = elem.attrib.get("r", "")
-            row_num = int(r_attr) if r_attr.isdigit() else len(rows) + 1
-            if elem.attrib.get("hidden") in ("1", "true", "True"):
+            r_attr = elem.get("r")
+            row_num = (
+                int(r_attr)
+                if (r_attr is not None and r_attr.isdigit())
+                else len(rows) + 1
+            )
+            if elem.get("hidden") in ("1", "true", "True"):
                 hidden_rows.append(row_num)
-            row_cells = _extract_row_cells(elem, row_num, ctx, opts)
+            row_cells = _extract_row_cells(elem, row_num, ctx, opts, tags)
             _clear_elem_and_preceding(elem)
             if row_cells:
                 rows.append(row_cells)
@@ -930,17 +1021,22 @@ def _extract_row_cells(
     row_num: int,
     ctx: _WorkbookContext,
     opts: XlsxOptions,
+    tags: _WorksheetTags,
 ) -> tuple[XlsxCell, ...]:
     row_cells: list[XlsxCell] = []
     next_col = 1
+    expected_c = tags.c
     for c_el in row_el:
-        if _split_tag(c_el.tag)[1] != "c":
+        ctag = c_el.tag
+        if ctag != expected_c and (
+            not isinstance(ctag, str) or not (ctag == "c" or ctag.endswith("}c"))
+        ):
             continue
         if opts.max_cells is not None and ctx.cells_scanned >= opts.max_cells:
             ctx.budget_hit = True
             break
         ctx.cells_scanned += 1
-        cell, col_idx = _parse_cell(c_el, row_num, next_col, ctx)
+        cell, col_idx = _parse_cell(c_el, row_num, next_col, ctx, tags)
         next_col = col_idx + 1
         row_cells.append(cell)
     while (
@@ -953,14 +1049,18 @@ def _extract_row_cells(
 
 
 def _format_cell_text(cell: XlsxCell) -> str:
-    if cell.formula is not None and cell.cached_value is not None:
-        raw = f"={cell.formula} ({cell.cached_value})"
-    elif cell.formula is not None:
-        raw = f"={cell.formula}"
+    if cell.formula is not None:
+        raw = (
+            f"={cell.formula} ({cell.cached_value})"
+            if cell.cached_value is not None
+            else f"={cell.formula}"
+        )
     elif cell.cached_value is not None:
         raw = cell.cached_value
     else:
         return ""
+    if raw.isprintable():
+        return raw
     return " ".join(raw.replace("\t", " ").splitlines())
 
 

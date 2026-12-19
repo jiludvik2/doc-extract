@@ -7,6 +7,8 @@ import struct
 import zlib
 from collections.abc import Callable, Sequence
 
+from tests.evaluation.fixtures._containers import cached_fixture
+
 _PDF_PADDING = bytes.fromhex(
     "28bf4e5e4e758a4164004e56fffa01082e2e00b6d0683e802f0ca9fe6453697a"
 )
@@ -325,6 +327,7 @@ def pdf_disallowed_filter() -> bytes:
     return _simple_page_pdf(content)
 
 
+@cached_fixture
 def pdf_flate_bomb_65mib() -> bytes:
     """PDF whose FlateDecode stream expands to 65 MiB (> 64 MiB decoded budget)."""
     compressed = zlib.compress(b" " * (65 * 1024 * 1024), level=1)
@@ -345,6 +348,7 @@ def pdf_embedded_attachment() -> bytes:
     )
 
 
+@cached_fixture
 def pdf_scale_100p() -> bytes:
     """Deterministic 100-page digital PDF for throughput and memory scaling baselines."""
     page_objs: list[bytes] = []

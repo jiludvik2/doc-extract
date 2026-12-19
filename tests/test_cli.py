@@ -6,6 +6,7 @@ import importlib
 import json
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -216,30 +217,15 @@ def test_cli_flags_errors_symlinks_missing_extra_and_exit_codes(
     assert missing_path_exc.value.code == 2
 
 
+def _run_subprocess(cmd: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(cmd, check=False, capture_output=True, text=True)
+
+
 def test_cli_subprocess_exit_codes_and_stdlib_only_isolation(tmp_path: Path) -> None:
     txt_file = tmp_path / "notes.txt"
     txt_file.write_bytes(build_synthetic_fixture("text_valid_utf8"))
     zip_file = tmp_path / "bundle.zip"
     zip_file.write_bytes(build_synthetic_fixture("zip_general_multi"))
-
-    # Real CLI subprocess invocations
-    proc_ver = subprocess.run(
-        [sys.executable, "-m", "doc_extract.cli", "--version"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert proc_ver.returncode == 0
-    assert "doc-extract 0.0.1" in proc_ver.stdout
-
-    proc_bad = subprocess.run(
-        [sys.executable, "-m", "doc_extract.cli", "--bogus-arg"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    assert proc_bad.returncode == 2
-    assert proc_bad.stdout == ""
 
     # Runtime module-load assertions proving lazy stdlib-only isolation
     checks: tuple[tuple[list[str], tuple[str, ...]], ...] = (
@@ -274,6 +260,11 @@ def test_cli_subprocess_exit_codes_and_stdlib_only_isolation(tmp_path: Path) -> 
             ),
         ),
     )
+
+    commands: list[list[str]] = [
+        [sys.executable, "-m", "doc_extract.cli", "--version"],
+        [sys.executable, "-m", "doc_extract.cli", "--bogus-arg"],
+    ]
     for argv, forbidden in checks:
         script = (
             "import sys\n"
@@ -287,10 +278,17 @@ def test_cli_subprocess_exit_codes_and_stdlib_only_isolation(tmp_path: Path) -> 
             f"leaked = [m for m in {list(forbidden)!r} if m in loaded]\n"
             "assert not leaked, f'leaked modules: {leaked}'\n"
         )
-        proc = subprocess.run(
-            [sys.executable, "-c", script],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+        commands.append([sys.executable, "-c", script])
+
+    with ThreadPoolExecutor(max_workers=len(commands)) as pool:
+        procs = list(pool.map(_run_subprocess, commands))
+
+    proc_ver, proc_bad, *isolation_procs = procs
+    assert proc_ver.returncode == 0
+    assert "doc-extract 0.0.1" in proc_ver.stdout
+
+    assert proc_bad.returncode == 2
+    assert proc_bad.stdout == ""
+
+    for (argv, _forbidden), proc in zip(checks, isolation_procs, strict=True):
         assert proc.returncode == 0, f"{argv}: {proc.stderr or proc.stdout}"

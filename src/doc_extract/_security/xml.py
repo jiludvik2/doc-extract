@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from typing import BinaryIO
+from collections.abc import Iterable, Iterator
+from typing import BinaryIO, Literal
 
 from lxml import etree
 
@@ -93,11 +93,17 @@ def create_hardened_xml_parser() -> etree.XMLParser:
     )
 
 
-def iterparse_xml_stream(stream: BinaryIO) -> Iterator[tuple[str, etree._Element]]:
+def iterparse_xml_stream(
+    stream: BinaryIO,
+    *,
+    events: Iterable[Literal["start", "end"]] = ("start", "end"),
+    tag: str | Iterable[str] | None = None,
+) -> Iterator[tuple[str, etree._Element]]:
     """Create a hardened ``lxml.etree.iterparse`` iterator rejecting runtime DOCTYPE."""
     context = etree.iterparse(
         stream,
-        events=("start", "end"),
+        events=events,
+        tag=tag,
         resolve_entities=False,
         load_dtd=False,
         no_network=True,
@@ -113,3 +119,12 @@ def iterparse_xml_stream(stream: BinaryIO) -> Iterator[tuple[str, etree._Element
                     "XML DOCTYPE declaration encountered during stream parse",
                 )
         yield event, elem
+    if (
+        not checked_doctype
+        and context.root is not None
+        and context.root.getroottree().docinfo.doctype
+    ):
+        raise SecurityError(
+            "forbidden_xml_doctype",
+            "XML DOCTYPE declaration encountered during stream parse",
+        )

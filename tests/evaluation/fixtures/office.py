@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from tests.evaluation.fixtures._containers import build_zip_bytes
+from tests.evaluation.fixtures._containers import build_zip_bytes, cached_fixture
 
 _REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 _OFFICE_DOC_REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -291,6 +291,7 @@ def xlsx_xxe_doctype() -> bytes:
     )
 
 
+@cached_fixture
 def xlsx_scale_5000_rows() -> bytes:
     """Deterministic 5,000-row x 10-column (50,000 cells) workbook for scale tests."""
     wb = (
@@ -302,13 +303,16 @@ def xlsx_scale_5000_rows() -> bytes:
         f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
         f"</Relationships>"
     )
-    cols = "ABCDEFGHIJ"
-    row_xml: list[str] = []
-    for r in range(1, 5001):
-        cells = "".join(
-            f'<c r="{cols[c]}{r}"><v>{r * 10 + c}</v></c>' for c in range(10)
-        )
-        row_xml.append(f'<row r="{r}">{cells}</row>')
+    row_xml = [
+        f'<row r="{r}">'
+        f'<c r="A{r}"><v>{r * 10}</v></c><c r="B{r}"><v>{r * 10 + 1}</v></c>'
+        f'<c r="C{r}"><v>{r * 10 + 2}</v></c><c r="D{r}"><v>{r * 10 + 3}</v></c>'
+        f'<c r="E{r}"><v>{r * 10 + 4}</v></c><c r="F{r}"><v>{r * 10 + 5}</v></c>'
+        f'<c r="G{r}"><v>{r * 10 + 6}</v></c><c r="H{r}"><v>{r * 10 + 7}</v></c>'
+        f'<c r="I{r}"><v>{r * 10 + 8}</v></c><c r="J{r}"><v>{r * 10 + 9}</v></c>'
+        f"</row>"
+        for r in range(1, 5001)
+    ]
     sheet = f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>{"".join(row_xml)}</sheetData></worksheet>'
     return _wrap_xlsx(wb, rels, [("worksheets/sheet1.xml", sheet)])
 
@@ -452,6 +456,7 @@ def docx_xxe_doctype() -> bytes:
     return _wrap_docx(doc, f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}"/>')
 
 
+@cached_fixture
 def docx_zip_bomb_17mib() -> bytes:
     """DOCX containing a 17 MiB padding XML member exceeding the 16 MiB OOXML member cap."""
     doc = f'<?xml version="1.0"?><w:document xmlns:w="{_W_NS}"><w:body><w:p><w:r><w:t>OK</w:t></w:r></w:p></w:body></w:document>'

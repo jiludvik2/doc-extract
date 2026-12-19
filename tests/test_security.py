@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -51,26 +52,33 @@ from tests.evaluation.fixtures.office import (
 SRC_PKG = Path(__file__).resolve().parents[1] / "src" / "doc_extract"
 
 
+def _check_no_lxml_import(target: str) -> tuple[str, subprocess.CompletedProcess[str]]:
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            f"import {target}, sys; assert 'lxml' not in sys.modules",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return target, proc
+
+
 def test_security_init_and_lazy_import_isolation() -> None:
     """Importing fs, zip, unwrap, or sniff must never load lxml."""
-    for target in (
+    targets = (
         "doc_extract._security",
         "doc_extract._security.error",
         "doc_extract._security.fs",
         "doc_extract._security.zip",
         "doc_extract.unwrap",
         "doc_extract.sniff",
-    ):
-        proc = subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                f"import {target}, sys; assert 'lxml' not in sys.modules",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+    )
+    with ThreadPoolExecutor(max_workers=len(targets)) as pool:
+        results = list(pool.map(_check_no_lxml_import, targets))
+    for target, proc in results:
         assert proc.returncode == 0, f"{target} loaded lxml: {proc.stderr}"
 
 
@@ -356,6 +364,20 @@ def test_xml_doctype_scanner_and_hardened_factories() -> None:
     with pytest.raises(SecurityError) as iter_exc:
         list(iterparse_xml_stream(io.BytesIO(long_comment_padded)))
     assert iter_exc.value.code == "forbidden_xml_doctype"
+
+    for filtered_doc in (
+        b"<!DOCTYPE worksheet><worksheet/>",
+        b'<!DOCTYPE worksheet><worksheet><row r="1"/></worksheet>',
+    ):
+        with pytest.raises(SecurityError) as filtered_exc:
+            list(
+                iterparse_xml_stream(
+                    io.BytesIO(filtered_doc),
+                    events=("end",),
+                    tag=("{*}row", "{*}col"),
+                )
+            )
+        assert filtered_exc.value.code == "forbidden_xml_doctype"
 
     # Hardened XMLParser disables entity expansion and network DTD fetches
     hardened = create_hardened_xml_parser()

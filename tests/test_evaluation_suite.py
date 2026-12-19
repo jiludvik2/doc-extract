@@ -14,6 +14,7 @@ import sys
 import tarfile
 import zipfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -207,9 +208,24 @@ def test_no_hardcoded_local_home_paths_or_unexpected_front_matter() -> None:
 
 
 def test_all_synthetic_fixtures_deterministic_and_non_empty() -> None:
-    for key in list_synthetic_fixture_keys():
-        first = build_synthetic_fixture(key)
-        second = build_synthetic_fixture(key)
+    keys = list_synthetic_fixture_keys()
+    # Run two genuinely uncached builds per fixture in parallel (zlib releases GIL).
+    work_items = [(key, run_idx) for key in keys for run_idx in (0, 1)]
+    max_workers = min(8, os.cpu_count() or 4)
+
+    def _build_uncached(item: tuple[str, int]) -> tuple[str, int, bytes]:
+        key, run_idx = item
+        return key, run_idx, build_synthetic_fixture(key, use_cache=False)
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        results = list(pool.map(_build_uncached, work_items))
+
+    built: dict[tuple[str, int], bytes] = {
+        (key, run_idx): payload for key, run_idx, payload in results
+    }
+    for key in keys:
+        first = built[(key, 0)]
+        second = built[(key, 1)]
         assert first
         assert first == second
 

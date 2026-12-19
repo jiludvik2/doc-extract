@@ -1,0 +1,7 @@
+# Baseline Betterleaks configuration for doc-extract (SETUP-R04).
+# Runtime defaults (version, redaction, validation) are enforced by check-secrets.sh.
+title = "Engineering standards secret detection"
+betterleaksMinVersion = "v1.10.1"
+
+[extend]
+useDefault = true

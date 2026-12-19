@@ -51,6 +51,7 @@ testpaths = ["tests"]
 [tool.ruff]
 target-version = "py311"
 src = ["src", "tests"]
+extend-exclude = [".github/vendor/repo-hygiene"]
 
 [tool.ruff.lint]
 select = [

@@ -1,0 +1,30 @@
+{
+  "source_repository": "https://github.com/jiludvik2/agentic-skills",
+  "source_revision": "229bdb972e6383f9433c39e5c3995c0d13673780",
+  "files": {
+    "repo_hygiene.py": {
+      "source_path": "tools/repo-hygiene/repo_hygiene.py",
+      "sha256": "e7c0972ca068197c2cc45306109a648775fb120b598b39ea4c7817f7f90379d9"
+    },
+    "_check_config.py": {
+      "source_path": "tools/repo-hygiene/_check_config.py",
+      "sha256": "7ac3f44c4d41e13e691659c1c2836f9e5115d69a577a6ecd2ec0f5812d28f525"
+    },
+    "_check_links.py": {
+      "source_path": "tools/repo-hygiene/_check_links.py",
+      "sha256": "be8fb046bd38cf5b32e87582a63b002e7d165cb4edd56f9b95398356ac8632e4"
+    },
+    "_diff_guard.py": {
+      "source_path": "tools/repo-hygiene/_diff_guard.py",
+      "sha256": "4b197ae64690ada671c1fac4bd94a3ef8a7e35b3f47db36f729d62220771e780"
+    },
+    "_hygiene_model.py": {
+      "source_path": "tools/repo-hygiene/_hygiene_model.py",
+      "sha256": "39aed5a60cabe98f5c844c7118d96db3d7422f3d049c7126c1081d4508ba3c98"
+    },
+    "LICENSE": {
+      "source_path": "LICENSE",
+      "sha256": "05a6e830bfc76a850423b37b8310181e120c6a7093e004a2548af810e633af2c"
+    }
+  }
+}

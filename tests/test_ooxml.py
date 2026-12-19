@@ -259,6 +259,175 @@ def test_docx_markdown_headings_interleaving_and_gfm_tables() -> None:
     assert md_positions == sorted(md_positions)
 
 
+def test_docx_endnotes_tracked_moves_and_media_notices() -> None:
+    ct = (
+        b'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        b'<Default Extension="xml" ContentType="application/xml"/>'
+        b'<Default Extension="png" ContentType="image/png"/>'
+        b'<Default Extension="svg" ContentType="image/svg+xml"/></Types>'
+    )
+    w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    footnotes = (
+        f'<?xml version="1.0"?><w:footnotes xmlns:w="{w_ns}">'
+        '<w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:t>Sep</w:t></w:r></w:p></w:footnote>'
+        '<w:footnote w:id="1"><w:p><w:r><w:t>Footnote alpha</w:t></w:r></w:p></w:footnote>'
+        "</w:footnotes>"
+    ).encode()
+    endnotes = (
+        f'<?xml version="1.0"?><w:endnotes xmlns:w="{w_ns}">'
+        '<w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:t>EndSep</w:t></w:r></w:p></w:endnote>'
+        '<w:endnote w:type="continuationSeparator" w:id="0"><w:p><w:r><w:t>ContSep</w:t></w:r></w:p></w:endnote>'
+        '<w:endnote w:id="1"><w:p><w:r><w:t>Endnote citation</w:t></w:r></w:p></w:endnote>'
+        "</w:endnotes>"
+    ).encode()
+    comments = (
+        f'<?xml version="1.0"?><w:comments xmlns:w="{w_ns}">'
+        '<w:comment w:id="2"><w:p><w:r><w:t>Comment beta</w:t></w:r></w:p></w:comment>'
+        "</w:comments>"
+    ).encode()
+    doc_xml = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{w_ns}"><w:body>'
+        "<w:p>"
+        "<w:r><w:t>Keep </w:t></w:r>"
+        "<w:moveFrom><w:r><w:t>OldInlineClause</w:t></w:r></w:moveFrom>"
+        "<w:moveTo><w:r><w:t>MovedInlineClause</w:t></w:r></w:moveTo>"
+        "<w:del><w:delText>DeletedToken</w:delText></w:del>"
+        "</w:p>"
+        "<w:moveFrom>"
+        "<w:p><w:r><w:t>OldBlockParagraph</w:t></w:r>"
+        "<w:txbxContent><w:p><w:r><w:t>OldTextbox</w:t></w:r></w:p></w:txbxContent>"
+        "</w:p>"
+        "</w:moveFrom>"
+        "<w:moveTo>"
+        "<w:p><w:r><w:t>MovedBlockParagraph</w:t></w:r></w:p>"
+        "</w:moveTo>"
+        "<w:sectPr/></w:body></w:document>"
+    ).encode()
+
+    full_docx = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            ("word/document.xml", doc_xml),
+            ("word/footnotes.xml", footnotes),
+            ("word/endnotes.xml", endnotes),
+            ("word/comments.xml", comments),
+            ("word/media/chart1.png", b"\x89PNG\r\n\x1a\nfake"),
+            ("word/media/logo.svg", b"<svg/>"),
+        ]
+    )
+    parsed = extract_docx(full_docx, options=DocxOptions(include_markdown=True))
+    assert isinstance(parsed, DocxDocument)
+    assert parsed.footnotes == (("1", "Footnote alpha"),)
+    assert parsed.endnotes == (("1", "Endnote citation"),)
+    assert parsed.comments == (("2", "Comment beta"),)
+    assert "EndSep" not in parsed.plain_reading_order
+    assert "ContSep" not in parsed.plain_reading_order
+    assert "MovedInlineClause" in parsed.plain_reading_order
+    assert "MovedBlockParagraph" in parsed.plain_reading_order
+    assert "OldInlineClause" not in parsed.plain_reading_order
+    assert "OldBlockParagraph" not in parsed.plain_reading_order
+    assert "OldTextbox" not in parsed.plain_reading_order
+    assert "DeletedToken" not in parsed.plain_reading_order
+    assert parsed.plain_reading_order.count("MovedInlineClause") == 1
+    assert parsed.plain_reading_order.count("MovedBlockParagraph") == 1
+
+    note_order = (
+        "Footnote 1: Footnote alpha",
+        "Endnote 1: Endnote citation",
+        "Comment 2: Comment beta",
+    )
+    assert [parsed.plain_reading_order.index(t) for t in note_order] == sorted(
+        parsed.plain_reading_order.index(t) for t in note_order
+    )
+    assert [parsed.canonical_structured.index(t) for t in note_order] == sorted(
+        parsed.canonical_structured.index(t) for t in note_order
+    )
+    assert parsed.markdown is not None
+    assert [parsed.markdown.index(t) for t in note_order] == sorted(
+        parsed.markdown.index(t) for t in note_order
+    )
+
+    assert len(parsed.gaps) == 1
+    assert parsed.gaps[0].code == "suppressed_deleted_revisions"
+    assert parsed.gaps[0].count == 3
+    assert "1 w:del tracked deletion(s)" in parsed.gaps[0].message
+    assert "2 w:moveFrom tracked move source(s)" in parsed.gaps[0].message
+    assert parsed.metadata.media_count == 2
+    assert parsed.metadata.computed_notices == ("unextracted_media",)
+
+    # Media alongside prose keeps outcome="usable" (no DocxGap noise for logos/images).
+    prose_with_media = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            (
+                "word/document.xml",
+                f'<?xml version="1.0"?><w:document xmlns:w="{w_ns}"><w:body>'
+                "<w:p><w:r><w:t>Clean prose with logo.</w:t></w:r></w:p>"
+                "<w:sectPr/></w:body></w:document>".encode(),
+            ),
+            ("word/media/logo.png", b"\x89PNG\r\n\x1a\nlogo"),
+        ]
+    )
+    clean_media = extract_docx(prose_with_media)
+    assert isinstance(clean_media, DocxDocument)
+    assert clean_media.outcome == "usable"
+    assert clean_media.gaps == ()
+    assert clean_media.metadata.media_count == 1
+    assert clean_media.metadata.computed_notices == ("unextracted_media",)
+
+    # Media-only DOCX with zero prose still escalates as empty_static partial + notice.
+    media_only = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            (
+                "word/document.xml",
+                f'<?xml version="1.0"?><w:document xmlns:w="{w_ns}"><w:body>'
+                "<w:sectPr/></w:body></w:document>".encode(),
+            ),
+            ("word/media/scan.png", b"\x89PNG\r\n\x1a\nscan"),
+        ]
+    )
+    empty_media = extract_docx(media_only)
+    assert isinstance(empty_media, DocxDocument)
+    assert empty_media.outcome == "partial"
+    assert [g.code for g in empty_media.gaps] == ["empty_static"]
+    assert empty_media.metadata.media_count == 1
+    assert empty_media.metadata.computed_notices == ("unextracted_media",)
+
+    # Endnotes-only DOCX is usable, and malformed endnotes.xml fails closed.
+    endnotes_only = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            (
+                "word/document.xml",
+                f'<?xml version="1.0"?><w:document xmlns:w="{w_ns}"><w:body>'
+                "<w:sectPr/></w:body></w:document>".encode(),
+            ),
+            ("word/endnotes.xml", endnotes),
+        ]
+    )
+    end_doc = extract_docx(endnotes_only)
+    assert isinstance(end_doc, DocxDocument)
+    assert end_doc.outcome == "usable"
+    assert end_doc.endnotes == (("1", "Endnote citation"),)
+
+    bad_endnotes = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            (
+                "word/document.xml",
+                f'<?xml version="1.0"?><w:document xmlns:w="{w_ns}"><w:body>'
+                "<w:p><w:r><w:t>Body</w:t></w:r></w:p><w:sectPr/></w:body></w:document>".encode(),
+            ),
+            ("word/endnotes.xml", b"<w:endnotes><broken"),
+        ]
+    )
+    bad_res = extract_docx(bad_endnotes)
+    assert isinstance(bad_res, DocxFailure)
+    assert bad_res.error_code == "corrupt_or_empty_document"
+
+
 def test_docx_security_and_wrong_format_failures() -> None:
     assert (
         isinstance(res44 := extract_docx(docx_xxe_doctype()), DocxFailure)

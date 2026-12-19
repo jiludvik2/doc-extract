@@ -82,7 +82,7 @@ All modules must satisfy [pyproject.toml](../../pyproject.toml) (`requires-pytho
 **Design invariant:** There is **no** `doc_extract.types`, **no** shared `DocumentMetadata`/`CoverageGap`/`EmbeddedArtifact`/`ExtractionFailure`/`IntakeNotice`, and **no** `upstream_notices` plumbing. Each peer module defines only the exact narrow `Literal[...]` codes and immutable dataclasses belonging to its own format domain (see §5 and §6.1–§6.8 for exact definitions). Across independent modules, types follow one consistent shape convention without sharing code:
 
 - **Failures (`<Mod>Failure`):** Immutable `@dataclass(frozen=True, slots=True)` carrying `error_code: <Mod>FailureCode`, `reason: str`, and optional `detail: str | None = None`. Every module catches `_security.error.SecurityError` at entry/Hop-2 boundaries and maps `exc.code` exhaustively via `match exc.code` + `typing.assert_never` into its own `<Mod>Failure`, translating `"corrupt_or_empty_archive"` to `"corrupt_or_empty_archive"` inside `unwrap`/`zip` and to `"corrupt_or_empty_document"` inside `sniff`/`docx`/`xlsx`/`pptx`.
-- **Metadata (`<Mod>Metadata` on document/XML adapters):** Isolates untrusted `declared` properties (`title`, `author`, `published_date`, etc.) from format-native `computed_notices` (such as `owner_permissions` on `PdfMetadata`, `encoding_override`/`single_byte_fallback`/`cfemail_decoded`/`dom_origin` on `HtmlMetadata`, `stale_app_xml`/`dangling_section_list` on `PptxMetadata`) and `governance_labels` (`XlsxMetadata`).
+- **Metadata (`<Mod>Metadata` on document/XML adapters):** Isolates untrusted `declared` properties (`title`, `author`, `published_date`, etc.) from format-native `computed_notices` (such as `owner_permissions_notice` on `PdfMetadata`, `encoding_override`/`single_byte_fallback`/`cfemail_decoded`/`browser_rendered_dom` on `HtmlMetadata`, `unextracted_media` on `DocxMetadata`, `stale_app_xml`/`dangling_section_list` on `PptxMetadata`) and `governance_labels` (`XlsxMetadata`).
 - **Diagnostics (`<Mod>Gap`) & child descriptors (`PdfAttachment`, `HtmlIframeArtifact`, `DocxEmbedding`, `PptxEmbedding`, `ZipEntryArtifact`):** Emitted flat on native Hop-1 results using format-scoped code subsets rather than one giant global union.
 - **Framing-free spans (`<Mod>Span` on text-bearing adapters):** Each text-bearing adapter computes `(start, end, basis)` locally over its own `plain_reading_order` (or `PlainText.text`), omitting synthetic banners like `[Page 464]\n` (§4.4).
 
@@ -810,6 +810,7 @@ class DocxDeclaredMetadata:
 @dataclass(frozen=True, slots=True)
 class DocxMetadata:
     declared: DocxDeclaredMetadata = DocxDeclaredMetadata()
+    media_count: int = 0
     computed_notices: tuple[str, ...] = ()
 
 
@@ -860,8 +861,9 @@ class DocxDocument:
     metadata: DocxMetadata
     sections: tuple[DocxSection, ...]
     footnotes: tuple[tuple[str, str], ...]  # (footnote_id, text); separators dropped
+    endnotes: tuple[tuple[str, str], ...]  # (endnote_id, text); separators dropped
     comments: tuple[tuple[str, str], ...]  # (comment_id, text)
-    plain_reading_order: str  # Current flow (w:del suppressed, TSV tables)
+    plain_reading_order: str  # Current flow (w:del/w:moveFrom suppressed, TSV tables)
     canonical_structured: str
     markdown: str | None
     text_spans: tuple[DocxSpan, ...]  # Local spans indexing plain_reading_order
@@ -885,7 +887,7 @@ def extract_embedding(
 ) -> bytes | DocxFailure: ...
 ```
 
-- **Mechanics:** Verifies `[Content_Types].xml` + `word/document.xml` via `_security.zip` (rejecting non-DOCX / macro `.docm` -> `DocxFailure("typed_target_mismatch" | "disallowed_format", ...)`, catching `17 MiB` `word/media/padding.xml` via `max_member_bytes = 16 MiB` -> `zip_bomb_or_budget_exceeded` `TF-45`, blocking `<!DOCTYPE>` via `_security.xml` -> `forbidden_xml_doctype` `TF-44`); parses its own `docProps/core.xml` locally into `DocxMetadata.declared`; binds section headers/footers via `w:sectPr` `.rels` IDs across 6 slots (`default`/`first_page`/`even_page` + `is_linked_to_previous`, ignoring header XML numbering `TF-40`); deduplicates `mc:AlternateContent` (`Choice` only `TF-42`); preserves nested tables (`TSV` inside plain view); separates `w:ins` vs `w:del` (`w:del` excluded from `plain_reading_order`/clean views + `DocxGap("suppressed_deleted_revisions", ...)` `TF-41`); drops structural footnote separators `w:type="separator"|"continuationSeparator"` / `id in ("-1", "0")` (`TF-42`); exposes `word/embeddings/*` via `DocxEmbedding` + `extract_embedding` (`TF-43`).
+- **Mechanics:** Verifies `[Content_Types].xml` + `word/document.xml` via `_security.zip` (rejecting non-DOCX / macro `.docm` -> `DocxFailure("typed_target_mismatch" | "disallowed_format", ...)`, catching `17 MiB` `word/media/padding.xml` via `max_member_bytes = 16 MiB` -> `zip_bomb_or_budget_exceeded` `TF-45`, blocking `<!DOCTYPE>` via `_security.xml` -> `forbidden_xml_doctype` `TF-44`); parses its own `docProps/core.xml` locally into `DocxMetadata.declared` and records unextracted `word/media/*` counts in `DocxMetadata.media_count` + `computed_notices=("unextracted_media",)` without degrading usable prose to `partial`; binds section headers/footers via `w:sectPr` `.rels` IDs across 6 slots (`default`/`first_page`/`even_page` + `is_linked_to_previous`, ignoring header XML numbering `TF-40`); deduplicates `mc:AlternateContent` (`Choice` only `TF-42`); preserves nested tables (`TSV` inside plain view); separates `w:ins`/`w:moveTo` vs `w:del`/`w:moveFrom` (`w:del` and `w:moveFrom` excluded from `plain_reading_order`/clean views + `DocxGap("suppressed_deleted_revisions", ...)` `TF-41`); extracts `word/footnotes.xml`, `word/endnotes.xml`, and `word/comments.xml` while dropping structural footnote/endnote separators `w:type="separator"|"continuationSeparator"` / `id in ("-1", "0")` (`TF-42`); exposes `word/embeddings/*` via `DocxEmbedding` + `extract_embedding` (`TF-43`).
 
 ### 6.4 `doc_extract.xlsx` (`[xlsx]`/`[ooxml]`, `OPD-2`, `ADR-002`)
 

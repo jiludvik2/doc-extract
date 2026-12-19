@@ -139,6 +139,7 @@ class DocxMetadata:
     """Isolated declared properties and computed telemetry for DOCX files."""
 
     declared: DocxDeclaredMetadata = DocxDeclaredMetadata()
+    media_count: int = 0
     computed_notices: tuple[str, ...] = ()
 
 
@@ -201,6 +202,7 @@ class DocxDocument:
     metadata: DocxMetadata
     sections: tuple[DocxSection, ...]
     footnotes: tuple[tuple[str, str], ...]
+    endnotes: tuple[tuple[str, str], ...]
     comments: tuple[tuple[str, str], ...]
     plain_reading_order: str
     canonical_structured: str
@@ -215,6 +217,8 @@ class _DocxPackageState:
     xml_by_fold: dict[str, bytes] = field(default_factory=dict)
     embeddings: list[DocxEmbedding] = field(default_factory=list)
     deleted_revisions: int = 0
+    moved_from_revisions: int = 0
+    media_count: int = 0
     rels_map: dict[str, str] = field(default_factory=dict)
 
 
@@ -403,6 +407,8 @@ def _load_docx_package(
                         sha256=res.sha256,
                     )
                 )
+            if folded.startswith("word/media/"):
+                state.media_count += 1
     state.embeddings.sort(key=lambda item: item.locator)
     return state
 
@@ -485,6 +491,16 @@ _INLINE_TOKEN_MAP: dict[str, str] = {
 }
 
 
+def _record_suppressed_revision(local: str, state: _DocxPackageState) -> bool:
+    if local == "del":
+        state.deleted_revisions += 1
+        return True
+    if local == "moveFrom":
+        state.moved_from_revisions += 1
+        return True
+    return False
+
+
 def _collect_inline_text(el: etree._Element, state: _DocxPackageState) -> str:
     ns, local = _split_tag(el.tag)
     if ns == _MC_NS and local == "AlternateContent":
@@ -495,8 +511,7 @@ def _collect_inline_text(el: etree._Element, state: _DocxPackageState) -> str:
             else ""
         )
     if ns in _W_NS_SET:
-        if local == "del":
-            state.deleted_revisions += 1
+        if _record_suppressed_revision(local, state):
             return ""
         if local in _INLINE_TOKEN_MAP:
             return _INLINE_TOKEN_MAP[local]
@@ -596,7 +611,7 @@ def _collect_txbx_paragraphs(
             if branch is not None:
                 stack.extend(reversed(list(branch)))
             continue
-        if ns in _W_NS_SET and local == "del":
+        if ns in _W_NS_SET and local in ("del", "moveFrom"):
             continue
         if ns in _W_NS_SET and local == "txbxContent":
             _walk_block_container(node, state, flow)
@@ -616,10 +631,9 @@ def _walk_block_element(
     if ns not in _W_NS_SET:
         _collect_txbx_paragraphs(child, state, flow)
         return
-    if local == "del":
-        state.deleted_revisions += 1
+    if _record_suppressed_revision(local, state):
         return
-    if local in ("ins", "sdt", "sdtContent"):
+    if local in ("ins", "moveTo", "sdt", "sdtContent"):
         _walk_block_container(child, state, flow)
         return
     if local == "p":
@@ -774,34 +788,48 @@ def _resolve_section_hf(
     return tuple(out)
 
 
-def _extract_footnotes(
+def _extract_note_part(
     state: _DocxPackageState,
+    part_path: str,
+    element_local: str,
 ) -> tuple[tuple[str, str], ...] | DocxFailure:
-    raw = state.xml_by_fold.get("word/footnotes.xml")
+    raw = state.xml_by_fold.get(part_path.casefold())
     if raw is None:
         return ()
-    root = _parse_part_xml(raw, "word/footnotes.xml")
+    root = _parse_part_xml(raw, part_path)
     if isinstance(root, DocxFailure):
         return root
     out: list[tuple[str, str]] = []
     for child in root:
         ns, local = _split_tag(child.tag)
-        if ns not in _W_NS_SET or local != "footnote":
+        if ns not in _W_NS_SET or local != element_local:
             continue
-        ftype = _get_w_attr(child, "type") or ""
-        fid = _get_w_attr(child, "id") or ""
-        if ftype in (
+        ntype = _get_w_attr(child, "type") or ""
+        nid = _get_w_attr(child, "id") or ""
+        if ntype in (
             "separator",
             "continuationSeparator",
             "continuationNotice",
-        ) or fid in ("-1", "0"):
+        ) or nid in ("-1", "0"):
             continue
         flow = _SectionFlow()
         _walk_block_container(child, state, flow)
         text = " ".join(flow.paragraphs)
         if text:
-            out.append((fid, text))
+            out.append((nid, text))
     return tuple(out)
+
+
+def _extract_footnotes(
+    state: _DocxPackageState,
+) -> tuple[tuple[str, str], ...] | DocxFailure:
+    return _extract_note_part(state, "word/footnotes.xml", "footnote")
+
+
+def _extract_endnotes(
+    state: _DocxPackageState,
+) -> tuple[tuple[str, str], ...] | DocxFailure:
+    return _extract_note_part(state, "word/endnotes.xml", "endnote")
 
 
 def _extract_comments(
@@ -873,15 +901,21 @@ def _append_section_outputs(
 
 def _collect_docx_gaps(state: _DocxPackageState) -> list[DocxGap]:
     gaps: list[DocxGap] = []
+    suppressed_parts: list[str] = []
     if state.deleted_revisions > 0:
+        suppressed_parts.append(f"{state.deleted_revisions} w:del tracked deletion(s)")
+    if state.moved_from_revisions > 0:
+        suppressed_parts.append(
+            f"{state.moved_from_revisions} w:moveFrom tracked move source(s)"
+        )
+    if suppressed_parts:
         gaps.append(
             DocxGap(
                 code="suppressed_deleted_revisions",
                 message=(
-                    f"Excluded {state.deleted_revisions} w:del tracked deletion(s) "
-                    "from default prose"
+                    f"Excluded {' and '.join(suppressed_parts)} from default prose"
                 ),
-                count=state.deleted_revisions,
+                count=state.deleted_revisions + state.moved_from_revisions,
             )
         )
     if state.embeddings:
@@ -952,6 +986,7 @@ def _format_md_table(rows: tuple[tuple[str, ...], ...]) -> str:
 def _build_markdown_doc(
     section_flows: list[tuple[DocxSection, list[_FlowItem]]],
     footnotes: tuple[tuple[str, str], ...],
+    endnotes: tuple[tuple[str, str], ...],
     comments: tuple[tuple[str, str], ...],
 ) -> str:
     md_blocks: list[str] = []
@@ -974,6 +1009,7 @@ def _build_markdown_doc(
             if hf.area == "footer" and hf.text
         )
     md_blocks.extend(f"Footnote {fid}: {ftxt}" for fid, ftxt in footnotes)
+    md_blocks.extend(f"Endnote {eid}: {etxt}" for eid, etxt in endnotes)
     md_blocks.extend(f"Comment {cid}: {ctxt}" for cid, ctxt in comments)
     return "\n\n".join(md_blocks)
 
@@ -990,6 +1026,7 @@ def _handle_empty_docx(
             metadata=meta,
             sections=tuple(sections),
             footnotes=(),
+            endnotes=(),
             comments=(),
             plain_reading_order="",
             canonical_structured="",
@@ -1006,6 +1043,7 @@ def _handle_empty_docx(
         metadata=meta,
         sections=tuple(sections),
         footnotes=(),
+        endnotes=(),
         comments=(),
         plain_reading_order="",
         canonical_structured="",
@@ -1018,22 +1056,23 @@ def _handle_empty_docx(
 
 def _append_notes_to_streams(
     footnotes: tuple[tuple[str, str], ...],
+    endnotes: tuple[tuple[str, str], ...],
     comments: tuple[tuple[str, str], ...],
     plain_segments: list[tuple[str, bool]],
     structured_lines: list[str],
 ) -> None:
-    for fid, ftxt in footnotes:
-        line = f"Footnote {fid}: {ftxt}"
-        if plain_segments:
-            plain_segments.append(("\n", False))
-        plain_segments.append((line, False))
-        structured_lines.append(line)
-    for cid, ctxt in comments:
-        line = f"Comment {cid}: {ctxt}"
-        if plain_segments:
-            plain_segments.append(("\n", False))
-        plain_segments.append((line, False))
-        structured_lines.append(line)
+    note_groups = (
+        ("Footnote", footnotes),
+        ("Endnote", endnotes),
+        ("Comment", comments),
+    )
+    for label, entries in note_groups:
+        for nid, ntxt in entries:
+            line = f"{label} {nid}: {ntxt}"
+            if plain_segments:
+                plain_segments.append(("\n", False))
+            plain_segments.append((line, False))
+            structured_lines.append(line)
 
 
 def _build_docx_document(
@@ -1047,16 +1086,23 @@ def _build_docx_document(
     sections, section_flows, plain_segments, structured_lines = built
 
     footnotes = _extract_footnotes(state)
+    endnotes = _extract_endnotes(state)
     comments = _extract_comments(state)
     if isinstance(footnotes, DocxFailure):
         return footnotes
+    if isinstance(endnotes, DocxFailure):
+        return endnotes
     if isinstance(comments, DocxFailure):
         return comments
-    _append_notes_to_streams(footnotes, comments, plain_segments, structured_lines)
+    _append_notes_to_streams(
+        footnotes, endnotes, comments, plain_segments, structured_lines
+    )
 
+    notices = ("unextracted_media",) if state.media_count > 0 else ()
     meta = DocxMetadata(
         declared=_parse_declared_metadata(state.xml_by_fold),
-        computed_notices=(),
+        media_count=state.media_count,
+        computed_notices=notices,
     )
     gaps = _collect_docx_gaps(state)
 
@@ -1065,7 +1111,7 @@ def _build_docx_document(
 
     plain, spans = _build_spans(plain_segments, opts.span_basis)
     markdown_text = (
-        _build_markdown_doc(section_flows, footnotes, comments)
+        _build_markdown_doc(section_flows, footnotes, endnotes, comments)
         if opts.include_markdown
         else None
     )
@@ -1075,6 +1121,7 @@ def _build_docx_document(
         metadata=meta,
         sections=tuple(sections),
         footnotes=footnotes,
+        endnotes=endnotes,
         comments=comments,
         plain_reading_order=plain,
         canonical_structured="\n".join(structured_lines),

@@ -13,6 +13,7 @@ from tests.evaluation.fixtures._containers import (
     FIXED_ZIP_TIME,
     build_gzip_bytes,
     build_zip_bytes,
+    cached_fixture,
 )
 from tests.evaluation.fixtures.pdf import pdf_minimal_digital, pdf_owner_encrypted
 
@@ -115,6 +116,7 @@ def gz_nested_double() -> bytes:
     return build_gzip_bytes(gz_single_html(), filename="nested.html.gz")
 
 
+@cached_fixture
 def gz_bomb_stream() -> bytes:
     """Compact gzip bomb expanding to 8 MiB of zeros."""
     return build_gzip_bytes(b"0" * (8 * 1024 * 1024), filename="bomb.txt")
@@ -234,6 +236,7 @@ def zip_case_collision() -> bytes:
     )
 
 
+@cached_fixture
 def zip_forged_bomb() -> bytes:
     """ZIP whose headers claim 64 bytes while the DEFLATE stream expands to 2 MiB."""
     true_size = 2 * 1024 * 1024

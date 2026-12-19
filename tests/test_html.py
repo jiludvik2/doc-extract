@@ -478,3 +478,107 @@ def test_html_review_regressions() -> None:
     assert isinstance(res_chrome, HtmlDocument)
     assert "Nav" in res_chrome.plain_reading_order
     assert res_chrome.primary_article == ""
+
+
+def test_html_primary_article_markdown_links_tables_and_metadata() -> None:
+    article_html = (
+        b"<!doctype html><html lang='en'><head>"
+        b"<title>AI Evals - Example Substack</title>"
+        b"<meta property='og:title' content='AI Evals'>"
+        b"<meta name='author' content='Jane Doe'>"
+        b"</head><body>"
+        b"<header><nav><a href='https://example.com/'>Home</a> <a href='/archive'>Archive</a></nav></header>"
+        b"<main><article>"
+        b"<h1>AI Evals</h1>"
+        b"<time style='display:none' datetime='1999-01-01'>Hidden</time>"
+        b"<time datetime='2026-08-01T10:00:00Z'>Aug 1, 2026</time>"
+        b"<p>Line one<br>Line two with <a href='https://example.com/spec'>full [spec]</a> "
+        b"and <a href='javascript:alert(1)'>unsafe</a> and <a href='/rel'>rel</a>.</p>"
+        b"<blockquote><p>Quoted one.</p><p>Quoted two.</p></blockquote>"
+        b"<ul><li>First bullet</li><li>Second bullet</li></ul>"
+        b"<table><tr><th>Metric</th><th>Value</th></tr>"
+        b"<tr><td>A | B</td><td>42</td></tr></table>"
+        b"</article><aside><h3>Popular Posts</h3><ul><li><a href='https://example.com/x'>Sidebar</a></li></ul></aside></main>"
+        b"<footer>Copyright 2026</footer></body></html>"
+    )
+    res = extract_html(article_html, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res, HtmlDocument)
+    assert res.outcome == "usable"
+    assert res.metadata.declared.title == "AI Evals - Example Substack"
+    assert ("og:title", "AI Evals") in res.metadata.declared.extra
+    assert res.metadata.declared.published_date == "2026-08-01T10:00:00Z"
+
+    art_md = res.primary_article_markdown
+    assert art_md is not None
+    assert "# AI Evals" in art_md
+    assert (
+        "Line one Line two with [full \\[spec\\]](https://example.com/spec) and unsafe and rel."
+        in art_md
+    )
+    assert "> Quoted one. Quoted two." in art_md
+    assert "- First bullet" in art_md
+    assert "| Metric | Value |\n| --- | --- |\n| A \\| B | 42 |" in art_md
+    assert "| Metric | Value |\n\n| --- | --- |" not in art_md
+    assert "Home" not in art_md
+    assert "Popular Posts" not in art_md
+    assert "Copyright 2026" not in art_md
+    assert "javascript:" not in art_md
+
+    # Full-page markdown retains valid GFM table and framing-free plain_reading_order stays link-free
+    assert res.markdown is not None
+    assert "Copyright 2026" in res.markdown
+    assert "| Metric | Value |\n| --- | --- |\n| A \\| B | 42 |" in res.markdown
+    assert "https://example.com/spec" not in res.plain_reading_order
+
+    # Default include_markdown=False keeps primary_article_markdown as None
+    res_no_md = extract_html(article_html)
+    assert isinstance(res_no_md, HtmlDocument)
+    assert res_no_md.markdown is None
+    assert res_no_md.primary_article_markdown is None
+
+    # Regression checks: cfemail, inert <template>, iXBRL continuedAt, inline whitespace, ragged GFM tables, HTTPS/unsafe href
+    res_cf = extract_html(
+        html_cfemail_and_pdf2htmlex(), options=HtmlOptions(include_markdown=True)
+    )
+    assert isinstance(res_cf, HtmlDocument)
+    assert "[email" not in (res_cf.markdown or "")
+    assert "[email" not in (res_cf.primary_article_markdown or "")
+
+    res_ix = extract_html(
+        ixbrl_signed_scaled_continuations(),
+        options=HtmlOptions(include_markdown=True),
+        declared_hint=".xhtml",
+    )
+    assert isinstance(res_ix, HtmlDocument)
+    assert "Narrative Part 1 Narrative Part 2 Complete." in (res_ix.markdown or "")
+
+    edge_html = (
+        b"<html><body><article>"
+        b"<div style='display:none'><time datetime='1999-01-01'>Old1</time></div>"
+        b"<div hidden><time datetime='1999-01-02'>Old2</time></div>"
+        b"<template><time datetime='1999-01-03'>Old3</time></template>"
+        b"<time datetime='2026-99-99'>Bad1</time>"
+        b"<time datetime='2026-ab-cd'>Bad2</time>"
+        b"<time datetime='2020-01-01'>Earlier</time>"
+        b"<p>Visible <template>Inert secret</template> "
+        b"<a href='HTTPS://example.com/spec'><b>Full</b> <i>Spec</i></a> "
+        b"<a href='https://example.com/a>b'>Angle</a></p>"
+        b"<div><span>See </span><a href='https://example.com/x'>link</a><p>Para</p></div>"
+        b"<div>Line one<br>Line two<p>Next</p></div>"
+        b"<blockquote><section>One</section><section>Two</section></blockquote>"
+        b"<table><tr><th colspan='2'>Header</th></tr><tr><td>A</td><td>42</td></tr></table>"
+        b"</article>"
+        b'<script type=\'application/ld+json\'>{"datePublished": "2026-08-01"}</script>'
+        b"</body></html>"
+    )
+    res_edge = extract_html(edge_html, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_edge, HtmlDocument)
+    assert res_edge.metadata.declared.published_date == "2026-08-01"
+    emd = res_edge.primary_article_markdown or ""
+    assert "Inert secret" not in emd
+    assert "[Full Spec](HTTPS://example.com/spec)" in emd
+    assert "Angle" in emd and "https://example.com/a>b" not in emd
+    assert "See [link](https://example.com/x)\n\nPara" in emd
+    assert "Line one Line two\n\nNext" in emd
+    assert "> One Two" in emd
+    assert "| Header |  |\n| --- | --- |\n| A | 42 |" in emd

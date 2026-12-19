@@ -582,3 +582,119 @@ def test_html_primary_article_markdown_links_tables_and_metadata() -> None:
     assert "Line one Line two\n\nNext" in emd
     assert "> One Two" in emd
     assert "| Header |  |\n| --- | --- |\n| A | 42 |" in emd
+
+
+def test_html_fenced_code_blocks_custom_elements_and_li_pre() -> None:
+    html = (
+        b"<html><body><main><turbo-frame id='repo'><react-app>"
+        b"<article><h1>Install</h1>"
+        b"<pre data-language='python'><code>"
+        b"<button>Copy</button>"
+        b"def greet(name: str) -&gt; str:\n    return f'hi {name}'\n"
+        b"<span style='display:none'>SECRET</span>"
+        b"</code></pre>"
+        b"<pre class='language-md'><code>Outer ```fence``` inside</code></pre>"
+        b"<ul><li><p>Run setup:</p><pre lang='bash'><code>uv sync<br>uv run pytest</code></pre></li></ul>"
+        b"<details><summary>More</summary><p>Detail prose.</p></details>"
+        b"</article></react-app></turbo-frame></main></body></html>"
+    )
+    res = extract_html(html, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res, HtmlDocument)
+    md = res.primary_article_markdown or ""
+    assert "# Install" in md
+    assert "```python\ndef greet(name: str) -> str:\n    return f'hi {name}'\n```" in md
+    assert "Copy" not in md
+    assert "SECRET" not in md
+    assert "````md\nOuter ```fence``` inside\n````" in md
+    assert "- Run setup:" in md
+    assert "```bash\nuv sync\nuv run pytest\n```" in md
+    assert "Detail prose." in md
+
+
+def test_html_sparse_ssr_nul_bytes_and_utf16_rejection() -> None:
+    ssr_html = (
+        b'<!doctype html><html><head><meta charset="utf-8"/></head><body>'
+        b"<article><h1>SSR Package</h1><p>Substantive package documentation prose.</p></article>"
+        b'<script>window.__R={i:"__root__\x00{}",s:"ok"};</script>'
+        b"</body></html>"
+    )
+    res = extract_html(
+        ssr_html,
+        options=HtmlOptions(advisory_charset="utf-8", include_markdown=True),
+    )
+    assert isinstance(res, HtmlDocument)
+    assert res.resolved_encoding == "utf-8"
+    assert "nul_bytes_stripped" in res.metadata.computed_notices
+    assert "\x00" not in res.plain_reading_order
+    assert "Substantive package documentation prose." in (
+        res.primary_article_markdown or ""
+    )
+
+    # Un-BOMed UTF-16LE remains rejected even with an advisory single-byte charset
+    utf16_fail = extract_html(
+        html_utf16_spoof(),
+        options=HtmlOptions(advisory_charset="latin-1"),
+    )
+    assert isinstance(utf16_fail, HtmlFailure)
+    assert utf16_fail.error_code == "invalid_encoding"
+
+
+def test_html_multi_article_peers_and_nested_span_chrome_safety() -> None:
+    # Changelog with sibling substantive <article> entries keeps all peers, excludes outer chrome
+    changelog = (
+        b"<html><body><nav><a href='/1'>Docs</a> <a href='/2'>Pricing</a></nav>"
+        b"<div class='feed'>"
+        b"<article><h2>Dec 18</h2><p>"
+        + (b"Release notes alpha. " * 30)
+        + b"</p></article>"
+        b"<article><h2>Dec 16</h2><p>"
+        + (b"Release notes beta. " * 30)
+        + b"</p></article>"
+        b"</div><footer>Footer chrome</footer></body></html>"
+    )
+    res_log = extract_html(changelog, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_log, HtmlDocument)
+    log_md = res_log.primary_article_markdown or ""
+    assert "Release notes alpha." in log_md
+    assert "Release notes beta." in log_md
+    assert "Footer chrome" not in log_md
+    assert "Pricing" not in log_md
+
+    # Landing page with small <article> feature cards falls back to body so sibling sections survive
+    cards = (
+        b"<html><body><nav><a href='/a'>A</a> <a href='/b'>B</a></nav>"
+        b"<section><h1>Overview</h1><p>"
+        + (b"Detailed platform narrative prose. " * 40)
+        + b"</p></section>"
+        b"<section class='cards'>"
+        b"<article><p>Short feature card one.</p></article>"
+        b"<article><p>Short feature card two.</p></article>"
+        b"</section><footer>Legal footer</footer></body></html>"
+    )
+    res_cards = extract_html(cards, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_cards, HtmlDocument)
+    cards_md = res_cards.primary_article_markdown or ""
+    assert "Detailed platform narrative prose." in cards_md
+    assert "Short feature card one." in cards_md
+    assert "Short feature card two." in cards_md
+    assert "Legal footer" not in cards_md
+
+    # Deeply nested inline spans inside prose + high-link-density div inside <table> survive
+    nested = (
+        b"<html><body><main><div>"
+        + (b"<span>" * 80)
+        + b"Deep math prose token "
+        + (b"</span>" * 80)
+        + b"<table><tr><td><div><a href='/1'>One</a> <a href='/2'>Two</a> <a href='/3'>Three</a></div></td></tr></table>"
+        + b"<div><a href='/x'>X</a> <a href='/y'>Y</a> <a href='/z'>Z</a></div>"
+        + b"<p>"
+        + (b"Long body paragraph content. " * 25)
+        + b"</p>"
+        + b"</div></main></body></html>"
+    )
+    res_nested = extract_html(nested, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_nested, HtmlDocument)
+    assert "Deep math prose token" in res_nested.primary_article
+    assert "One Two Three" in res_nested.primary_article
+    assert "X Y Z" not in res_nested.primary_article
+    assert "Long body paragraph content." in res_nested.primary_article

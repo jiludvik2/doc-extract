@@ -10,5 +10,6 @@ build/
 .scratch/
 .preflight/
 .audit/
+.local-corpora/
 /data/
 .DS_Store

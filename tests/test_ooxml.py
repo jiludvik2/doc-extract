@@ -259,6 +259,56 @@ def test_docx_markdown_headings_interleaving_and_gfm_tables() -> None:
     assert md_positions == sorted(md_positions)
 
 
+def test_docx_excludes_field_instr_text_and_renders_markdown_list_bullets() -> None:
+    ct = (
+        b'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        b'<Default Extension="xml" ContentType="application/xml"/></Types>'
+    )
+    w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    doc_xml = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{w_ns}"><w:body>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading2"/>'
+        '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+        "<w:r><w:t>Numbered Heading</w:t></w:r></w:p>"
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+        "<w:r><w:t>See </w:t></w:r>"
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        "<w:r><w:instrText> REF _Ref135129694 \\r \\h \\* MERGEFORMAT </w:instrText></w:r>"
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        "<w:r><w:t>Rule 4.2</w:t></w:r>"
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        "<w:r><w:delInstrText>PAGEREF _Toc1</w:delInstrText></w:r></w:p>"
+        '<w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr>'
+        '<w:fldSimple w:instr="PAGE \\* Arabic"><w:r><w:t>Page 7</w:t></w:r></w:fldSimple></w:p>'
+        "<w:sectPr/></w:body></w:document>"
+    ).encode()
+    docx_bytes = build_zip_bytes(
+        [("[Content_Types].xml", ct), ("word/document.xml", doc_xml)]
+    )
+    parsed = extract_docx(docx_bytes, options=DocxOptions(include_markdown=True))
+    assert isinstance(parsed, DocxDocument)
+    assert parsed.outcome == "usable"
+    for stream in (
+        parsed.plain_reading_order,
+        parsed.canonical_structured,
+        parsed.markdown or "",
+    ):
+        assert "Rule 4.2" in stream
+        assert "Page 7" in stream
+        assert "MERGEFORMAT" not in stream
+        assert "_Ref135129694" not in stream
+        assert "PAGEREF" not in stream
+        assert "Arabic" not in stream
+
+    assert "- See Rule 4.2" not in parsed.plain_reading_order
+    assert parsed.markdown is not None
+    assert "## Numbered Heading" in parsed.markdown
+    assert "- ## Numbered Heading" not in parsed.markdown
+    assert "- See Rule 4.2" in parsed.markdown
+    assert "- Page 7" not in parsed.markdown
+
+
 def test_docx_endnotes_tracked_moves_and_media_notices() -> None:
     ct = (
         b'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'

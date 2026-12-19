@@ -237,6 +237,137 @@ def ixbrl_issb_sustainability() -> bytes:
     )
 
 
+def html_article_markdown_links_tables_time() -> bytes:
+    """signal-works Substack/blog archetype: article Markdown links, GFM table, blockquote, og:title, <time>."""
+    return (
+        b"<!doctype html><html><head>"
+        b'<meta charset="utf-8">'
+        b'<meta property="og:title" content="Reliable Extraction \xc2\xb7 Substack Edition">'
+        b'<meta name="author" content="J. Researcher">'
+        b"<title>Fallback Site | Substack</title></head><body>"
+        b'<nav><a href="/home">Home</a> <a href="/archive">Archive</a> <a href="/about">About</a></nav>'
+        b"<article><h1>Reliable Extraction</h1>"
+        b'<time datetime="2026-10-14T08:00:00Z">Oct 14, 2026</time>'
+        b'<p>Read the <a href="https://example.com/spec">full specification</a> for details.</p>'
+        b"<blockquote><p>Measure behavior on frozen bytes.</p></blockquote>"
+        b"<table><tr><th>Metric</th><th>Value</th></tr>"
+        b"<tr><td>Recall</td><td>0.99</td></tr></table>"
+        b"</article>"
+        b"<aside><p>Subscribe now chrome</p></aside>"
+        b"<footer>Copyright 2026 Chrome Footer</footer>"
+        b"</body></html>"
+    )
+
+
+def html_medium_member_preview() -> bytes:
+    """signal-works Medium archetype: Member-only story banner retained in primary_article_markdown."""
+    return (
+        b"<!doctype html><html><head>"
+        b'<meta property="og:title" content="Deep Architecture Notes">'
+        b"<title>Deep Architecture Notes | Medium</title></head><body>"
+        b'<nav><a href="/a">Sign in</a> <a href="/b">Write</a> <a href="/c">Membership</a></nav>'
+        b"<article><p>Member-only story</p><h1>Deep Architecture Notes</h1>"
+        b"<p>Introductory preview paragraph visible before the paywall boundary.</p>"
+        b"</article><footer>Medium Footer Chrome</footer></body></html>"
+    )
+
+
+def html_fenced_code_custom_elements_li_pre() -> bytes:
+    """signal-works GitHub/docs archetype: fenced <pre>, custom elements, <li><pre>, comments, open template."""
+    return (
+        b"<!doctype html><html><head><title>Repo Guide</title></head><body>"
+        b"<main><turbo-frame id='repo'><react-app><article>"
+        b"<h1>Install Guide</h1>"
+        b"<div>Updated <relative-time datetime='2026-10-01'>yesterday</relative-time> by Alice</div>"
+        b"<pre data-language='python'><code>"
+        b"<button>Copy</button>"
+        b"def run(n: int) -&gt; int:<!--$-->\n    return n * 2\n"
+        b"<span style='display:none'>HIDDEN_TOKEN</span>"
+        b"<template shadowrootmode='open'># open\n<span># tail</span></template>"
+        b"</code></pre>"
+        b"<pre lang='en'><code class='language-md'>Outer ```fence``` inside</code></pre>"
+        b"<ul><li><p>Bootstrap environment:</p>"
+        b"<pre lang='bash'><code>uv sync<br>uv run pytest</code></pre></li>"
+        b"<li><table><tr><th>Key</th></tr><tr><td>Val</td></tr></table>"
+        b"<pre><code>ok</code></pre></li></ul>"
+        b"<details><summary>Advanced</summary><p>Expanded detail prose.</p></details>"
+        b"</article></react-app></turbo-frame></main></body></html>"
+    )
+
+
+def html_ssr_sparse_nul_utf8() -> bytes:
+    """signal-works kody.codes TanStack Start SSR archetype: sparse NUL bytes inside valid UTF-8 script."""
+    return (
+        b'<!doctype html><html><head><meta charset="utf-8"/>'
+        b'<meta property="og:title" content="@pkg/secrets | Package"/></head><body>'
+        b"<article><h1>Secrets Package</h1>"
+        b"<p>Substantive package guide with deterministic installation steps.</p>"
+        b"<pre data-language='bash'><code>kody install @pkg/secrets</code></pre>"
+        b"</article>"
+        b'<script>window.__R={matches:[{i:"__root__\x00{}",s:"ok"}]};</script>'
+        b"</body></html>"
+    )
+
+
+def html_multi_article_changelog_peers() -> bytes:
+    """signal-works x.ai/changelog archetype: sibling substantive <article> entries + large hydration script."""
+    return (
+        b"<!doctype html><html><head><title>Product Changelog</title></head><body>"
+        b'<nav><a href="/1">Docs</a> <a href="/2">Pricing</a> <a href="/3">Blog</a></nav>'
+        b"<div class='promo'>Outer sidebar promo banner text.</div>"
+        b"<div class='feed'>"
+        b"<article id='2026-12-18'><h2>Dec 18</h2><p>"
+        + (b"Release entry alpha with new workflow actions. " * 6)
+        + b"</p></article>"
+        b"<article id='2026-12-16'><h2>Dec 16</h2><p>"
+        + (b"Release entry beta with team workspace sharing. " * 6)
+        + b"</p></article>"
+        b"<article id='2026-12-14'><h2>Dec 14</h2><p>"
+        + (b"Release entry gamma with native integrations. " * 6)
+        + b"</p></article>"
+        b"</div>"
+        b'<script id="__NEXT_DATA__" type="application/json">{"pad":"'
+        + (b"x" * 12000)
+        + b'"}</script>'
+        b"<footer>Changelog Footer Chrome</footer></body></html>"
+    )
+
+
+def html_multi_article_feature_cards_fallback() -> bytes:
+    """signal-works ref.tools archetype: small <article> feature cards (<1/3 body) fall back to <body>."""
+    return (
+        b"<!doctype html><html><head><title>Workspace Product</title></head><body>"
+        b'<nav><a href="/a">Home</a> <a href="/b">Docs</a> <a href="/c">Login</a></nav>'
+        b"<section><h1>Workspace Overview</h1><p>"
+        + (b"Detailed multiplayer documentation narrative for engineering teams. " * 18)
+        + b"</p></section>"
+        b"<section class='features'>"
+        b"<article><p>Feature card one: hand off cleanly.</p></article>"
+        b"<article><p>Feature card two: run agents anywhere.</p></article>"
+        b"<article><p>Feature card three: review before merge.</p></article>"
+        b"</section>"
+        b"<footer>Landing Page Legal Footer</footer></body></html>"
+    )
+
+
+def html_deep_nested_spans_chrome_scale() -> bytes:
+    """signal-works solmaz.io archetype: deep nested inline spans + protected tables/headings under O(N) budget."""
+    deep = (b"<span>" * 150) + b"DeepMathKernelToken" + (b"</span>" * 150)
+    siblings = b"".join(f"<span>term_{i} </span>".encode("ascii") for i in range(300))
+    return (
+        b"<!doctype html><html><head><title>Throughput Upper Bounds</title></head><body>"
+        b"<main><div>"
+        b"<h1><a href='/a'>A</a> <a href='/b'>B</a> <a href='/c'>C</a> Bounds</h1>"
+        b"<p>" + deep + b" " + siblings + b"</p>"
+        b"<table><tr><td><div><a href='/1'>Q1</a> <a href='/2'>Q2</a> <a href='/3'>Q3</a></div></td><td>42</td></tr></table>"
+        b"<div><a href='/x'>NavOne</a> <a href='/y'>NavTwo</a> <a href='/z'>NavThree</a></div>"
+        b"<p>"
+        + (b"Roofline memory bandwidth arithmetic intensity narrative. " * 15)
+        + b"</p>"
+        b"</div></main></body></html>"
+    )
+
+
 WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_react_streaming_ssr": html_react_streaming_ssr,
     "html_unhydrated_ssr_shell": html_unhydrated_ssr_shell,
@@ -251,4 +382,11 @@ WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_financial_tables_and_unclosed_head": html_financial_tables_and_unclosed_head,
     "ixbrl_signed_scaled_continuations": ixbrl_signed_scaled_continuations,
     "ixbrl_issb_sustainability": ixbrl_issb_sustainability,
+    "html_article_markdown_links_tables_time": html_article_markdown_links_tables_time,
+    "html_medium_member_preview": html_medium_member_preview,
+    "html_fenced_code_custom_elements_li_pre": html_fenced_code_custom_elements_li_pre,
+    "html_ssr_sparse_nul_utf8": html_ssr_sparse_nul_utf8,
+    "html_multi_article_changelog_peers": html_multi_article_changelog_peers,
+    "html_multi_article_feature_cards_fallback": html_multi_article_feature_cards_fallback,
+    "html_deep_nested_spans_chrome_scale": html_deep_nested_spans_chrome_scale,
 }

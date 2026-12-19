@@ -62,6 +62,7 @@ CorpusEnvVar = Literal[
     "FUNDING_DATA_ROOT",
     "DECK_BUILDER2_ROOT",
     "MARKET_DATA_ROOT",
+    "SIGNAL_WORKS_CORPUS_ROOT",
 ]
 
 

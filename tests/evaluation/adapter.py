@@ -164,14 +164,24 @@ def _run_html_case(
         payload,
         declared_hint=hint,
         options=HtmlOptions(
-            escalation_policy=cfg.policy, allow_empty_static=cfg.allow_empty
+            escalation_policy=cfg.policy,
+            allow_empty_static=cfg.allow_empty,
+            include_markdown=True,
         ),
     )
     if isinstance(res, HtmlFailure):
         return _failure_output(res.error_code, meta)
     meta["plain_reading_order"] = res.plain_reading_order
     meta["primary_article"] = res.primary_article
+    meta["markdown"] = res.markdown or ""
+    meta["primary_article_markdown"] = res.primary_article_markdown or ""
     meta["resolved_encoding"] = res.resolved_encoding
+    meta["computed_notices"] = ",".join(res.metadata.computed_notices)
+    og_title = next(
+        (v for k, v in res.metadata.declared.extra if k == "og:title" and v), ""
+    )
+    if og_title:
+        meta["og_title"] = og_title
     meta["source_span_sample"] = _sample_utf8_spans(
         res.plain_reading_order, [(s.start, s.end) for s in res.text_spans]
     )
@@ -197,12 +207,19 @@ def _run_docx_case(
     res = extract_docx(
         payload,
         options=DocxOptions(
-            escalation_policy=cfg.policy, allow_empty_static=cfg.allow_empty
+            escalation_policy=cfg.policy,
+            allow_empty_static=cfg.allow_empty,
+            include_markdown=True,
         ),
     )
     if isinstance(res, DocxFailure):
         return _failure_output(res.error_code, meta)
     meta["plain_reading_order"] = res.plain_reading_order
+    meta["markdown"] = res.markdown or ""
+    meta["computed_notices"] = ",".join(res.metadata.computed_notices)
+    meta["media_count"] = str(res.metadata.media_count)
+    if res.endnotes:
+        meta["endnotes"] = "\n".join(f"{eid}: {txt}" for eid, txt in res.endnotes)
     meta["source_span_sample"] = _sample_utf8_spans(
         res.plain_reading_order, [(s.start, s.end) for s in res.text_spans]
     )

@@ -565,7 +565,7 @@ def test_local_corpus_verification_and_unavailable_handling(tmp_path: Path) -> N
     assert verify_local_corpora((ok_case,), env=env_set)[0].status == "missing_file"
 
 
-def test_doc_extract_adapter_passes_all_79_synthetic_cases() -> None:
+def test_doc_extract_adapter_passes_all_synthetic_cases() -> None:
     from tests.evaluation.adapter import DocExtractEvaluationAdapter
 
     adapter = DocExtractEvaluationAdapter()
@@ -609,7 +609,7 @@ def test_runner_cli_summary_isolation_and_unavailable_tier_stats(
     )
     assert proc.returncode == 0, proc.stderr or proc.stdout
     summary_payload = json.loads(proc.stdout)
-    assert summary_payload["total_cases"] == 156
+    assert summary_payload["total_cases"] == len(ALL_CASES)
 
     monkeypatch.delenv("LLM_QUANT_FACTORY_ROOT", raising=False)
     no_env_case = EvaluationCase(

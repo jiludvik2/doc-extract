@@ -757,11 +757,58 @@ def xlsx_issb_esg_databook() -> bytes:
     )
 
 
+def docx_field_codes_lists_endnotes_media() -> bytes:
+    """deck-builder regression DOCX: field codes, active/zero numPr lists, moveFrom/moveTo, endnotes, media."""
+    doc = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{_W_NS}" xmlns:r="{_R_NS}"><w:body>'
+        f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Executive Brief</w:t></w:r></w:p>'
+        f'<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        f'<w:r><w:instrText> TOC \\o "1-3" \\h \\z \\u </w:instrText></w:r>'
+        f'<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        f"<w:r><w:t>Section Overview</w:t></w:r>"
+        f'<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+        f"<w:p><w:r><w:instrText> PAGEREF _Toc123 \\* MERGEFORMAT </w:instrText></w:r>"
+        f'<w:r><w:delInstrText> HYPERLINK "https://stale.invalid" </w:delInstrText></w:r>'
+        f"<w:r><w:t>Visible Field Result</w:t></w:r></w:p>"
+        f'<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>'
+        f"<w:r><w:t>First active bullet point</w:t></w:r></w:p>"
+        f'<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="0"/></w:numPr></w:pPr>'
+        f"<w:r><w:t>Unbulleted zero numId paragraph</w:t></w:r></w:p>"
+        f'<w:p><w:moveFrom w:id="1"><w:r><w:t>OldMovedAwayClause</w:t></w:r></w:moveFrom>'
+        f'<w:moveTo w:id="2"><w:r><w:t>RetainedMovedToClause</w:t></w:r></w:moveTo></w:p>'
+        f"</w:body></w:document>"
+    )
+    endnotes = (
+        f'<?xml version="1.0"?><w:endnotes xmlns:w="{_W_NS}">'
+        f'<w:endnote w:type="separator" w:id="-1"><w:p><w:r><w:t>endnoteSeparator</w:t></w:r></w:p></w:endnote>'
+        f'<w:endnote w:id="1"><w:p><w:r><w:t>Endnote source methodology note.</w:t></w:r></w:p></w:endnote>'
+        f"</w:endnotes>"
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rIdEn" Type="{_OFFICE_DOC_REL}/endnotes" Target="endnotes.xml"/>'
+        f"</Relationships>"
+    )
+    return _wrap_docx(
+        doc,
+        rels,
+        extra_entries=[
+            ("word/endnotes.xml", endnotes.encode("utf-8")),
+            ("word/media/chart.png", _TINY_1PX_PNG),
+        ],
+        extra_overrides=(
+            '<Override PartName="/word/endnotes.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml"/>'
+        ),
+    )
+
+
 OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "docx_two_sections_inverted_headers": docx_two_sections_inverted_headers,
     "docx_tracked_revisions": docx_tracked_revisions,
     "docx_alternate_content_and_separators": docx_alternate_content_and_separators,
     "docx_embedded_xlsx": docx_embedded_xlsx,
+    "docx_field_codes_lists_endnotes_media": docx_field_codes_lists_endnotes_media,
     "docx_xxe_doctype": docx_xxe_doctype,
     "docx_zip_bomb_17mib": docx_zip_bomb_17mib,
     "xlsx_swapped_book_a": xlsx_swapped_book_a,

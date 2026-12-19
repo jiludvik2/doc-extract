@@ -279,8 +279,14 @@ def test_docx_excludes_field_instr_text_and_renders_markdown_list_bullets() -> N
         "<w:r><w:t>Rule 4.2</w:t></w:r>"
         '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
         "<w:r><w:delInstrText>PAGEREF _Toc1</w:delInstrText></w:r></w:p>"
-        '<w:p><w:pPr><w:numPr><w:numId w:val="0"/></w:numPr></w:pPr>'
+        '<w:p><w:pPr><w:numPr><w:numId w:val=" 0 "/></w:numPr></w:pPr>'
         '<w:fldSimple w:instr="PAGE \\* Arabic"><w:r><w:t>Page 7</w:t></w:r></w:fldSimple></w:p>'
+        '<w:p><w:pPr><w:numPr><w:numId w:val=""/></w:numPr></w:pPr>'
+        "<w:r><w:t>Empty numId</w:t></w:r></w:p>"
+        '<w:p><w:pPr><w:numPr><w:numberingChange w:id="1"/></w:numPr></w:pPr>'
+        "<w:r><w:t>Revision only numPr</w:t></w:r></w:p>"
+        "<w:p><w:pPr><w:numPr/></w:pPr>"
+        "<w:r><w:t>Bare numPr</w:t></w:r></w:p>"
         "<w:sectPr/></w:body></w:document>"
     ).encode()
     docx_bytes = build_zip_bytes(
@@ -302,11 +308,21 @@ def test_docx_excludes_field_instr_text_and_renders_markdown_list_bullets() -> N
         assert "Arabic" not in stream
 
     assert "- See Rule 4.2" not in parsed.plain_reading_order
+    assert "- See Rule 4.2" not in parsed.canonical_structured
+    sliced = "".join(
+        _slice_utf8(parsed.plain_reading_order, s.start, s.end)
+        for s in parsed.text_spans
+    )
+    assert "See Rule 4.2" in sliced
+    assert "Page 7" in sliced
     assert parsed.markdown is not None
     assert "## Numbered Heading" in parsed.markdown
     assert "- ## Numbered Heading" not in parsed.markdown
     assert "- See Rule 4.2" in parsed.markdown
     assert "- Page 7" not in parsed.markdown
+    assert "- Empty numId" not in parsed.markdown
+    assert "- Revision only numPr" not in parsed.markdown
+    assert "- Bare numPr" not in parsed.markdown
 
 
 def test_docx_endnotes_tracked_moves_and_media_notices() -> None:

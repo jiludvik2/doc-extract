@@ -593,8 +593,9 @@ def _has_active_num_pr(num_pr: etree._Element) -> bool:
     for sub in num_pr:
         s_ns, s_local = _split_tag(sub.tag)
         if s_ns in _W_NS_SET and s_local == "numId":
-            return (_get_w_attr(sub, "val") or "") != "0"
-    return True
+            val = (_get_w_attr(sub, "val") or "").strip()
+            return bool(val) and val != "0"
+    return False
 
 
 def _extract_paragraph_style(p_el: etree._Element) -> tuple[int | None, bool]:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 _SRC_ROOT = Path(__file__).resolve().parents[1] / "src" / "doc_extract"
@@ -99,25 +100,33 @@ def test_ast_import_isolation_across_all_modules() -> None:
             )
 
 
+def _check_module_import_isolation(
+    mod: str,
+) -> tuple[str, subprocess.CompletedProcess[str]]:
+    others = sorted(set(_TOP_LEVEL_MODULES) - {mod})
+    forbidden_pkgs = sorted(_FORBIDDEN_MODULE_IMPORTS.get(mod, frozenset()))
+    script = (
+        "import importlib, sys\n"
+        f"importlib.import_module('doc_extract.{mod}')\n"
+        f"loaded = set(sys.modules)\n"
+        f"others = {others!r}\n"
+        f"leaked_siblings = [m for m in others if f'doc_extract.{{m}}' in loaded]\n"
+        f"assert not leaked_siblings, f'sibling leak: {{leaked_siblings}}'\n"
+        f"leaked_pkgs = [p for p in {forbidden_pkgs!r} if p in loaded]\n"
+        f"assert not leaked_pkgs, f'package leak: {{leaked_pkgs}}'\n"
+        "assert 'xml.etree' not in loaded, 'xml.etree loaded'\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    return mod, proc
+
+
 def test_subprocess_runtime_import_isolation() -> None:
-    for mod in _TOP_LEVEL_MODULES:
-        others = sorted(set(_TOP_LEVEL_MODULES) - {mod})
-        forbidden_pkgs = sorted(_FORBIDDEN_MODULE_IMPORTS.get(mod, frozenset()))
-        script = (
-            "import importlib, sys\n"
-            f"importlib.import_module('doc_extract.{mod}')\n"
-            f"loaded = set(sys.modules)\n"
-            f"others = {others!r}\n"
-            f"leaked_siblings = [m for m in others if f'doc_extract.{{m}}' in loaded]\n"
-            f"assert not leaked_siblings, f'sibling leak: {{leaked_siblings}}'\n"
-            f"leaked_pkgs = [p for p in {forbidden_pkgs!r} if p in loaded]\n"
-            f"assert not leaked_pkgs, f'package leak: {{leaked_pkgs}}'\n"
-            "assert 'xml.etree' not in loaded, 'xml.etree loaded'\n"
-        )
-        proc = subprocess.run(
-            [sys.executable, "-c", script],
-            check=False,
-            capture_output=True,
-            text=True,
-        )
+    with ThreadPoolExecutor(max_workers=len(_TOP_LEVEL_MODULES)) as pool:
+        results = list(pool.map(_check_module_import_isolation, _TOP_LEVEL_MODULES))
+    for mod, proc in results:
         assert proc.returncode == 0, f"{mod}: {proc.stderr or proc.stdout}"

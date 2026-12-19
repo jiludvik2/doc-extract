@@ -49,6 +49,8 @@ def _normalize_ws(text: str) -> str:
 
 
 def _contains_token(haystack: str, needle: str) -> bool:
+    if "\n" in needle:
+        return needle in haystack
     if needle in haystack:
         return True
     return _normalize_ws(needle) in _normalize_ws(haystack)
@@ -637,12 +639,12 @@ def _main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--run-synthetic",
         action="store_true",
-        help="Run DocExtractEvaluationAdapter across all 79 Tier-1 synthetic cases.",
+        help="Run DocExtractEvaluationAdapter across all Tier-1 synthetic cases.",
     )
     parser.add_argument(
         "--run-real-world",
         action="store_true",
-        help="Run DocExtractEvaluationAdapter across all 77 Tier-2 real-world cases.",
+        help="Run DocExtractEvaluationAdapter across all Tier-2 real-world cases.",
     )
     args = parser.parse_args(argv)
     if not (

@@ -294,6 +294,7 @@ class HtmlDocument:
     text_spans: tuple[HtmlSpan, ...]
     iframe_artifacts: tuple[HtmlIframeArtifact, ...]
     gaps: tuple[HtmlGap, ...]
+    primary_article_markdown: str | None = None
 
 
 @dataclass(slots=True)
@@ -888,8 +889,12 @@ def _record_meta_element(attrs: dict[str, str], meta: _MetaScratch) -> None:
         and not meta.modified_date
     ):
         meta.modified_date = content
-    elif key in ("og:title", "twitter:title") and not meta.og_title:
-        meta.og_title = content
+    elif key in ("og:title", "twitter:title"):
+        if not meta.og_title:
+            meta.og_title = content
+        if (key, content) not in meta.extra_seen:
+            meta.extra_seen.add((key, content))
+            meta.extra.append((key, content))
     elif key in ("language", "content-language", "dc.language") and not meta.language:
         meta.language = content
     elif (key, content) not in meta.extra_seen:
@@ -1014,6 +1019,16 @@ def _build_structured_fact(
     )
 
 
+def _record_time_element(
+    attrs: dict[str, str], scan: _ScanState, *, in_hidden: bool
+) -> None:
+    if scan.meta.published_date or in_hidden or _is_hidden_element(attrs, scan):
+        return
+    dt = (attrs.get("datetime") or "").strip()
+    if len(dt) >= 10 and dt[:4].isdigit() and dt[4:5] == "-" and dt[7:8] == "-":
+        scan.meta.published_date = dt
+
+
 def _visit_scan_element(
     node: lxml_html.HtmlElement,
     attrs: dict[str, str],
@@ -1033,6 +1048,8 @@ def _visit_scan_element(
         _process_script_element(node, attrs, opts, scan)
     elif tag == "iframe":
         _record_iframe_element(attrs, scan)
+    elif tag == "time":
+        _record_time_element(attrs, scan, in_hidden=in_hidden)
     elif tag == "template" and attrs.get("id", "").startswith("B:"):
         scan.b_templates.append(attrs["id"])
     elif tag == "ix:continuation" and attrs.get("id"):
@@ -1596,110 +1613,141 @@ def _append_md_table(
     tbls = _extract_tables(tbl_el, scan)
     if not tbls:
         return
+    tbl_lines: list[str] = []
     for idx, row in enumerate(tbls[0]):
-        lines.append("| " + " | ".join(row) + " |")
+        tbl_lines.append("| " + " | ".join(c.replace("|", "\\|") for c in row) + " |")
         if idx == 0:
-            lines.append("| " + " | ".join("---" for _ in row) + " |")
+            tbl_lines.append("| " + " | ".join("---" for _ in row) + " |")
+    if tbl_lines:
+        lines.append("\n".join(tbl_lines))
 
 
-def _render_plain_md(node: lxml_html.HtmlElement, scan: _ScanState) -> str:
-    txt, _ = _build_spans(
-        _render_dom_segments(node, scan, record_gaps=False), "unicode_codepoints"
-    )
-    return txt
+def _format_md_anchor(
+    el: lxml_html.HtmlElement, attrs: dict[str, str], scan: _ScanState
+) -> str:
+    href = (attrs.get("href") or "").strip()
+    inner: list[str] = [el.text] if el.text else []
+    for child in el:
+        txt, _ = _build_spans(
+            _render_dom_segments(child, scan, record_gaps=False), "unicode_codepoints"
+        )
+        if txt:
+            inner.append(txt)
+    label = " ".join("".join(inner).split())
+    if (
+        label
+        and href.startswith(("http://", "https://"))
+        and not any(ch.isspace() or ch in "()" for ch in href)
+    ):
+        safe_label = label.replace("[", "\\[").replace("]", "\\]")
+        return f"[{safe_label}]({href})"
+    return label
+
+
+def _walk_inline_md(
+    el: lxml_html.HtmlElement, parts: list[str], ctx: _RenderContext
+) -> None:
+    tag = _local_tag(el.tag)
+    if tag == "#comment":
+        return
+    attrs = _attrs_dict(el)
+    if _should_skip_md(el, tag, attrs, ctx):
+        return
+    if tag == "br":
+        parts.append(" ")
+        return
+    if tag == "a":
+        parts.append(_format_md_anchor(el, attrs, ctx.scan))
+        return
+    pad = " " if (tag in _MD_LEAF_BLOCKS or tag in ("div", "li")) else ""
+    parts.append(pad)
+    if el.text:
+        parts.append(el.text)
+    for child in el:
+        _walk_inline_md(child, parts, ctx)
+        if child.tail:
+            parts.append(child.tail)
+    parts.append(pad)
+
+
+def _render_inline_md(node: lxml_html.HtmlElement, ctx: _RenderContext) -> str:
+    parts: list[str] = []
+    _walk_inline_md(node, parts, ctx)
+    return " ".join("".join(parts).split())
 
 
 def _should_skip_md(
-    node: lxml_html.HtmlElement, tag: str, attrs: dict[str, str], scan: _ScanState
+    node: lxml_html.HtmlElement, tag: str, attrs: dict[str, str], ctx: _RenderContext
 ) -> bool:
-    if tag in _VOID_SKIP_TAGS or tag == "iframe" or _is_hidden_element(attrs, scan):
-        return True
-    if tag == "noscript" and _should_skip_noscript(node):
-        return True
-    return tag == "ix:continuation" and attrs.get("id", "") in scan.referenced_conts
-
-
-def _append_md_child(
-    child: lxml_html.HtmlElement,
-    inline_parts: list[str],
-    lines: list[str],
-    scan: _ScanState,
-) -> None:
-    ctag = _local_tag(child.tag)
-    if ctag == "#comment":
-        if child.tail:
-            inline_parts.append(child.tail)
-        return
-    if _is_md_block_tag(ctag):
-        _flush_inline_md(inline_parts, lines)
-        _append_md_node(child, lines, scan)
-        if child.tail:
-            inline_parts.append(child.tail)
-        return
-    txt = _render_plain_md(child, scan)
-    if txt:
-        inline_parts.append(txt)
-    elif child.tail:
-        inline_parts.append(child.tail)
+    return (
+        tag in _VOID_SKIP_TAGS
+        or tag == "iframe"
+        or _is_hidden_element(attrs, ctx.scan)
+        or (tag == "noscript" and _should_skip_noscript(node))
+        or (
+            tag == "ix:continuation"
+            and attrs.get("id", "") in ctx.scan.referenced_conts
+        )
+        or (ctx.in_article_only and _is_article_chrome(node, attrs))
+    )
 
 
 def _append_md_container(
-    node: lxml_html.HtmlElement, lines: list[str], scan: _ScanState
+    node: lxml_html.HtmlElement, lines: list[str], ctx: _RenderContext
 ) -> None:
-    has_block = any(
+    if not any(
         isinstance(c.tag, str) and _is_md_block_tag(_local_tag(c.tag)) for c in node
-    )
-    if not has_block:
-        txt = _render_plain_md(node, scan)
-        if txt:
+    ):
+        if txt := _render_inline_md(node, ctx):
             lines.append(txt)
         return
     inline_parts: list[str] = [node.text] if node.text else []
     for child in node:
-        _append_md_child(child, inline_parts, lines, scan)
+        ctag = _local_tag(child.tag)
+        if ctag != "#comment":
+            if _is_md_block_tag(ctag):
+                _flush_inline_md(inline_parts, lines)
+                _append_md_node(child, lines, ctx)
+            elif txt := _render_inline_md(child, ctx):
+                inline_parts.append(txt)
+        if child.tail:
+            inline_parts.append(child.tail)
     _flush_inline_md(inline_parts, lines)
 
 
-def _append_md_leaf(
-    node: lxml_html.HtmlElement, tag: str, lines: list[str], scan: _ScanState
-) -> None:
-    txt = _render_plain_md(node, scan)
-    if not txt:
-        return
-    if tag in _HEADING_LEVELS:
-        prefix = "#" * _HEADING_LEVELS[tag] + " "
-    elif tag == "li":
-        prefix = "- "
-    else:
-        prefix = ""
-    lines.append(f"{prefix}{txt}")
-
-
 def _append_md_node(
-    node: lxml_html.HtmlElement, lines: list[str], scan: _ScanState
+    node: lxml_html.HtmlElement, lines: list[str], ctx: _RenderContext
 ) -> None:
     tag = _local_tag(node.tag)
     if tag == "#comment":
         return
     attrs = _attrs_dict(node)
-    if _should_skip_md(node, tag, attrs, scan):
+    if _should_skip_md(node, tag, attrs, ctx):
         return
     if tag == "template":
         srm = attrs.get("shadowrootmode", "").lower()
         if srm == "open" or "data-se-open-shadow-root" in attrs:
             for child in node:
-                _append_md_node(child, lines, scan)
+                _append_md_node(child, lines, ctx)
     elif tag == "table":
-        _append_md_table(node, lines, scan)
+        _append_md_table(node, lines, ctx.scan)
     elif tag in _HEADING_LEVELS or tag == "li" or tag in _MD_LEAF_BLOCKS:
-        _append_md_leaf(node, tag, lines, scan)
+        if txt := _render_inline_md(node, ctx):
+            prefix = (
+                "#" * _HEADING_LEVELS[tag] + " "
+                if tag in _HEADING_LEVELS
+                else {"li": "- ", "blockquote": "> "}.get(tag, "")
+            )
+            lines.append(f"{prefix}{txt}")
     else:
-        _append_md_container(node, lines, scan)
+        _append_md_container(node, lines, ctx)
 
 
-def _format_markdown(root: lxml_html.HtmlElement, scan: _ScanState) -> str:
+def _format_markdown(
+    root: lxml_html.HtmlElement, scan: _ScanState, *, in_article_only: bool = False
+) -> str:
     lines: list[str] = []
-    _append_md_node(root, lines, scan)
+    _append_md_node(root, lines, _RenderContext(scan, in_article_only=in_article_only))
     return "\n\n".join(lines)
 
 
@@ -1739,6 +1787,33 @@ def _is_cloudflare_challenge(title: str | None, plain_text: str) -> bool:
     )
 
 
+def _make_empty_html_doc(
+    outcome: Literal["usable", "partial", "needs_render"],
+    meta: HtmlMetadata,
+    resolved_encoding: str,
+    scan: _ScanState,
+    opts: HtmlOptions,
+) -> HtmlDocument:
+    md = "" if opts.include_markdown else None
+    return HtmlDocument(
+        outcome=outcome,
+        metadata=meta,
+        resolved_encoding=resolved_encoding,
+        plain_reading_order="",
+        primary_article="",
+        canonical_structured="",
+        markdown=md,
+        tables=(),
+        pages=(),
+        structured_facts=tuple(scan.structured_facts),
+        passive_scripts=tuple(scan.passive_scripts),
+        text_spans=(),
+        iframe_artifacts=tuple(art for art, _ in scan.iframes),
+        gaps=tuple(scan.gaps),
+        primary_article_markdown=md,
+    )
+
+
 def _needs_render_document(
     scan: _ScanState,
     meta: HtmlMetadata,
@@ -1755,22 +1830,7 @@ def _needs_render_document(
         "script_shell_only",
         "Static HTML requires JavaScript execution or browser rendering",
     )
-    return HtmlDocument(
-        outcome="needs_render",
-        metadata=meta,
-        resolved_encoding=resolved_encoding,
-        plain_reading_order="",
-        primary_article="",
-        canonical_structured="",
-        markdown="" if opts.include_markdown else None,
-        tables=(),
-        pages=(),
-        structured_facts=tuple(scan.structured_facts),
-        passive_scripts=tuple(scan.passive_scripts),
-        text_spans=(),
-        iframe_artifacts=tuple(art for art, _ in scan.iframes),
-        gaps=tuple(scan.gaps),
-    )
+    return _make_empty_html_doc("needs_render", meta, resolved_encoding, scan, opts)
 
 
 def _empty_static_document(
@@ -1794,22 +1854,7 @@ def _empty_static_document(
             "HTML document produced no extractable visible content",
         )
         outcome = "partial"
-    return HtmlDocument(
-        outcome=outcome,
-        metadata=meta,
-        resolved_encoding=resolved_encoding,
-        plain_reading_order="",
-        primary_article="",
-        canonical_structured="",
-        markdown="" if opts.include_markdown else None,
-        tables=(),
-        pages=(),
-        structured_facts=tuple(scan.structured_facts),
-        passive_scripts=tuple(scan.passive_scripts),
-        text_spans=(),
-        iframe_artifacts=tuple(art for art, _ in scan.iframes),
-        gaps=tuple(scan.gaps),
-    )
+    return _make_empty_html_doc(outcome, meta, resolved_encoding, scan, opts)
 
 
 def _load_parsed_html(
@@ -1890,6 +1935,11 @@ def extract_html(
         return _empty_static_document(scan, metadata, resolved_encoding, opts)
 
     markdown = _format_markdown(root, scan) if opts.include_markdown else None
+    primary_article_markdown = (
+        _format_markdown(art_root, scan, in_article_only=True)
+        if opts.include_markdown
+        else None
+    )
     outcome: Literal["usable", "partial"] = (
         "partial" if (scan.gaps or scan.iframes) else "usable"
     )
@@ -1908,6 +1958,7 @@ def extract_html(
         text_spans=spans,
         iframe_artifacts=tuple(art for art, _ in scan.iframes),
         gaps=tuple(scan.gaps),
+        primary_article_markdown=primary_article_markdown,
     )
 
 

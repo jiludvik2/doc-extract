@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import bisect
 import ctypes
 import hashlib
 import io
@@ -291,13 +292,10 @@ def _add_gap(
     location: str | None = None,
     count: int | None = None,
 ) -> None:
-    subkey = message if code == "suppression_summary" else ""
-    key = (code, location, subkey)
+    key = (code, location, message if code == "suppression_summary" else "")
     if key not in scan.gap_keys:
         scan.gap_keys.add(key)
-        scan.gaps.append(
-            PdfGap(code=code, message=message, location=location, count=count)
-        )
+        scan.gaps.append(PdfGap(code, message, location, count))
 
 
 def _map_security_error(
@@ -918,12 +916,12 @@ def _xobj_child_has_image(
     sub = str(child.get("/Subtype") or "")
     if sub == "/Image":
         return True, False
-    if sub == "/Form":
-        ckey = _obj_ref_key(child_ref, child)
-        if depth + 1 >= budget.max_depth or ckey in seen:
-            return False, True
-        return _form_has_image(child, ckey, budget, depth + 1, seen), False
-    return False, False
+    if sub != "/Form":
+        return False, False
+    ckey = _obj_ref_key(child_ref, child)
+    if depth + 1 >= budget.max_depth or ckey in seen:
+        return False, True
+    return _form_has_image(child, ckey, budget, depth + 1, seen), False
 
 
 def _form_has_image(
@@ -962,10 +960,10 @@ def _form_matrix(form_obj: pypdf.generic.StreamObject) -> _AffineMatrix:
     if not isinstance(mat, pypdf.generic.ArrayObject) or len(mat) < 6:
         return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
     try:
-        vals = tuple(_to_float(mat[i]) for i in range(6))
+        v = tuple(_to_float(mat[i]) for i in range(6))
     except _PYPDF_READ_ERRORS:
         return (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
-    return (vals[0], vals[1], vals[2], vals[3], vals[4], vals[5])
+    return (v[0], v[1], v[2], v[3], v[4], v[5])
 
 
 def _strip_pdf_strings_and_comments(stream_bytes: bytes) -> bytes:
@@ -1530,43 +1528,55 @@ def _detect_prose_gutter(rows: list[list[_TextFrag]]) -> float | None:
     return best_mid if best_gap >= 20.0 else None
 
 
-_EdgeBuckets: TypeAlias = dict[int, list[tuple[int, float]]]
+_RowEdges: TypeAlias = tuple[list[list[float]], list[list[float]], list[list[float]]]
 
 
-def _bucket_aligned(buckets: _EdgeBuckets, x: float, idx: int, min_n: int) -> bool:
-    k, hits = round(x), set()
-    for b in (k - 1, k, k + 1):
-        for r_i, ox in buckets.get(b, ()):
-            if abs(ox - x) <= 1.0:
-                if abs(r_i - idx) == 1:
-                    return True
-                hits.add(r_i)
-    return len(hits) >= min_n
+def _has_near(xs: list[float], x: float, min_n: int) -> bool:
+    return (bisect.bisect_right(xs, x + 1.0) - bisect.bisect_left(xs, x - 1.0)) >= min_n
 
 
-def _build_col_buckets(
+def _nbr_col_aligned(
     rows: list[list[_TextFrag]],
-) -> tuple[_EdgeBuckets, _EdgeBuckets, _EdgeBuckets, _EdgeBuckets]:
-    x0_b: _EdgeBuckets = {}
-    x1_b: _EdgeBuckets = {}
-    ix1_b: _EdgeBuckets = {}
-    wx1_b: _EdgeBuckets = {}
-    for i, r in enumerate(rows):
-        if len(r) < 2:
+    nbr_xs: _RowEdges,
+    idx: int,
+    col_i: int,
+    prev: _TextFrag,
+) -> bool:
+    row, frag = rows[idx], rows[idx][col_i]
+    rx0, rx1, rix1 = nbr_xs
+    is_inner = col_i < len(row) - 1
+    is_num = (
+        len(row) == 2
+        and len(frag.text.split()) <= 3
+        and any(c.isdigit() for c in frag.text)
+    )
+    for n in (idx - 1, idx + 1):
+        if not (0 <= n < len(rows)) or len(rows[n]) < 2:
             continue
-        for f in r[1:]:
-            x0_b.setdefault(round(f.x0), []).append((i, f.x0))
-        for f in r[:-1]:
-            x1_b.setdefault(round(f.x1), []).append((i, f.x1))
-        for f in r[1:-1]:
-            ix1_b.setdefault(round(f.x1), []).append((i, f.x1))
-        if len(r) == 2 and (r[1].x0 - r[0].x1) >= 22.0:
-            wx1_b.setdefault(round(r[1].x1), []).append((i, r[1].x1))
-    return x0_b, x1_b, ix1_b, wx1_b
+        r = rows[n]
+        if (
+            _has_near(rx0[n], frag.x0, 1)
+            or _has_near(rx1[n], prev.x1, 1)
+            or (is_inner and _has_near(rix1[n], frag.x1, 1))
+            or (
+                is_num
+                and len(r) == 2
+                and (r[1].x0 - r[0].x1) >= 22.0
+                and abs(r[1].x1 - frag.x1) <= 1.0
+                and abs(r[0].y0 - row[0].y0) <= 24.0
+                and not r[0].text.rstrip().endswith(":")
+            )
+        ):
+            return True
+    return False
 
 
 def _merge_unaligned_prose_gaps(rows: list[list[_TextFrag]]) -> list[list[_TextFrag]]:
-    x0_b, x1_b, ix1_b, wx1_b = _build_col_buckets(rows)
+    rx0 = [sorted(f.x0 for f in r[1:]) if len(r) >= 2 else [] for r in rows]
+    rx1 = [sorted(f.x1 for f in r[:-1]) if len(r) >= 2 else [] for r in rows]
+    rix1 = [sorted(f.x1 for f in r[1:-1]) if len(r) >= 3 else [] for r in rows]
+    x0_xs, x1_xs, ix1_xs = (sorted(x for xs in g for x in xs) for g in (rx0, rx1, rix1))
+    nbr_xs: _RowEdges = (rx0, rx1, rix1)
     out: list[list[_TextFrag]] = []
     for idx, row in enumerate(rows):
         if len(row) < 2:
@@ -1578,16 +1588,18 @@ def _merge_unaligned_prose_gaps(rows: list[list[_TextFrag]]) -> list[list[_TextF
             if (
                 (frag.x0 - prev.x1) >= 22.0
                 or (len(row) == 2 and prev.text.rstrip().endswith(":"))
-                or _bucket_aligned(x0_b, frag.x0, idx, 4)
-                or _bucket_aligned(x1_b, prev.x1, idx, 4)
-                or (col_i < last_i and _bucket_aligned(ix1_b, frag.x1, idx, 4))
-                or (len(row) == 2 and _bucket_aligned(wx1_b, frag.x1, idx, 2))
+                or _nbr_col_aligned(rows, nbr_xs, idx, col_i, prev)
+                or _has_near(x0_xs, frag.x0, 4)
+                or _has_near(x1_xs, prev.x1, 4)
+                or (col_i < last_i and _has_near(ix1_xs, frag.x1, 4))
             ):
                 merged.append(frag)
                 continue
-            pb = (prev.x0, prev.y0, prev.x1, prev.y1)
-            fb = (frag.x0, frag.y0, frag.x1, frag.y1)
-            merged[-1] = _TextFrag(f"{prev.text} {frag.text}", *_merge_boxes(pb, fb))
+            box = _merge_boxes(
+                (prev.x0, prev.y0, prev.x1, prev.y1),
+                (frag.x0, frag.y0, frag.x1, frag.y1),
+            )
+            merged[-1] = _TextFrag(f"{prev.text} {frag.text}", *box)
         out.append(merged)
     return out
 
@@ -1602,19 +1614,17 @@ def _needs_kv_regroup(rows: list[list[_TextFrag]]) -> bool:
             k += 1
         lo, hi = min(ys[j:k]) - 10.0, max(ys[j:k]) + 10.0
         pre = [rows[i] for i in range(j) if lo <= ys[i] <= hi]
-        if len(pre) < 3:
-            continue
         kv = sum(
             1
             for r in pre
             if r[-1].text.rstrip().endswith(":")
             and len(" ".join(f.text for f in r).split()) <= 10
         )
-        post_x0 = min(f.x0 for r in rows[j:k] for f in r)
         if (
             kv >= 3
             and kv * 2 >= len(pre)
-            and max(f.x1 for r in pre for f in r) <= post_x0 + 2.0
+            and max(f.x1 for r in pre for f in r)
+            <= min(f.x0 for r in rows[j:k] for f in r) + 2.0
         ):
             return True
     return False
@@ -1640,14 +1650,15 @@ def _layout_page_lines(
 
 
 def _extract_unit_qualifiers(context_lines: list[str]) -> tuple[str, ...]:
+    pat = r"\(([^)]{1,32})\)|\b(tCO2e|ktCO2e|MtCO2e|GBP\s*m|EUR\s*m|USD\s*m?)\b"
     found: list[str] = []
     for ln in context_lines[-3:]:
-        for m in re.finditer(
-            r"\(([^)]{1,32})\)|\b(tCO2e|ktCO2e|MtCO2e|GBP\s*m|EUR\s*m|USD\s*m?)\b",
-            ln,
-        ):
-            tok = (m.group(1) or m.group(2) or "").strip()
-            if tok and _UNIT_QUALIFIER_RE.search(tok) and tok not in found:
+        for m in re.finditer(pat, ln):
+            if (
+                (tok := (m.group(1) or m.group(2) or "").strip())
+                and _UNIT_QUALIFIER_RE.search(tok)
+                and tok not in found
+            ):
                 found.append(tok)
     return tuple(found)
 
@@ -1694,16 +1705,13 @@ def _merge_cross_page_tables(candidates: list[_TableCandidate]) -> tuple[PdfTabl
                 q for q in c.unit_qualifiers if q not in cur.qualifiers
             )
             cur.at_bottom = c.at_bottom
-        else:
-            accs.append(
-                _TableAcc(
-                    f"tbl-{len(accs) + 1}",
-                    [c.page_number],
-                    list(c.rows),
-                    list(c.unit_qualifiers),
-                    c.at_bottom,
-                )
+            continue
+        tid = f"tbl-{len(accs) + 1}"
+        accs.append(
+            _TableAcc(
+                tid, [c.page_number], list(c.rows), list(c.unit_qualifiers), c.at_bottom
             )
+        )
     return tuple(
         PdfTable(a.table_id, tuple(a.pages), tuple(a.rows), tuple(a.qualifiers))
         for a in accs
@@ -1717,15 +1725,16 @@ def _attach_split_continuation_rows(
     for cur, nxt in itertools.pairwise(candidates):
         if not cur.at_bottom or nxt.page_number != cur.page_number + 1:
             continue
-        p_lines = all_pages_lines.get(nxt.page_number, [])
+        pl = all_pages_lines.get(nxt.page_number, [])
         if (
-            len(p_lines) >= 2
-            and len(p_lines[0]) == 1
+            len(pl) >= 2
+            and len(pl[0]) == 1
             and not nxt.at_top
-            and p_lines[1] in [list(r) for r in nxt.rows]
+            and pl[1] in [list(r) for r in nxt.rows]
         ):
-            pad = max(len(cur.rows[-1]) - 1, 1)
-            cur.rows.append((*("" for _ in range(pad)), p_lines[0][0]))
+            cur.rows.append(
+                (*("" for _ in range(max(len(cur.rows[-1]) - 1, 1))), pl[0][0])
+            )
             nxt.at_top = True
 
 
@@ -1736,24 +1745,18 @@ def _build_pdf_metadata(reader: pypdf.PdfReader, *, owner_perms: bool) -> PdfMet
         raw_info = None
     fields: dict[str, str] = {}
     extras: list[tuple[str, str]] = []
-    if raw_info is not None:
-        for k, v in raw_info.items():
-            key, val = str(k).lstrip("/"), " ".join(str(v).split())
-            if not val:
-                continue
-            if (low := key.lower()) in ("title", "author", "subject"):
-                fields[low] = val
-            else:
-                extras.append((key, val))
+    for k, v in raw_info.items() if raw_info is not None else ():
+        key, val = str(k).lstrip("/"), " ".join(str(v).split())
+        if not val:
+            continue
+        if (low := key.lower()) in ("title", "author", "subject"):
+            fields[low] = val
+        else:
+            extras.append((key, val))
+    t, a, s = fields.get("title"), fields.get("author"), fields.get("subject")
+    notices = ("owner_permissions_notice",) if owner_perms else ()
     return PdfMetadata(
-        PdfDeclaredMetadata(
-            fields.get("title"),
-            fields.get("author"),
-            fields.get("subject"),
-            tuple(extras),
-        ),
-        owner_perms,
-        ("owner_permissions_notice",) if owner_perms else (),
+        PdfDeclaredMetadata(t, a, s, tuple(extras)), owner_perms, notices
     )
 
 
@@ -1865,9 +1868,7 @@ def _extract_all_pages(
         )
     except _PDFIUM_ERRORS as exc:
         return PdfFailure(
-            "corrupt_or_empty_document",
-            "PDFium failed to open document",
-            detail=str(exc),
+            "corrupt_or_empty_document", "PDFium failed to open document", str(exc)
         )
 
     pages: list[PageRecord] = []

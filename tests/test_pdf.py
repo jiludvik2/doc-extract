@@ -1191,22 +1191,81 @@ def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
         "steady into the coming financial year ahead."
     ) < res_2c.plain_reading_order.index("Right column begins governance commentary")
 
-    # 9. Dense 400-row x 10-fragment page runs in O(N) time (< 100 ms, not quadratic).
+    # 9. Full-width 2-col header + justified prose at same right margin still merges prose,
+    # and exact +/-1.0 pt alignment works across half-integer boundaries (100.5 vs 101.5).
+    hdr_and_prose = [
+        [
+            _TextFrag("Issuer:", 72.0, 760.0, 110.0, 770.0),
+            _TextFrag("ACME Bank AG", 460.0, 760.0, 540.0, 770.0),
+        ],
+        [
+            _TextFrag("Date:", 72.0, 745.0, 102.0, 755.0),
+            _TextFrag("7 April 2025", 470.0, 745.0, 540.0, 755.0),
+        ],
+        [
+            _TextFrag("The Notes constitute direct", 72.0, 700.0, 310.0, 710.0),
+            _TextFrag(
+                "unsubordinated obligations of the Issuer.", 325.0, 700.0, 540.0, 710.0
+            ),
+        ],
+        [
+            _TextFrag("Payments shall be made", 72.0, 686.0, 290.0, 696.0),
+            _TextFrag(
+                "without deduction for withholding taxes.", 306.0, 686.0, 540.0, 696.0
+            ),
+        ],
+    ]
+    merged_hp = _merge_unaligned_prose_gaps(hdr_and_prose)
+    assert [len(r) for r in merged_hp] == [2, 2, 1, 1]
+    assert (
+        merged_hp[2][0].text
+        == "The Notes constitute direct unsubordinated obligations of the Issuer."
+    )
+
+    half_int_rows = [
+        [
+            _TextFrag("RowA", 72.0, 720.0, 85.0, 730.0),
+            _TextFrag("10", 100.5, 720.0, 115.0, 730.0),
+        ],
+        [
+            _TextFrag("RowB", 72.0, 706.0, 85.0, 716.0),
+            _TextFrag("20", 101.5, 706.0, 116.0, 716.0),
+        ],
+    ]
+    assert [len(r) for r in _merge_unaligned_prose_gaps(half_int_rows)] == [2, 2]
+
+    # 10. Aligned 1,000-row x 10-fragment table & 1.05pt-offset dense page run in O(N log N) time.
     import time
 
-    dense_rows = [
+    aligned_dense = [
         [
             _TextFrag(
-                f"w{c}",
-                50.0 + c * 40.0 + (r % 7) * 3.0,
-                800.0 - r * 2.0,
-                72.0 + c * 40.0 + (r % 7) * 3.0,
-                808.0 - r * 2.0,
+                f"c{c}",
+                50.0 + c * 40.0,
+                2000.0 - r * 2.0,
+                72.0 + c * 40.0,
+                2008.0 - r * 2.0,
             )
             for c in range(10)
         ]
-        for r in range(400)
+        for r in range(1000)
+    ]
+    offset_dense = [
+        [
+            _TextFrag(
+                f"w{c}",
+                50.0 + c * 40.0 + (1.05 if r % 2 else 0.0),
+                2000.0 - r * 2.0,
+                72.0 + c * 40.0 + (1.05 if r % 2 else 0.0),
+                2008.0 - r * 2.0,
+            )
+            for c in range(10)
+        ]
+        for r in range(1000)
     ]
     t0 = time.perf_counter()
-    _merge_unaligned_prose_gaps(dense_rows)
+    res_ad = _merge_unaligned_prose_gaps(aligned_dense)
+    res_od = _merge_unaligned_prose_gaps(offset_dense)
     assert (time.perf_counter() - t0) < 0.25
+    assert all(len(r) == 10 for r in res_ad)
+    assert all(len(r) == 10 for r in res_od)

@@ -933,3 +933,146 @@ def test_pdf_wave3_fidelity_and_triage_regressions() -> None:
     s_l4 = res_stag.plain_reading_order.find("Left column closing line four.")
     s_r1 = res_stag.plain_reading_order.find("Right column opening paragraph line one.")
     assert 0 <= s_l4 < s_r1
+
+
+def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
+    def _one_page(stream: bytes, extra_page_dict: bytes = b"") -> bytes:
+        return build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                (
+                    b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]"
+                    b"/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R"
+                    + extra_page_dict
+                    + b">>"
+                ),
+                _font_obj(),
+                _stream_obj(stream),
+            ]
+        )
+
+    # 1. Two-column key-value table with multi-line wrapped right-column values
+    # must stay row-paired (never decoupled as two-column newspaper prose).
+    kv_wrapped = _text_block(
+        [
+            (72, 740, "SUMMARY OF THE NOTES"),
+            (72, 710, "1 Specified Currency:"),
+            (320, 710, "Argentine Peso (ARS), the"),
+            (320, 696, "lawful currency of the Republic"),
+            (320, 682, "of Argentina, provided that all"),
+            (320, 668, "payments shall be made in USD"),
+            (72, 650, "2 Nominal Amount:"),
+            (320, 650, "ARS 15,000,000,000"),
+            (72, 632, "3 Type of Note:"),
+            (320, 632, "Zero Coupon"),
+            (72, 614, "4 Issue Date:"),
+            (320, 614, "7 April 2025"),
+            (72, 596, "5 Issue Price:"),
+            (320, 596, "71.94 per cent. of the Nominal"),
+            (320, 582, "Amount payable in USD"),
+            (72, 564, "6 Maturity Date:"),
+            (320, 564, "7 April 2026, subject to"),
+            (320, 550, "provisions set out in Annex A"),
+        ]
+    )
+    res_kv = extract_pdf(_one_page(kv_wrapped))
+    assert isinstance(res_kv, PdfDocument)
+    txt_kv = res_kv.plain_reading_order
+    p1 = txt_kv.index("1 Specified Currency:")
+    p1v = txt_kv.index("Argentine Peso (ARS)", p1)
+    p2 = txt_kv.index("2 Nominal Amount:", p1v)
+    p2v = txt_kv.index("ARS 15,000,000,000", p2)
+    p6 = txt_kv.index("6 Maturity Date:", p2v)
+    assert txt_kv.index("7 April 2026", p6) > p6
+
+    # 2. Stream-order key-value table (left labels emitted before right values
+    # at matching y-coordinates) reunites each label with its value.
+    kv_stream_split = _text_block(
+        [
+            (72, 720, "17 Zero Coupon Notes:"),
+            (72, 700, "(a) Accrual Yield:"),
+            (72, 680, "(b) Reference Price:"),
+            (72, 660, "(c) Amortised Face Amount:"),
+            (72, 640, "(d) Business Day Convention:"),
+            (320, 720, "Applicable"),
+            (320, 700, "4.145 per cent. per annum"),
+            (320, 680, "19.70 per cent. of Nominal Amount"),
+            (320, 660, "Not Applicable"),
+            (320, 640, "Following Business Day"),
+        ]
+    )
+    res_split = extract_pdf(_one_page(kv_stream_split))
+    assert isinstance(res_split, PdfDocument)
+    assert "17 Zero Coupon Notes:\tApplicable" in res_split.plain_reading_order
+    assert (
+        "(a) Accrual Yield:\t4.145 per cent. per annum" in res_split.plain_reading_order
+    )
+    assert (
+        "(d) Business Day Convention:\tFollowing Business Day"
+        in res_split.plain_reading_order
+    )
+
+    # 3. Justified prose with 14-18pt unaligned inter-word gaps emits spaces, not tabs.
+    justified = (
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 72 720 Tm (the) Tj 1 0 0 1 103 720 Tm (Notes) Tj "
+        b"1 0 0 1 146 720 Tm (will) Tj 1 0 0 1 177 720 Tm (constitute) Tj "
+        b"1 0 0 1 72 704 Tm (securities) Tj 1 0 0 1 132 704 Tm (under) Tj "
+        b"1 0 0 1 175 704 Tm (Swiss) Tj 1 0 0 1 217 704 Tm (law.) Tj "
+        b"ET"
+    )
+    res_just = extract_pdf(_one_page(justified))
+    assert isinstance(res_just, PdfDocument)
+    assert "the Notes will constitute" in res_just.plain_reading_order
+    assert "securities under Swiss law." in res_just.plain_reading_order
+    assert "\t" not in res_just.plain_reading_order
+    assert res_just.tables == ()
+
+    # 4. Struck-out page keeps quote+comma+quote prose on one fragment (no spurious tabs).
+    quote_stream = (
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 72 740 Tm (UK MiFIR product governance) Tj "
+        b'1 0 0 1 72 710 Tm (firm") Tj -1 Ts (,) Tj '
+        b'0 Ts ( "manufacturer" or "distributor") Tj '
+        b"ET"
+    )
+    strike_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R/Annots[6 0 R]>>",
+            _font_obj(),
+            _stream_obj(quote_stream),
+            b"<</Type/Annot/Subtype/StrikeOut/Rect[70 738 88 752]>>",
+        ]
+    )
+    res_strike = extract_pdf(strike_pdf)
+    assert isinstance(res_strike, PdfDocument)
+    assert "UK MiFIR" not in res_strike.plain_reading_order
+    assert 'firm", "manufacturer" or "distributor"' in res_strike.plain_reading_order
+    assert "\t" not in res_strike.plain_reading_order
+
+    # 5. PDFium U+FFFE soft-hyphen sentinel normalizes cleanly to ASCII hyphen '-'.
+    sh_cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"4 beginbfchar <0001> <004E> <0002> <006F> <0003> <FFFE> <0004> <0053> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    sh_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F0 4 0 R>>>>/Contents 8 0 R>>",
+            b"<</Type/Font/Subtype/Type0/BaseFont/Helvetica/Encoding/Identity-H/DescendantFonts[5 0 R]/ToUnicode 7 0 R>>",
+            b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 6 0 R/W[0[500 500 500 500 500]]>>",
+            b"<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 750/Descent -200/CapHeight 700/StemV 80>>",
+            _stream_obj(sh_cmap),
+            _stream_obj(b"BT /F0 12 Tf 1 0 0 1 72 720 Tm <0001000200030004> Tj ET"),
+        ]
+    )
+    res_sh = extract_pdf(sh_pdf)
+    assert isinstance(res_sh, PdfDocument)
+    assert "No-S" in res_sh.plain_reading_order
+    assert "\ufffe" not in res_sh.plain_reading_order

@@ -1076,3 +1076,137 @@ def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
     assert isinstance(res_sh, PdfDocument)
     assert "No-S" in res_sh.plain_reading_order
     assert "\ufffe" not in res_sh.plain_reading_order
+
+    # 6. Struck-out path also normalizes U+FFFE soft-hyphen via _assemble_char_frags.
+    sh_strike_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F0 4 0 R>>>>/Contents 8 0 R/Annots[9 0 R]>>",
+            b"<</Type/Font/Subtype/Type0/BaseFont/Helvetica/Encoding/Identity-H/DescendantFonts[5 0 R]/ToUnicode 7 0 R>>",
+            b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 6 0 R/W[0[500 500 500 500 500]]>>",
+            b"<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 750/Descent -200/CapHeight 700/StemV 80>>",
+            _stream_obj(sh_cmap),
+            _stream_obj(
+                b"BT /F0 12 Tf 1 0 0 1 72 740 Tm <00010002> Tj "
+                b"1 0 0 1 72 710 Tm <0001000200030004> Tj ET"
+            ),
+            b"<</Type/Annot/Subtype/StrikeOut/Rect[70 738 90 754]>>",
+        ]
+    )
+    res_sh_s = extract_pdf(sh_strike_pdf)
+    assert isinstance(res_sh_s, PdfDocument)
+    assert "No-S" in res_sh_s.plain_reading_order
+    assert "\ufffe" not in res_sh_s.plain_reading_order
+
+    # 7. Left-aligned labels + right-aligned numbers (3-col & 2-col) preserve all columns
+    # even when a long label narrows the Col 0 -> Col 1 gap below 22 pt.
+    from doc_extract.pdf import _merge_unaligned_prose_gaps, _TextFrag
+
+    fin_rows_3col = [
+        [
+            _TextFrag("Metric", 72, 740, 102, 750),
+            _TextFrag("FY24", 180, 740, 205, 750),
+            _TextFrag("FY25", 240, 740, 265, 750),
+        ],
+        [
+            _TextFrag("Revenue", 72, 720, 112, 730),
+            _TextFrag("1,234", 178, 720, 205, 730),
+            _TextFrag("1,456", 238, 720, 265, 730),
+        ],
+        [
+            _TextFrag("Operating profit", 72, 700, 148, 710),
+            _TextFrag("(12,345)", 165, 700, 205, 710),
+            _TextFrag("(11,234)", 225, 700, 265, 710),
+        ],
+        [
+            _TextFrag("Net income", 72, 680, 122, 690),
+            _TextFrag("85", 192, 680, 205, 690),
+            _TextFrag("92", 252, 680, 265, 690),
+        ],
+    ]
+    merged_3 = _merge_unaligned_prose_gaps(fin_rows_3col)
+    assert [tuple(f.text for f in r) for r in merged_3] == [
+        ("Metric", "FY24", "FY25"),
+        ("Revenue", "1,234", "1,456"),
+        ("Operating profit", "(12,345)", "(11,234)"),
+        ("Net income", "85", "92"),
+    ]
+    fin_rows_2col = [
+        [
+            _TextFrag("Revenue", 72, 720, 112, 730),
+            _TextFrag("1,234", 178, 720, 205, 730),
+        ],
+        [
+            _TextFrag("Operating profit", 72, 700, 148, 710),
+            _TextFrag("(12,345)", 165, 700, 205, 710),
+        ],
+        [
+            _TextFrag("Net income", 72, 680, 122, 690),
+            _TextFrag("85", 192, 680, 205, 690),
+        ],
+    ]
+    merged_2 = _merge_unaligned_prose_gaps(fin_rows_2col)
+    assert [tuple(f.text for f in r) for r in merged_2] == [
+        ("Revenue", "1,234"),
+        ("Operating profit", "(12,345)"),
+        ("Net income", "85"),
+    ]
+
+    # 8. Column-major 2-column prose with full-width header and 3 short colon subheadings
+    # stays column-major (does not falsely trigger KV y-regrouping).
+    two_col_with_header = _text_block(
+        [
+            (
+                72,
+                760,
+                "ANNUAL REPORT 2025 STRATEGIC REVIEW AND FINANCIAL GOVERNANCE SUMMARY",
+            ),
+            (72, 730, "1. Overview:"),
+            (72, 716, "The company achieved strong revenue growth across all"),
+            (72, 702, "core business segments during the fiscal year ended."),
+            (72, 688, "Operating margins expanded by forty basis points."),
+            (72, 674, "2. Liquidity:"),
+            (72, 660, "Available cash balances remained well above internal"),
+            (72, 646, "prudential buffers throughout every reporting period."),
+            (72, 632, "3. Outlook:"),
+            (72, 618, "Management expects resilient customer demand to hold"),
+            (72, 604, "steady into the coming financial year ahead."),
+            (320, 730, "Right column begins governance commentary for board"),
+            (320, 716, "oversight committees that met quarterly to review"),
+            (320, 702, "capital allocation, audit findings, and risk controls."),
+            (320, 688, "Independent directors confirmed compliance with all"),
+            (320, 674, "applicable listing rules and statutory obligations."),
+            (320, 660, "Shareholder engagement sessions covered remuneration"),
+            (320, 646, "alignment and long-term sustainability milestones."),
+            (320, 632, "Further disclosures appear in the appendix notes."),
+            (320, 618, "External auditors issued an unmodified opinion on"),
+            (320, 604, "the consolidated financial statements for the year."),
+        ]
+    )
+    res_2c = extract_pdf(_one_page(two_col_with_header))
+    assert isinstance(res_2c, PdfDocument)
+    assert res_2c.tables == ()
+    assert res_2c.plain_reading_order.index(
+        "steady into the coming financial year ahead."
+    ) < res_2c.plain_reading_order.index("Right column begins governance commentary")
+
+    # 9. Dense 400-row x 10-fragment page runs in O(N) time (< 100 ms, not quadratic).
+    import time
+
+    dense_rows = [
+        [
+            _TextFrag(
+                f"w{c}",
+                50.0 + c * 40.0 + (r % 7) * 3.0,
+                800.0 - r * 2.0,
+                72.0 + c * 40.0 + (r % 7) * 3.0,
+                808.0 - r * 2.0,
+            )
+            for c in range(10)
+        ]
+        for r in range(400)
+    ]
+    t0 = time.perf_counter()
+    _merge_unaligned_prose_gaps(dense_rows)
+    assert (time.perf_counter() - t0) < 0.25

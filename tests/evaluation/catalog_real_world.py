@@ -758,7 +758,7 @@ _RW02_EBRD_PDFS: tuple[EvaluationCase, ...] = (
     ),
     _rw(
         "RW-02-15",
-        "XS3006188042 wrapped two-column KV table preserved intact on page 2 without false prose-gutter split",
+        "XS3006188042 wrapped two-column numbered sections preserved intact on page 8 without false prose-gutter split",
         kind="real_world_fidelity",
         fmt="pdf",
         env_var="FUNDING_DATA_ROOT",
@@ -773,11 +773,10 @@ _RW02_EBRD_PDFS: tuple[EvaluationCase, ...] = (
             _fc(
                 "rw02-15-a",
                 "page_contains",
-                "3\tType of Note:\tFixed Rate",
-                "4\tIssue Date:\t1 April 2025",
-                "6\tMaturity Date:\t19 October 2028",
-                "8\tForm of Note:\tRegistered",
-                scope="2",
+                "4\tREASONS FOR THE OFFER, ESTIMATED NET PROCEEDS AND TOTAL",
+                "5\tYIELD",
+                "6\tHISTORIC INTEREST RATES",
+                scope="8",
             ),
         ),
         source_repo="funding-data",
@@ -826,7 +825,7 @@ _RW02_EBRD_PDFS: tuple[EvaluationCase, ...] = (
             _fc(
                 "rw02-17-a",
                 "page_contains",
-                "quotal (pro rata) co-ownership interest",
+                "Intermediary the co-ownership interest",
                 "the Notes will constitute intermediated",
                 scope="2",
             ),

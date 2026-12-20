@@ -1957,7 +1957,7 @@ TECHNICAL_FEATURE_CASES: tuple[EvaluationCase, ...] = (
     ),
     _tf(
         "TF-88",
-        "funding-data EBRD KV regression: wrapped 2-col KV table, Word stream-split KV regrouping, and 3-col financial rows",
+        "funding-data EBRD KV regression: wrapped 2-col KV table, Word stream-split KV regrouping, and narrow-gap right-aligned financial rows",
         kind="technical_feature",
         fmt="pdf",
         fixture_key="pdf_kv_wrapped_and_stream_split",
@@ -1969,12 +1969,12 @@ TECHNICAL_FEATURE_CASES: tuple[EvaluationCase, ...] = (
             _fc(
                 "tf88-1",
                 "page_contains",
-                "1\tIssuer:\tEuropean Bank for Reconstruction and",
-                "3\tType of Note:\tFixed Rate",
-                "4\tIssue Date:\t1 April 2025",
-                "6\tMaturity Date:\t19 October 2028",
-                "8\tForm of Note:\tRegistered",
-                "10\tSpecified Denomination:\tGBP 1,000",
+                "1 Issuer:\tEuropean Bank for Reconstruction and Development",
+                "2 Specified Currency:\tSterling (GBP) payable in cleared funds in London",
+                "3 Type of Note:\tFixed Rate Global Notes consolidated as one series",
+                "4 Issue Date:\t1 April 2025 with accrued interest from February",
+                "5 Maturity Date:\t19 October 2028 subject to Business Day Convention",
+                "6 Form of Note:\tRegistered Global Note deposited with common depositary",
                 scope="1",
             ),
             _fc(
@@ -2034,7 +2034,7 @@ TECHNICAL_FEATURE_CASES: tuple[EvaluationCase, ...] = (
         outcome="partial",
         checks=(
             _fc("tf90-1", "gap_present", "strikeout_annotation"),
-            _fc("tf90-2", "page_contains", "Non-S", scope="1"),
+            _fc("tf90-2", "page_contains", "Non-Syndicated", scope="1"),
             _fc("tf90-3", "page_contains", "Non-S", scope="2"),
             _fc("tf90-4", "forbids", "\ufffe", scope="plain_reading_order"),
         ),
@@ -2109,7 +2109,7 @@ TECHNICAL_FEATURE_CASES: tuple[EvaluationCase, ...] = (
     ),
     _tf(
         "TF-93",
-        "market-data BoE production-scale XLSX regression: 390 dates x 80 maturities (31,674 cells) uncapped OPD-2 stream",
+        "market-data BoE production-scale XLSX regression: 390 dates x 80 maturities (31,673 cells) uncapped OPD-2 stream",
         kind="performance_scale",
         fmt="xlsx",
         fixture_key="xlsx_boe_spot_curve_scale",

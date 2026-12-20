@@ -870,7 +870,7 @@ def xlsx_boe_spot_curve_sparse_and_hidden() -> bytes:
 
 @cached_fixture
 def xlsx_boe_spot_curve_scale() -> bytes:
-    """market-data BoE production-scale benchmark: 390 dates x 80 maturities (31,674 cells)."""
+    """market-data BoE production-scale benchmark: 390 dates x 80 maturities (31,673 cells)."""
     styles = (
         f'<?xml version="1.0"?><styleSheet xmlns="{_SS_NS}">'
         f'<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/></cellXfs>'

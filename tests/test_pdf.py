@@ -933,3 +933,350 @@ def test_pdf_wave3_fidelity_and_triage_regressions() -> None:
     s_l4 = res_stag.plain_reading_order.find("Left column closing line four.")
     s_r1 = res_stag.plain_reading_order.find("Right column opening paragraph line one.")
     assert 0 <= s_l4 < s_r1
+
+
+def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
+    def _one_page(stream: bytes, extra_page_dict: bytes = b"") -> bytes:
+        return build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                (
+                    b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]"
+                    b"/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R"
+                    + extra_page_dict
+                    + b">>"
+                ),
+                _font_obj(),
+                _stream_obj(stream),
+            ]
+        )
+
+    # 1. Two-column key-value table with multi-line wrapped right-column values
+    # must stay row-paired (never decoupled as two-column newspaper prose).
+    kv_wrapped = _text_block(
+        [
+            (72, 740, "SUMMARY OF THE NOTES"),
+            (72, 710, "1 Specified Currency:"),
+            (320, 710, "Argentine Peso (ARS), the"),
+            (320, 696, "lawful currency of the Republic"),
+            (320, 682, "of Argentina, provided that all"),
+            (320, 668, "payments shall be made in USD"),
+            (72, 650, "2 Nominal Amount:"),
+            (320, 650, "ARS 15,000,000,000"),
+            (72, 632, "3 Type of Note:"),
+            (320, 632, "Zero Coupon"),
+            (72, 614, "4 Issue Date:"),
+            (320, 614, "7 April 2025"),
+            (72, 596, "5 Issue Price:"),
+            (320, 596, "71.94 per cent. of the Nominal"),
+            (320, 582, "Amount payable in USD"),
+            (72, 564, "6 Maturity Date:"),
+            (320, 564, "7 April 2026, subject to"),
+            (320, 550, "provisions set out in Annex A"),
+        ]
+    )
+    res_kv = extract_pdf(_one_page(kv_wrapped))
+    assert isinstance(res_kv, PdfDocument)
+    txt_kv = res_kv.plain_reading_order
+    p1 = txt_kv.index("1 Specified Currency:")
+    p1v = txt_kv.index("Argentine Peso (ARS)", p1)
+    p2 = txt_kv.index("2 Nominal Amount:", p1v)
+    p2v = txt_kv.index("ARS 15,000,000,000", p2)
+    p6 = txt_kv.index("6 Maturity Date:", p2v)
+    assert txt_kv.index("7 April 2026", p6) > p6
+
+    # 2. Stream-order key-value table (left labels emitted before right values
+    # at matching y-coordinates) reunites each label with its value.
+    kv_stream_split = _text_block(
+        [
+            (72, 720, "17 Zero Coupon Notes:"),
+            (72, 700, "(a) Accrual Yield:"),
+            (72, 680, "(b) Reference Price:"),
+            (72, 660, "(c) Amortised Face Amount:"),
+            (72, 640, "(d) Business Day Convention:"),
+            (320, 720, "Applicable"),
+            (320, 700, "4.145 per cent. per annum"),
+            (320, 680, "19.70 per cent. of Nominal Amount"),
+            (320, 660, "Not Applicable"),
+            (320, 640, "Following Business Day"),
+        ]
+    )
+    res_split = extract_pdf(_one_page(kv_stream_split))
+    assert isinstance(res_split, PdfDocument)
+    assert "17 Zero Coupon Notes:\tApplicable" in res_split.plain_reading_order
+    assert (
+        "(a) Accrual Yield:\t4.145 per cent. per annum" in res_split.plain_reading_order
+    )
+    assert (
+        "(d) Business Day Convention:\tFollowing Business Day"
+        in res_split.plain_reading_order
+    )
+
+    # 3. Justified prose with 14-18pt unaligned inter-word gaps emits spaces, not tabs.
+    justified = (
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 72 720 Tm (the) Tj 1 0 0 1 103 720 Tm (Notes) Tj "
+        b"1 0 0 1 146 720 Tm (will) Tj 1 0 0 1 177 720 Tm (constitute) Tj "
+        b"1 0 0 1 72 704 Tm (securities) Tj 1 0 0 1 132 704 Tm (under) Tj "
+        b"1 0 0 1 175 704 Tm (Swiss) Tj 1 0 0 1 217 704 Tm (law.) Tj "
+        b"ET"
+    )
+    res_just = extract_pdf(_one_page(justified))
+    assert isinstance(res_just, PdfDocument)
+    assert "the Notes will constitute" in res_just.plain_reading_order
+    assert "securities under Swiss law." in res_just.plain_reading_order
+    assert "\t" not in res_just.plain_reading_order
+    assert res_just.tables == ()
+
+    # 4. Struck-out page keeps quote+comma+quote prose on one fragment (no spurious tabs).
+    quote_stream = (
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 72 740 Tm (UK MiFIR product governance) Tj "
+        b'1 0 0 1 72 710 Tm (firm") Tj -1 Ts (,) Tj '
+        b'0 Ts ( "manufacturer" or "distributor") Tj '
+        b"ET"
+    )
+    strike_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R/Annots[6 0 R]>>",
+            _font_obj(),
+            _stream_obj(quote_stream),
+            b"<</Type/Annot/Subtype/StrikeOut/Rect[70 738 88 752]>>",
+        ]
+    )
+    res_strike = extract_pdf(strike_pdf)
+    assert isinstance(res_strike, PdfDocument)
+    assert "UK MiFIR" not in res_strike.plain_reading_order
+    assert 'firm", "manufacturer" or "distributor"' in res_strike.plain_reading_order
+    assert "\t" not in res_strike.plain_reading_order
+
+    # 5. PDFium U+FFFE soft-hyphen sentinel normalizes cleanly to ASCII hyphen '-'.
+    sh_cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"4 beginbfchar <0001> <004E> <0002> <006F> <0003> <FFFE> <0004> <0053> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    sh_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F0 4 0 R>>>>/Contents 8 0 R>>",
+            b"<</Type/Font/Subtype/Type0/BaseFont/Helvetica/Encoding/Identity-H/DescendantFonts[5 0 R]/ToUnicode 7 0 R>>",
+            b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 6 0 R/W[0[500 500 500 500 500]]>>",
+            b"<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 750/Descent -200/CapHeight 700/StemV 80>>",
+            _stream_obj(sh_cmap),
+            _stream_obj(b"BT /F0 12 Tf 1 0 0 1 72 720 Tm <0001000200030004> Tj ET"),
+        ]
+    )
+    res_sh = extract_pdf(sh_pdf)
+    assert isinstance(res_sh, PdfDocument)
+    assert "No-S" in res_sh.plain_reading_order
+    assert "\ufffe" not in res_sh.plain_reading_order
+
+    # 6. Struck-out path also normalizes U+FFFE soft-hyphen via _assemble_char_frags.
+    sh_strike_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F0 4 0 R>>>>/Contents 8 0 R/Annots[9 0 R]>>",
+            b"<</Type/Font/Subtype/Type0/BaseFont/Helvetica/Encoding/Identity-H/DescendantFonts[5 0 R]/ToUnicode 7 0 R>>",
+            b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 6 0 R/W[0[500 500 500 500 500]]>>",
+            b"<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 750/Descent -200/CapHeight 700/StemV 80>>",
+            _stream_obj(sh_cmap),
+            _stream_obj(
+                b"BT /F0 12 Tf 1 0 0 1 72 740 Tm <00010002> Tj "
+                b"1 0 0 1 72 710 Tm <0001000200030004> Tj ET"
+            ),
+            b"<</Type/Annot/Subtype/StrikeOut/Rect[70 738 90 754]>>",
+        ]
+    )
+    res_sh_s = extract_pdf(sh_strike_pdf)
+    assert isinstance(res_sh_s, PdfDocument)
+    assert "No-S" in res_sh_s.plain_reading_order
+    assert "\ufffe" not in res_sh_s.plain_reading_order
+
+    # 7. Left-aligned labels + right-aligned numbers (3-col & 2-col) preserve all columns
+    # even when a long label narrows the Col 0 -> Col 1 gap below 22 pt.
+    from doc_extract.pdf import _merge_unaligned_prose_gaps, _TextFrag
+
+    fin_rows_3col = [
+        [
+            _TextFrag("Metric", 72, 740, 102, 750),
+            _TextFrag("FY24", 180, 740, 205, 750),
+            _TextFrag("FY25", 240, 740, 265, 750),
+        ],
+        [
+            _TextFrag("Revenue", 72, 720, 112, 730),
+            _TextFrag("1,234", 178, 720, 205, 730),
+            _TextFrag("1,456", 238, 720, 265, 730),
+        ],
+        [
+            _TextFrag("Operating profit", 72, 700, 148, 710),
+            _TextFrag("(12,345)", 165, 700, 205, 710),
+            _TextFrag("(11,234)", 225, 700, 265, 710),
+        ],
+        [
+            _TextFrag("Net income", 72, 680, 122, 690),
+            _TextFrag("85", 192, 680, 205, 690),
+            _TextFrag("92", 252, 680, 265, 690),
+        ],
+    ]
+    merged_3 = _merge_unaligned_prose_gaps(fin_rows_3col)
+    assert [tuple(f.text for f in r) for r in merged_3] == [
+        ("Metric", "FY24", "FY25"),
+        ("Revenue", "1,234", "1,456"),
+        ("Operating profit", "(12,345)", "(11,234)"),
+        ("Net income", "85", "92"),
+    ]
+    fin_rows_2col = [
+        [
+            _TextFrag("Revenue", 72, 720, 112, 730),
+            _TextFrag("1,234", 178, 720, 205, 730),
+        ],
+        [
+            _TextFrag("Operating profit", 72, 700, 148, 710),
+            _TextFrag("(12,345)", 165, 700, 205, 710),
+        ],
+        [
+            _TextFrag("Net income", 72, 680, 122, 690),
+            _TextFrag("85", 192, 680, 205, 690),
+        ],
+    ]
+    merged_2 = _merge_unaligned_prose_gaps(fin_rows_2col)
+    assert [tuple(f.text for f in r) for r in merged_2] == [
+        ("Revenue", "1,234"),
+        ("Operating profit", "(12,345)"),
+        ("Net income", "85"),
+    ]
+
+    # 8. Column-major 2-column prose with full-width header and 3 short colon subheadings
+    # stays column-major (does not falsely trigger KV y-regrouping).
+    two_col_with_header = _text_block(
+        [
+            (
+                72,
+                760,
+                "ANNUAL REPORT 2025 STRATEGIC REVIEW AND FINANCIAL GOVERNANCE SUMMARY",
+            ),
+            (72, 730, "1. Overview:"),
+            (72, 716, "The company achieved strong revenue growth across all"),
+            (72, 702, "core business segments during the fiscal year ended."),
+            (72, 688, "Operating margins expanded by forty basis points."),
+            (72, 674, "2. Liquidity:"),
+            (72, 660, "Available cash balances remained well above internal"),
+            (72, 646, "prudential buffers throughout every reporting period."),
+            (72, 632, "3. Outlook:"),
+            (72, 618, "Management expects resilient customer demand to hold"),
+            (72, 604, "steady into the coming financial year ahead."),
+            (320, 730, "Right column begins governance commentary for board"),
+            (320, 716, "oversight committees that met quarterly to review"),
+            (320, 702, "capital allocation, audit findings, and risk controls."),
+            (320, 688, "Independent directors confirmed compliance with all"),
+            (320, 674, "applicable listing rules and statutory obligations."),
+            (320, 660, "Shareholder engagement sessions covered remuneration"),
+            (320, 646, "alignment and long-term sustainability milestones."),
+            (320, 632, "Further disclosures appear in the appendix notes."),
+            (320, 618, "External auditors issued an unmodified opinion on"),
+            (320, 604, "the consolidated financial statements for the year."),
+        ]
+    )
+    res_2c = extract_pdf(_one_page(two_col_with_header))
+    assert isinstance(res_2c, PdfDocument)
+    assert res_2c.tables == ()
+    assert res_2c.plain_reading_order.index(
+        "steady into the coming financial year ahead."
+    ) < res_2c.plain_reading_order.index("Right column begins governance commentary")
+
+    # 9. Full-width 2-col header + justified prose at same right margin still merges prose,
+    # and exact +/-1.0 pt alignment works across half-integer boundaries (100.5 vs 101.5).
+    hdr_and_prose = [
+        [
+            _TextFrag("Issuer:", 72.0, 760.0, 110.0, 770.0),
+            _TextFrag("ACME Bank AG", 460.0, 760.0, 540.0, 770.0),
+        ],
+        [
+            _TextFrag("Date:", 72.0, 745.0, 102.0, 755.0),
+            _TextFrag("7 April 2025", 470.0, 745.0, 540.0, 755.0),
+        ],
+        [
+            _TextFrag("The Notes constitute direct", 72.0, 700.0, 310.0, 710.0),
+            _TextFrag(
+                "unsubordinated obligations of the Issuer.", 325.0, 700.0, 540.0, 710.0
+            ),
+        ],
+        [
+            _TextFrag("Payments shall be made", 72.0, 686.0, 290.0, 696.0),
+            _TextFrag(
+                "without deduction for withholding taxes.", 306.0, 686.0, 540.0, 696.0
+            ),
+        ],
+    ]
+    merged_hp = _merge_unaligned_prose_gaps(hdr_and_prose)
+    assert [len(r) for r in merged_hp] == [2, 2, 1, 1]
+    assert (
+        merged_hp[2][0].text
+        == "The Notes constitute direct unsubordinated obligations of the Issuer."
+    )
+
+    half_int_rows = [
+        [
+            _TextFrag("RowA", 72.0, 720.0, 85.0, 730.0),
+            _TextFrag("10", 100.5, 720.0, 115.0, 730.0),
+        ],
+        [
+            _TextFrag("RowB", 72.0, 706.0, 88.0, 716.0),
+            _TextFrag("20", 101.5, 706.0, 116.0, 716.0),
+        ],
+    ]
+    half_int_unaligned = [
+        [
+            _TextFrag("RowA", 72.0, 720.0, 85.0, 730.0),
+            _TextFrag("10", 100.5, 720.0, 115.0, 730.0),
+        ],
+        [
+            _TextFrag("RowB", 72.0, 706.0, 88.0, 716.0),
+            _TextFrag("20", 101.6, 706.0, 116.1, 716.0),
+        ],
+    ]
+    assert [len(r) for r in _merge_unaligned_prose_gaps(half_int_rows)] == [2, 2]
+    assert [len(r) for r in _merge_unaligned_prose_gaps(half_int_unaligned)] == [1, 1]
+
+    # 10. Aligned 1,000-row x 10-fragment table & 1.05pt-offset dense page run in O(N log N) time.
+    import time
+
+    aligned_dense = [
+        [
+            _TextFrag(
+                f"c{c}",
+                50.0 + c * 40.0,
+                2000.0 - r * 2.0,
+                72.0 + c * 40.0,
+                2008.0 - r * 2.0,
+            )
+            for c in range(10)
+        ]
+        for r in range(1000)
+    ]
+    offset_dense = [
+        [
+            _TextFrag(
+                f"w{c}",
+                50.0 + c * 40.0 + (1.05 if r % 2 else 0.0),
+                2000.0 - r * 2.0,
+                72.0 + c * 40.0 + (1.05 if r % 2 else 0.0),
+                2008.0 - r * 2.0,
+            )
+            for c in range(10)
+        ]
+        for r in range(1000)
+    ]
+    t0 = time.perf_counter()
+    res_ad = _merge_unaligned_prose_gaps(aligned_dense)
+    res_od = _merge_unaligned_prose_gaps(offset_dense)
+    assert (time.perf_counter() - t0) < 0.25
+    assert all(len(r) == 10 for r in res_ad)
+    assert all(len(r) == 10 for r in res_od)

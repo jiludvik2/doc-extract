@@ -312,6 +312,7 @@ def _run_xml_case(
     if isinstance(res, XmlFailure):
         return _failure_output(res.error_code, meta)
     meta["plain_reading_order"] = res.plain_reading_order
+    meta["root_tag"] = res.root_tag
     meta["source_span_sample"] = _sample_utf8_spans(
         res.plain_reading_order, [(s.start, s.end) for s in res.text_spans]
     )

@@ -803,6 +803,119 @@ def docx_field_codes_lists_endnotes_media() -> bytes:
     )
 
 
+def _excel_col_ref(col_1based: int) -> str:
+    chars: list[str] = []
+    idx = col_1based
+    while idx > 0:
+        idx, rem = divmod(idx - 1, 26)
+        chars.append(chr(65 + rem))
+    return "".join(reversed(chars))
+
+
+def xlsx_boe_spot_curve_sparse_and_hidden() -> bytes:
+    """market-data BoE regression: hidden sheet + sparse rows/cols + 1900 date serial + cached formula."""
+    styles = (
+        f'<?xml version="1.0"?><styleSheet xmlns="{_SS_NS}">'
+        f'<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/></cellXfs>'
+        f"</styleSheet>"
+    )
+    wb = (
+        f'<?xml version="1.0"?><workbook xmlns="{_SS_NS}" xmlns:r="{_R_NS}"><sheets>'
+        f'<sheet name="1. hidden" sheetId="1" state="hidden" r:id="rId1"/>'
+        f'<sheet name="4. spot curve" sheetId="2" r:id="rId2"/>'
+        f"</sheets></workbook>"
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f'<Relationship Id="rId2" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet2.xml"/>'
+        f'<Relationship Id="rId3" Type="{_OFFICE_DOC_REL}/styles" Target="styles.xml"/>'
+        f"</Relationships>"
+    )
+    hidden_sheet = (
+        f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>'
+        f'<row r="1"><c r="A1" t="inlineStr"><is><t>HiddenBoEControlMustDrop</t></is></c></row>'
+        f"</sheetData></worksheet>"
+    )
+    # Row 3 intentionally omitted (sparse), row 8 skips cols B and C.
+    spot_sheet = (
+        f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>'
+        f'<row r="1"><c r="A1" t="inlineStr"><is><t>Bank of England Gilt Nominal Spot Curve</t></is></c></row>'
+        f'<row r="4"><c r="A4" t="inlineStr"><is><t>Years:</t></is></c>'
+        f'<c r="B4"><v>0.5</v></c><c r="C4"><v>1.5</v></c><c r="D4"><v>5.0</v></c>'
+        f'<c r="E4"><v>10.0</v></c><c r="F4"><v>20.0</v></c></row>'
+        f'<row r="5"><c r="A5" t="inlineStr"><is><t>Date</t></is></c></row>'
+        f'<row r="6"><c r="A6" s="1"><v>45659</v></c>'
+        f'<c r="B6"><f>1+3.45</f><v>4.45</v></c><c r="C6"><f>1+2</f></c>'
+        f'<c r="D6" t="b"><v>1</v></c><c r="E6" t="e"><v>#N/A</v></c>'
+        f'<c r="F6" t="inlineStr"><is><t>n/a</t></is></c></row>'
+        f'<row r="8"><c r="A8" t="inlineStr"><is><t>03/01/2025</t></is></c>'
+        f'<c r="D8"><v>4.20</v></c></row>'
+        f"</sheetData></worksheet>"
+    )
+    return _wrap_xlsx(
+        wb,
+        rels,
+        [
+            ("worksheets/sheet1.xml", hidden_sheet),
+            ("worksheets/sheet2.xml", spot_sheet),
+        ],
+        extra_entries=[("xl/styles.xml", styles.encode("utf-8"))],
+        extra_overrides=(
+            '<Override PartName="/xl/styles.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        ),
+    )
+
+
+@cached_fixture
+def xlsx_boe_spot_curve_scale() -> bytes:
+    """market-data BoE production-scale benchmark: 390 dates x 80 maturities (31,673 cells)."""
+    styles = (
+        f'<?xml version="1.0"?><styleSheet xmlns="{_SS_NS}">'
+        f'<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14" applyNumberFormat="1"/></cellXfs>'
+        f"</styleSheet>"
+    )
+    wb = (
+        f'<?xml version="1.0"?><workbook xmlns="{_SS_NS}" xmlns:r="{_R_NS}"><sheets>'
+        f'<sheet name="4. spot curve" sheetId="1" r:id="rId1"/>'
+        f"</sheets></workbook>"
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f'<Relationship Id="rId2" Type="{_OFFICE_DOC_REL}/styles" Target="styles.xml"/>'
+        f"</Relationships>"
+    )
+    col_refs = [_excel_col_ref(i + 2) for i in range(80)]
+    mat_cells = ['<c r="A4" t="inlineStr"><is><t>Years:</t></is></c>'] + [
+        f'<c r="{col_refs[i]}4"><v>{(i + 1) * 0.5}</v></c>' for i in range(80)
+    ]
+    rows_xml = [
+        '<row r="1"><c r="A1" t="inlineStr"><is><t>Bank of England Gilt Nominal Spot Curve</t></is></c></row>',
+        f'<row r="4">{"".join(mat_cells)}</row>',
+        '<row r="5"><c r="A5" t="inlineStr"><is><t>Date</t></is></c></row>',
+    ]
+    for day_idx in range(390):
+        rnum = 6 + day_idx
+        cells = [f'<c r="A{rnum}" s="1"><v>{45659 + day_idx}</v></c>'] + [
+            f'<c r="{col_refs[i]}{rnum}"><v>{4.0 + i * 0.01:.4f}</v></c>'
+            for i in range(80)
+        ]
+        rows_xml.append(f'<row r="{rnum}">{"".join(cells)}</row>')
+    sheet = f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>{"".join(rows_xml)}</sheetData></worksheet>'
+    return _wrap_xlsx(
+        wb,
+        rels,
+        [("worksheets/sheet1.xml", sheet)],
+        extra_entries=[("xl/styles.xml", styles.encode("utf-8"))],
+        extra_overrides=(
+            '<Override PartName="/xl/styles.xml" '
+            'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>'
+        ),
+    )
+
+
 OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "docx_two_sections_inverted_headers": docx_two_sections_inverted_headers,
     "docx_tracked_revisions": docx_tracked_revisions,
@@ -820,6 +933,8 @@ OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "xlsx_issb_esg_databook": xlsx_issb_esg_databook,
     "xlsx_xxe_doctype": xlsx_xxe_doctype,
     "xlsx_scale_5000_rows": xlsx_scale_5000_rows,
+    "xlsx_boe_spot_curve_sparse_and_hidden": xlsx_boe_spot_curve_sparse_and_hidden,
+    "xlsx_boe_spot_curve_scale": xlsx_boe_spot_curve_scale,
     "pptx_slides_hidden_labels_stale_meta": pptx_slides_hidden_labels_stale_meta,
     "pptx_zero_slide_master": pptx_zero_slide_master,
     "pptx_chart_and_smartart": pptx_chart_and_smartart,

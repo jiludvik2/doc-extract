@@ -281,6 +281,7 @@ def test_synthetic_archives_and_ooxml_structural_contracts() -> None:
         "zip_esef_canonical",
         "zip_zero_entry",
         "zip_case_collision",
+        "zip_boe_gilt_multi_epoch",
         "macro_xlsm",
         "docx_two_sections_inverted_headers",
         "docx_tracked_revisions",
@@ -295,6 +296,8 @@ def test_synthetic_archives_and_ooxml_structural_contracts() -> None:
         "xlsx_inflated_dimension_and_labels",
         "xlsx_issb_esg_databook",
         "xlsx_scale_5000_rows",
+        "xlsx_boe_spot_curve_sparse_and_hidden",
+        "xlsx_boe_spot_curve_scale",
         "pptx_slides_hidden_labels_stale_meta",
         "pptx_zero_slide_master",
         "pptx_chart_and_smartart",
@@ -319,6 +322,16 @@ def test_synthetic_archives_and_ooxml_structural_contracts() -> None:
     ) as zf:
         assert b'state="hidden"' in zf.read("xl/workbook.xml")
         assert b"IFRS S2 29(a)(i)(1)" in zf.read("xl/worksheets/sheet1.xml")
+
+    with zipfile.ZipFile(
+        io.BytesIO(build_synthetic_fixture("xlsx_boe_spot_curve_sparse_and_hidden"))
+    ) as zf:
+        assert b'state="hidden"' in zf.read("xl/workbook.xml")
+
+    with zipfile.ZipFile(
+        io.BytesIO(build_synthetic_fixture("zip_boe_gilt_multi_epoch"))
+    ) as zf:
+        assert "glcnominalddata 2025 to present.xlsx" in zf.namelist()
 
     ixbrl_issb = build_synthetic_fixture("ixbrl_issb_sustainability")
     assert b'continuedAt="s2-cont-1"' in ixbrl_issb
@@ -607,6 +620,55 @@ def test_doc_extract_adapter_passes_all_synthetic_cases() -> None:
     )
     assert evaluate_fact_checks(exact_out, (multiline_check,))[0].passed is True
     assert evaluate_fact_checks(flattened_out, (multiline_check,))[0].passed is False
+
+    # Tab-sensitive checks and page:N scopes must match tabs literally without collapsing them
+    tab_present = FactCheck(
+        check_id="tab-1",
+        kind="contains_all",
+        values=("3\tType of Note:\tFixed Rate",),
+        scope="page:2",
+    )
+    tab_forbid = FactCheck(
+        check_id="tab-2",
+        kind="forbids",
+        values=("\t",),
+        scope="page:1",
+    )
+    tab_missing_page = FactCheck(
+        check_id="tab-3",
+        kind="forbids",
+        values=("\t",),
+        scope="page:99",
+    )
+    tab_bad_page = FactCheck(
+        check_id="tab-4",
+        kind="forbids",
+        values=("\t",),
+        scope="page:abc",
+    )
+    paged_out = CandidateOutput(
+        outcome="usable",
+        primary_text="Clean prose without tabs",
+        page_texts={
+            1: "Clean prose without tabs",
+            2: "3\tType of Note:\tFixed Rate",
+        },
+    )
+    spaced_out = CandidateOutput(
+        outcome="usable",
+        primary_text="3 Type of Note: Fixed Rate",
+        page_texts={1: "Prose\twith\ttabs", 2: "3 Type of Note: Fixed Rate"},
+    )
+    assert evaluate_fact_checks(paged_out, (tab_present, tab_forbid)) == (
+        evaluate_fact_checks(paged_out, (tab_present,))[0],
+        evaluate_fact_checks(paged_out, (tab_forbid,))[0],
+    )
+    assert evaluate_fact_checks(paged_out, (tab_present,))[0].passed is True
+    assert evaluate_fact_checks(paged_out, (tab_forbid,))[0].passed is True
+    assert evaluate_fact_checks(spaced_out, (tab_present,))[0].passed is False
+    assert evaluate_fact_checks(spaced_out, (tab_forbid,))[0].passed is False
+    assert evaluate_fact_checks(paged_out, (tab_missing_page,))[0].passed is False
+    assert evaluate_fact_checks(paged_out, (tab_bad_page,))[0].passed is False
 
 
 def test_runner_cli_summary_isolation_and_unavailable_tier_stats(

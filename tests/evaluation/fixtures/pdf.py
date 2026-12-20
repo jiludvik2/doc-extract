@@ -603,6 +603,115 @@ def pdf_user_locked() -> bytes:
     )
 
 
+def pdf_kv_wrapped_and_stream_split() -> bytes:
+    """funding-data EBRD regression: wrapped KV table, Word stream-split KV, and right-aligned numbers."""
+    p1_entries = [
+        (72, 740, "1"),
+        (96, 740, "Issuer:"),
+        (290, 740, "European Bank for Reconstruction and"),
+        (290, 726, "Development"),
+        (72, 706, "3"),
+        (96, 706, "Type of Note:"),
+        (290, 706, "Fixed Rate"),
+        (72, 686, "4"),
+        (96, 686, "Issue Date:"),
+        (290, 686, "1 April 2025"),
+        (72, 666, "6"),
+        (96, 666, "Maturity Date:"),
+        (290, 666, "19 October 2028"),
+        (72, 646, "8"),
+        (96, 646, "Form of Note:"),
+        (290, 646, "Registered"),
+        (72, 626, "9"),
+        (96, 626, "New Global Note:"),
+        (290, 626, "No"),
+        (72, 606, "10"),
+        (96, 606, "Specified Denomination:"),
+        (290, 606, "GBP 1,000"),
+    ]
+    # Word-exported stream order: left-column labels emitted top-to-bottom BEFORE right-column values,
+    # followed by a 3-column financial block with narrow label-to-number gap and right-aligned numbers.
+    p2_entries = [
+        (72, 740, "(b) Fixed Interest Dates:"),
+        (72, 720, "(f) Business Day Convention:"),
+        (72, 700, "17 Zero Coupon Notes:"),
+        (72, 680, "18 Floating Rate Notes:"),
+        (300, 740, "2 June and 2 December"),
+        (300, 720, "Following Business Day Convention"),
+        (300, 700, "Not Applicable"),
+        (300, 680, "Not Applicable"),
+        (72, 620, "Metric"),
+        (220, 620, "FY24"),
+        (300, 620, "FY25"),
+        (72, 602, "Revenue"),
+        (220, 602, "1,234"),
+        (300, 602, "1,456"),
+        (72, 584, "Operating profit"),
+        (220, 584, "(12,345)"),
+        (300, 584, "(11,234)"),
+    ]
+    return _two_page_pdf(
+        _stream_obj(_text_block(p1_entries)), _stream_obj(_text_block(p2_entries))
+    )
+
+
+def pdf_justified_prose_and_strikeout_punct() -> bytes:
+    """funding-data regression: justified prose wide gaps and StrikeOut quote+comma alignment."""
+    stream = (
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 72 740 Tm (UK MiFIR product governance) Tj "
+        b'1 0 0 1 72 710 Tm (firm") Tj -1 Ts (,) Tj '
+        b'0 Ts ( "manufacturer" or "distributor" for MiFIR.) Tj '
+        b"1 0 0 1 72 680 Tm (The Notes) Tj 1 0 0 1 134 680 Tm (will constitute) Tj "
+        b"1 0 0 1 214 680 Tm (intermediated securities) Tj "
+        b"1 0 0 1 72 664 Tm (deposited with) Tj 1 0 0 1 154 664 Tm (the Intermediary) Tj "
+        b"1 0 0 1 240 664 Tm (under Swiss law.) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R/Annots[6 0 R]>>",
+            _font_obj(),
+            _stream_obj(stream),
+            b"<</Type/Annot/Subtype/StrikeOut/Rect[70 738 88 752]>>",
+        ]
+    )
+
+
+def pdf_soft_hyphen_text_char() -> bytes:
+    """funding-data regression: PDFium U+FFFE soft-hyphen sentinel normalized on fast and char paths."""
+    cmap = (
+        b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n"
+        b"/CMapType 2 def 1 begincodespacerange <0000> <FFFF> endcodespacerange\n"
+        b"5 beginbfchar <0001> <004E> <0002> <006F> <0003> <006E> <0004> <FFFE> <0005> <0053> endbfchar\n"
+        b"endcmap CMapName currentdict /CMap defineresource pop end end"
+    )
+    p1_stream = _stream_obj(
+        b"BT /F0 12 Tf 1 0 0 1 72 720 Tm <00010002000300040005> Tj ET"
+    )
+    p2_stream = _stream_obj(
+        b"BT /F0 12 Tf 1 0 0 1 72 740 Tm <00010002> Tj "
+        b"1 0 0 1 72 710 Tm <00010002000300040005> Tj ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F0 5 0 R>>>>/Contents 9 0 R>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F0 5 0 R>>>>/Contents 10 0 R/Annots[11 0 R]>>",
+            b"<</Type/Font/Subtype/Type0/BaseFont/Helvetica/Encoding/Identity-H/DescendantFonts[6 0 R]/ToUnicode 8 0 R>>",
+            b"<</Type/Font/Subtype/CIDFontType2/BaseFont/Helvetica/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>/FontDescriptor 7 0 R/W[0[500 500 500 500 500 500]]>>",
+            b"<</Type/FontDescriptor/FontName/Helvetica/Flags 32/FontBBox[0 -200 1000 900]/ItalicAngle 0/Ascent 750/Descent -200/CapHeight 700/StemV 80>>",
+            _stream_obj(cmap),
+            p1_stream,
+            p2_stream,
+            b"<</Type/Annot/Subtype/StrikeOut/Rect[70 738 92 754]>>",
+        ]
+    )
+
+
 PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_two_column_summary": pdf_two_column_summary,
     "pdf_split_table_multipage": pdf_split_table_multipage,
@@ -622,4 +731,7 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_annual_report_statements": pdf_annual_report_statements,
     "pdf_annual_report_figures_and_charts": pdf_annual_report_figures_and_charts,
     "pdf_issb_sustainability_report": pdf_issb_sustainability_report,
+    "pdf_kv_wrapped_and_stream_split": pdf_kv_wrapped_and_stream_split,
+    "pdf_justified_prose_and_strikeout_punct": pdf_justified_prose_and_strikeout_punct,
+    "pdf_soft_hyphen_text_char": pdf_soft_hyphen_text_char,
 }

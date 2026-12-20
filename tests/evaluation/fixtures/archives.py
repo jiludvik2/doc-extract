@@ -15,6 +15,7 @@ from tests.evaluation.fixtures._containers import (
     build_zip_bytes,
     cached_fixture,
 )
+from tests.evaluation.fixtures.office import xlsx_boe_spot_curve_sparse_and_hidden
 from tests.evaluation.fixtures.pdf import pdf_minimal_digital, pdf_owner_encrypted
 
 
@@ -248,6 +249,66 @@ def zip_forged_bomb() -> bytes:
     return bytes(raw)
 
 
+def zip_boe_gilt_multi_epoch() -> bytes:
+    """market-data BoE multi-epoch ZIP wrapping prior and current gilt spot curve XLSX files."""
+    current_xlsx = xlsx_boe_spot_curve_sparse_and_hidden()
+    return build_zip_bytes(
+        [
+            ("glcnominalddata 2016 to 2024.xlsx", current_xlsx),
+            ("glcnominalddata 2025 to present.xlsx", current_xlsx),
+        ]
+    )
+
+
+def xml_ustreasury_odata_atom_feed() -> bytes:
+    """market-data US Treasury OData Atom XML feed (UTF-8 BOM, 22 trading days x 13 tenors, m:null)."""
+    entries: list[str] = []
+    for day in range(1, 23):
+        bc2 = (
+            '<d:BC_2MONTH m:null="true"/>'
+            if day == 2
+            else "<d:BC_2MONTH>5.32</d:BC_2MONTH>"
+        )
+        entries.append(
+            f'<entry><content type="application/xml"><m:properties>'
+            f"<d:NEW_DATE>2025-01-{day:02d}T00:00:00</d:NEW_DATE>"
+            f"<d:BC_1MONTH>5.34</d:BC_1MONTH>{bc2}<d:BC_3MONTH>5.30</d:BC_3MONTH>"
+            f"<d:BC_4MONTH>5.25</d:BC_4MONTH><d:BC_6MONTH>5.15</d:BC_6MONTH>"
+            f"<d:BC_1YEAR>4.80</d:BC_1YEAR><d:BC_2YEAR>4.35</d:BC_2YEAR>"
+            f"<d:BC_3YEAR>4.30</d:BC_3YEAR><d:BC_5YEAR>4.38</d:BC_5YEAR>"
+            f"<d:BC_7YEAR>4.48</d:BC_7YEAR><d:BC_10YEAR>4.57</d:BC_10YEAR>"
+            f"<d:BC_20YEAR>4.86</d:BC_20YEAR><d:BC_30YEAR>4.78</d:BC_30YEAR>"
+            f"</m:properties></content></entry>"
+        )
+    return (
+        '\ufeff<?xml version="1.0" encoding="utf-8"?>'
+        '<feed xmlns="http://www.w3.org/2005/Atom" '
+        'xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices" '
+        'xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">'
+        + "".join(entries)
+        + "</feed>\n"
+    ).encode("utf-8")
+
+
+def xml_ustreasury_empty_feed() -> bytes:
+    """market-data US Treasury empty holiday-only Atom feed (zero entries)."""
+    return (
+        b'<?xml version="1.0" encoding="utf-8"?>\n'
+        b'<feed xmlns="http://www.w3.org/2005/Atom"\n'
+        b'      xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices"\n'
+        b'      xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata"/>\n'
+    )
+
+
+def xml_ustreasury_entity_bomb() -> bytes:
+    """market-data T-29-01 XXE / billion-laughs entity-expansion Atom feed payload."""
+    return (
+        b'<?xml version="1.0" encoding="utf-8"?>\n'
+        b'<!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]>\n'
+        b'<feed xmlns="http://www.w3.org/2005/Atom"><entry>&lol2;</entry></feed>\n'
+    )
+
+
 ARCHIVE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "text_valid_utf8": text_valid_utf8,
     "text_invalid_utf8": text_invalid_utf8,
@@ -274,6 +335,10 @@ ARCHIVE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "zip_symlink_entry": zip_symlink_entry,
     "zip_case_collision": zip_case_collision,
     "zip_forged_bomb": zip_forged_bomb,
+    "zip_boe_gilt_multi_epoch": zip_boe_gilt_multi_epoch,
+    "xml_ustreasury_odata_atom_feed": xml_ustreasury_odata_atom_feed,
+    "xml_ustreasury_empty_feed": xml_ustreasury_empty_feed,
+    "xml_ustreasury_entity_bomb": xml_ustreasury_entity_bomb,
     "rar4_magic": rar4_magic,
     "rar5_magic": rar5_magic,
     "tar_archive": tar_archive,

@@ -49,7 +49,7 @@ def _normalize_ws(text: str) -> str:
 
 
 def _contains_token(haystack: str, needle: str) -> bool:
-    if "\n" in needle:
+    if "\n" in needle or "\t" in needle:
         return needle in haystack
     if needle in haystack:
         return True
@@ -61,6 +61,15 @@ def _resolve_scope_text(
 ) -> tuple[str | None, str]:
     if scope is None:
         return output.primary_text, ""
+    if scope.startswith("page:"):
+        raw_pno = scope.split(":", 1)[1]
+        try:
+            pno = int(raw_pno)
+        except ValueError:
+            return None, f"invalid page scope: {scope}"
+        if pno not in output.page_texts:
+            return None, f"missing page {pno} in output.page_texts"
+        return output.page_texts[pno], ""
     if scope not in output.metadata:
         return None, f"missing scope {scope!r} in output.metadata"
     return output.metadata[scope], ""

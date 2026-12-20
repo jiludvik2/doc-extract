@@ -1228,11 +1228,22 @@ def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
             _TextFrag("10", 100.5, 720.0, 115.0, 730.0),
         ],
         [
-            _TextFrag("RowB", 72.0, 706.0, 85.0, 716.0),
+            _TextFrag("RowB", 72.0, 706.0, 88.0, 716.0),
             _TextFrag("20", 101.5, 706.0, 116.0, 716.0),
         ],
     ]
+    half_int_unaligned = [
+        [
+            _TextFrag("RowA", 72.0, 720.0, 85.0, 730.0),
+            _TextFrag("10", 100.5, 720.0, 115.0, 730.0),
+        ],
+        [
+            _TextFrag("RowB", 72.0, 706.0, 88.0, 716.0),
+            _TextFrag("20", 101.6, 706.0, 116.1, 716.0),
+        ],
+    ]
     assert [len(r) for r in _merge_unaligned_prose_gaps(half_int_rows)] == [2, 2]
+    assert [len(r) for r in _merge_unaligned_prose_gaps(half_int_unaligned)] == [1, 1]
 
     # 10. Aligned 1,000-row x 10-fragment table & 1.05pt-offset dense page run in O(N log N) time.
     import time

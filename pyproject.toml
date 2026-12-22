@@ -13,7 +13,7 @@ authors = [{ name = "Jiri Ludvik" }]
 dependencies = []
 
 [project.optional-dependencies]
-pdf = ["pypdf>=6.0,<7", "cryptography>=50.0,<51", "pypdfium2>=5.0,<6"]
+pdf = ["pypdf>=7.2.0,<8", "cryptography>=50.0,<51", "pypdfium2>=5.0,<6"]
 html = ["lxml>=6.0,<7"]
 docx = ["lxml>=6.0,<7"]
 xlsx = ["lxml>=6.0,<7"]
@@ -23,7 +23,7 @@ xml = ["lxml>=6.0,<7"]
 all = [
     "cryptography>=50.0,<51",
     "lxml>=6.0,<7",
-    "pypdf>=6.0,<7",
+    "pypdf>=7.2.0,<8",
     "pypdfium2>=5.0,<6",
 ]
 
@@ -35,7 +35,7 @@ dev = [
     "cryptography>=50.0,<51",
     "lxml>=6.0,<7",
     "mypy>=1.15,<2",
-    "pypdf>=6.0,<7",
+    "pypdf>=7.2.0,<8",
     "pypdfium2>=5.0,<6",
     "pytest>=8.3,<10",
     "ruff>=0.12,<1",

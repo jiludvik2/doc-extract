@@ -220,7 +220,14 @@ def test_cli_flags_errors_symlinks_missing_extra_and_exit_codes(
 
 
 def _run_subprocess(cmd: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(cmd, check=False, capture_output=True, text=True)
+    return subprocess.run(
+        cmd,
+        check=False,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+    )
 
 
 def _doc_extract_bin() -> str:
@@ -418,8 +425,16 @@ def test_cli_console_script_parity_and_json_determinism(tmp_path: Path) -> None:
         json_outputs[fmt] = json_proc.stdout
 
     pdf_repeat, html_repeat = procs[-2], procs[-1]
-    assert pdf_repeat.returncode == 0 and pdf_repeat.stdout == json_outputs["pdf"]
-    assert html_repeat.returncode == 0 and html_repeat.stdout == json_outputs["html"]
+    assert (
+        pdf_repeat.returncode == 0
+        and pdf_repeat.stderr == ""
+        and pdf_repeat.stdout == json_outputs["pdf"]
+    )
+    assert (
+        html_repeat.returncode == 0
+        and html_repeat.stderr == ""
+        and html_repeat.stdout == json_outputs["html"]
+    )
 
 
 def test_cli_console_script_hints_os_paths_and_stream_purity(tmp_path: Path) -> None:
@@ -469,6 +484,10 @@ def test_cli_console_script_hints_os_paths_and_stream_purity(tmp_path: Path) -> 
             "\u00a3250,000",
         ),
         (
+            [cli_bin, "--hint", "text/html", "--view", "summary", str(bronze_blob)],
+            "intake_notices: none",
+        ),
+        (
             [cli_bin, "--hint", "application/pdf", "--view", "json", str(bronze_blob)],
             "hint_mismatch_notice",
         ),
@@ -487,7 +506,7 @@ def test_cli_console_script_hints_os_paths_and_stream_purity(tmp_path: Path) -> 
             1,
             "corrupt_or_empty_document",
         ),
-        ([cli_bin, "--disallow-xml", str(xml_file)], 1, "xml"),
+        ([cli_bin, "--disallow-xml", str(xml_file)], 1, "disallowed_format"),
         (
             [cli_bin, "--format", "html", "--fail-on-unusable", str(challenge_html)],
             1,
@@ -522,7 +541,7 @@ def test_cli_console_script_hints_os_paths_and_stream_purity(tmp_path: Path) -> 
             f"{cmd}: rc={proc.returncode} err={proc.stderr}"
         )
         assert proc.stdout == "", f"{cmd} polluted stdout: {proc.stdout!r}"
-        assert err_sub in proc.stderr.lower() or err_sub in proc.stderr, (
+        assert err_sub in proc.stderr.lower(), (
             f"{cmd} missing {err_sub!r} in stderr: {proc.stderr!r}"
         )
 

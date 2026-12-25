@@ -216,11 +216,12 @@ def _merge_sub_frags(
         first_txt, _, first_x1 = fs[0]
         return (*ps[:-1], (f"{last_txt}{first_txt}", last_x0, first_x1), *fs[1:])
     if not prev.sub_frags and not frag.sub_frags:
-        if (frag.x0 - prev.x1) < 6.0:
+        gap = frag.x0 - prev.x1
+        if gap < 6.0:
             return ()
         prev_last = prev.text.rsplit(None, 1)[-1] if prev.text.split() else ""
         frag_first = frag.text.split(None, 1)[0] if frag.text.split() else ""
-        if not (
+        if gap < 12.0 and not (
             _is_numeric_or_unit_cell(prev_last) or _is_numeric_or_unit_cell(frag_first)
         ):
             return ()

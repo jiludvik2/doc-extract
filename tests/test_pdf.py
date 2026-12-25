@@ -1490,3 +1490,88 @@ def test_pdf_vlm_microscope_layout_helpers() -> None:
     ]
     zw_out = lay.split_prose_column_bands(zw_band)
     assert sum(1 for r in zw_out for f in r if f.text == "|") == 1
+
+
+def test_row_span_index_exactness_and_scaling() -> None:
+    """Verify _RowSpanIndex against review counterexamples, brute-force fuzzing, and RTL scaling."""
+    import random
+    import time
+
+    from doc_extract import _pdf_layout as lay
+
+    # Counterexample A: narrow interval [25, 26] must not mask wide [0, 20].
+    idx_a = lay._RowSpanIndex()
+    idx_a.add(0.0, 20.0)
+    idx_a.add(25.0, 26.0)
+    assert idx_a.has_wide_overlap(10.0, 28.0) is True
+
+    # Counterexample B: right-edge wide interval [25, 35] with overlap == 2.0 must not mask [0, 20].
+    idx_b = lay._RowSpanIndex()
+    idx_b.add(0.0, 20.0)
+    idx_b.add(25.0, 35.0)
+    assert idx_b.has_wide_overlap(10.0, 27.0) is True
+
+    # Counterexample C: zero-width [20, 20] at strict boundary q1 - min_ov must not mask [10, 12].
+    idx_c = lay._RowSpanIndex()
+    idx_c.add(10.0, 12.0)
+    idx_c.add(20.0, 20.0)
+    assert idx_c.has_near_overlap(11.0, 19.0) is True
+    idx_c2 = lay._RowSpanIndex()
+    idx_c2.add(10.0, 12.0)
+    assert idx_c2.has_near_overlap(13.0, 15.0) is False
+
+    # Seeded differential fuzz test across ascending, descending, random, zero-width, and chunk splits.
+    def _merge(ivs: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        out: list[tuple[float, float]] = []
+        for lo, hi in sorted(ivs):
+            if out and out[-1][1] >= lo:
+                out[-1] = (out[-1][0], max(out[-1][1], hi))
+            else:
+                out.append((lo, hi))
+        return out
+
+    rng = random.Random(42)
+    idx = lay._RowSpanIndex()
+    raw_ref: list[tuple[float, float]] = []
+    wide_ref: list[tuple[float, float]] = []
+    for step in range(1000):
+        mode = step % 4
+        if mode == 0:
+            lo = float(step * 3)
+            hi = lo + rng.choice([0.0, 0.5, 2.0, 5.0])
+        elif mode == 1:
+            lo = float((1000 - step) * 3)
+            hi = lo + rng.choice([0.0, 1.0, 3.0, 8.0])
+        else:
+            lo = float(rng.randint(-50, 3100))
+            hi = lo + rng.choice([0.0, 0.5, 1.5, 2.0, 2.5, 10.0, 40.0])
+        idx.add(lo, hi)
+        raw_ref.append((lo, hi))
+        if hi - lo > 2.0:
+            wide_ref.append((lo, hi))
+        if step % 10 == 9:
+            merged_raw = _merge(raw_ref)
+            merged_wide = _merge(wide_ref)
+            for _ in range(5):
+                q0 = float(rng.randint(-60, 3150))
+                q1 = q0 + rng.choice([0.0, 1.0, 2.0, 2.5, 6.0, 25.0])
+                exp_near = any(min(q1, b) - max(q0, a) > -1.0 for a, b in merged_raw)
+                exp_wide = any(min(q1, b) - max(q0, a) > 2.0 for a, b in merged_wide)
+                assert idx.has_near_overlap(q0, q1) is exp_near
+                assert idx.has_wide_overlap(q0, q1) is exp_wide
+
+    # Right-to-left descending arrival across 4,000 fragments on one row stays fast (O(N log N)).
+    rtl_row = [
+        lay.TextFrag(
+            f"r{i}",
+            (4000 - i) * 10.0,
+            500.0 - i * 0.0005,
+            (4000 - i) * 10.0 + 6.0,
+            508.0 - i * 0.0005,
+        )
+        for i in range(4000)
+    ]
+    t0 = time.perf_counter()
+    grouped_rtl = lay.group_rows(rtl_row)
+    assert (time.perf_counter() - t0) < 0.25
+    assert sum(len(r) for r in grouped_rtl) == 4000

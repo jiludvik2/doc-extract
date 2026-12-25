@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import math
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -73,31 +74,78 @@ def _frag_box(f: TextFrag) -> Box:
     return (f.x0, f.y0, f.x1, f.y1)
 
 
-class _RowSpanIndex:
-    """Disjoint sorted x-intervals for O(log K) horizontal overlap checks inside a row."""
+class _DisjointSpans:
+    """Chunked sorted disjoint [lo, hi] intervals for O(log K) insert and overlap queries."""
 
-    __slots__ = ("x0s", "x1s")
+    __slots__ = ("chunks", "starts")
 
     def __init__(self) -> None:
-        self.x0s: list[float] = []
-        self.x1s: list[float] = []
+        self.starts: list[float] = []
+        self.chunks: list[list[tuple[float, float]]] = []
 
-    def add(self, q0: float, q1: float) -> None:
-        lo, hi = q0, q1
-        i = bisect.bisect_left(self.x0s, lo)
-        if i > 0 and self.x1s[i - 1] >= lo:
+    def add(self, lo: float, hi: float) -> None:
+        if not self.chunks:
+            self.starts.append(lo)
+            self.chunks.append([(lo, hi)])
+            return
+        ci = max(0, bisect.bisect_right(self.starts, lo) - 1)
+        if ci > 0 and self.chunks[ci - 1][-1][1] >= lo:
+            ci -= 1
+        while ci + 1 < len(self.chunks) and self.starts[ci + 1] <= hi:
+            self.chunks[ci].extend(self.chunks.pop(ci + 1))
+            self.starts.pop(ci + 1)
+        chunk = self.chunks[ci]
+        i = bisect.bisect_left(chunk, (lo, -math.inf))
+        if i > 0 and chunk[i - 1][1] >= lo:
             i -= 1
         j = i
-        while j < len(self.x0s) and self.x0s[j] <= hi:
-            lo = min(lo, self.x0s[j])
-            hi = max(hi, self.x1s[j])
+        while j < len(chunk) and chunk[j][0] <= hi:
+            lo = min(lo, chunk[j][0])
+            hi = max(hi, chunk[j][1])
             j += 1
-        self.x0s[i:j] = [lo]
-        self.x1s[i:j] = [hi]
+        chunk[i:j] = [(lo, hi)]
+        self.starts[ci] = chunk[0][0]
+        while len(chunk) > 256:
+            mid = len(chunk) // 2
+            right = chunk[mid:]
+            del chunk[mid:]
+            self.chunks.insert(ci + 1, right)
+            self.starts.insert(ci + 1, right[0][0])
+            ci += 1
+            chunk = right
 
     def has_overlap(self, q0: float, q1: float, min_ov: float) -> bool:
-        i = bisect.bisect_right(self.x0s, q1 - min_ov)
-        return i > 0 and (min(q1, self.x1s[i - 1]) - max(q0, self.x0s[i - 1])) > min_ov
+        if not self.chunks or (min_ov >= 0.0 and q1 - q0 <= min_ov):
+            return False
+        target = q1 - min_ov
+        ci = bisect.bisect_left(self.starts, target) - 1
+        if ci < 0:
+            return False
+        chunk = self.chunks[ci]
+        k = bisect.bisect_left(chunk, (target, -math.inf)) - 1
+        lo, hi = chunk[k]
+        return (min(q1, hi) - max(q0, lo)) > min_ov
+
+
+class _RowSpanIndex:
+    """Exact O(log K) near-overlap (>-1pt) and wide-overlap (>2pt) row span index."""
+
+    __slots__ = ("raw", "wide")
+
+    def __init__(self) -> None:
+        self.raw = _DisjointSpans()
+        self.wide = _DisjointSpans()
+
+    def add(self, q0: float, q1: float) -> None:
+        self.raw.add(q0, q1)
+        if q1 - q0 > 2.0:
+            self.wide.add(q0, q1)
+
+    def has_near_overlap(self, q0: float, q1: float) -> bool:
+        return self.raw.has_overlap(q0, q1, -1.0)
+
+    def has_wide_overlap(self, q0: float, q1: float) -> bool:
+        return self.wide.has_overlap(q0, q1, 2.0)
 
 
 def _same_row(
@@ -110,10 +158,10 @@ def _same_row(
     f_mid_y = (frag.y0 + frag.y1) * 0.5
     base_match = abs(f_mid_y - cur_mid_y) <= 2.5 or abs(frag.y0 - anchor_y0) <= 2.0
     if base_match and not (
-        abs(f_mid_y - cur_mid_y) > 1.5 and spans.has_overlap(frag.x0, frag.x1, 2.0)
+        abs(f_mid_y - cur_mid_y) > 1.5 and spans.has_wide_overlap(frag.x0, frag.x1)
     ):
         return True
-    if spans.has_overlap(frag.x0, frag.x1, -1.0):
+    if spans.has_near_overlap(frag.x0, frag.x1):
         return False
     ov = min(frag.y1, anchor_y1) - max(frag.y0, anchor_y0)
     min_h = min(max(frag.y1 - frag.y0, 0.5), max(anchor_y1 - anchor_y0, 0.5))
@@ -189,8 +237,8 @@ def _has_numeric_heavy_side(left: list[str], right: list[str]) -> bool:
 
 
 def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
-    lf_rows = [lr for r in band if (lr := [f for f in r if f.x1 <= mid])]
-    rf_rows = [rr for r in band if (rr := [f for f in r if f.x0 >= mid])]
+    lf_rows = [lr for r in band if (lr := [f for f in r if (f.x0 + f.x1) * 0.5 <= mid])]
+    rf_rows = [rr for r in band if (rr := [f for f in r if (f.x0 + f.x1) * 0.5 > mid])]
     if len(lf_rows) < 4 or len(rf_rows) < 4:
         return False
     lfc = sorted(len(lr) for lr in lf_rows)

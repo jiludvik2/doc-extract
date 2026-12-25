@@ -1423,3 +1423,70 @@ def test_pdf_vlm_microscope_layout_helpers() -> None:
     assert (time.perf_counter() - t1) < 0.50
     assert len(out_big) == 1000
     assert all(len(r) == 4 for r in out_big)
+
+    # Narrow fragment sitting on KV split_x must never be duplicated across columns.
+    kv_rows = [
+        [
+            lay.TextFrag("Key A:", 72.0, 740.0, 120.0, 750.0),
+            lay.TextFrag("Val A", 300.0, 740.0, 340.0, 750.0),
+        ],
+        [
+            lay.TextFrag("Key B:", 72.0, 720.0, 120.0, 730.0),
+            lay.TextFrag("Val B", 300.0, 720.0, 340.0, 730.0),
+        ],
+        [
+            lay.TextFrag("Key C:", 72.0, 700.0, 120.0, 710.0),
+            lay.TextFrag("Val C", 300.0, 700.0, 340.0, 710.0),
+        ],
+        [
+            lay.TextFrag("-", 298.5, 658.0, 301.5, 668.0),
+            lay.TextFrag("after", 310.0, 658.0, 350.0, 668.0),
+        ],
+    ]
+    coalesced_kv = lay.coalesce_wrapped_kv_rows(kv_rows)
+    flat_tokens = [tok for r in coalesced_kv for f in r for tok in f.text.split()]
+    assert flat_tokens.count("-") == 1
+
+    # Single dense row of 2,000 slightly staggered fragments stays fast (no O(N^2) scan).
+    staggered_row = [
+        lay.TextFrag(
+            f"t{i}",
+            i * 10.0,
+            500.0 + (2.0 if i == 0 else 0.0) + (0.2 if i % 2 else 0.0),
+            i * 10.0 + 6.0,
+            508.0 + (2.0 if i == 0 else 0.0) + (0.2 if i % 2 else 0.0),
+        )
+        for i in range(2000)
+    ]
+    t2 = time.perf_counter()
+    grouped_stagger = lay.group_rows(staggered_row)
+    assert (time.perf_counter() - t2) < 0.25
+    assert sum(len(r) for r in grouped_stagger) == 2000
+
+    # Zero-width fragment sitting exactly on a prose gutter midpoint is not duplicated.
+    zw_band = [
+        [
+            lay.TextFrag(
+                "Left column prose line words one",
+                72.0,
+                700.0 - i * 12.0,
+                200.0,
+                709.0 - i * 12.0,
+            ),
+            *(
+                [lay.TextFrag("|", 250.0, 700.0 - i * 12.0, 250.0, 709.0 - i * 12.0)]
+                if i == 0
+                else []
+            ),
+            lay.TextFrag(
+                "Right column prose line words one",
+                300.0,
+                700.0 - i * 12.0,
+                440.0,
+                709.0 - i * 12.0,
+            ),
+        ]
+        for i in range(5)
+    ]
+    zw_out = lay.split_prose_column_bands(zw_band)
+    assert sum(1 for r in zw_out for f in r if f.text == "|") == 1

@@ -73,22 +73,47 @@ def _frag_box(f: TextFrag) -> Box:
     return (f.x0, f.y0, f.x1, f.y1)
 
 
+class _RowSpanIndex:
+    """Disjoint sorted x-intervals for O(log K) horizontal overlap checks inside a row."""
+
+    __slots__ = ("x0s", "x1s")
+
+    def __init__(self) -> None:
+        self.x0s: list[float] = []
+        self.x1s: list[float] = []
+
+    def add(self, q0: float, q1: float) -> None:
+        lo, hi = q0, q1
+        i = bisect.bisect_left(self.x0s, lo)
+        if i > 0 and self.x1s[i - 1] >= lo:
+            i -= 1
+        j = i
+        while j < len(self.x0s) and self.x0s[j] <= hi:
+            lo = min(lo, self.x0s[j])
+            hi = max(hi, self.x1s[j])
+            j += 1
+        self.x0s[i:j] = [lo]
+        self.x1s[i:j] = [hi]
+
+    def has_overlap(self, q0: float, q1: float, min_ov: float) -> bool:
+        i = bisect.bisect_right(self.x0s, q1 - min_ov)
+        return i > 0 and (min(q1, self.x1s[i - 1]) - max(q0, self.x0s[i - 1])) > min_ov
+
+
 def _same_row(
     frag: TextFrag,
-    cur: list[TextFrag],
+    spans: _RowSpanIndex,
     cur_mid_y: float,
     anchor: tuple[float, float],
 ) -> bool:
     anchor_y0, anchor_y1 = anchor
     f_mid_y = (frag.y0 + frag.y1) * 0.5
     base_match = abs(f_mid_y - cur_mid_y) <= 2.5 or abs(frag.y0 - anchor_y0) <= 2.0
-    if base_match:
-        distinct_overlap = abs(f_mid_y - cur_mid_y) > 1.5 and any(
-            min(frag.x1, e.x1) - max(frag.x0, e.x0) > 2.0 for e in cur
-        )
-        if not distinct_overlap:
-            return True
-    if any(frag.x1 > e.x0 + 1.0 and frag.x0 < e.x1 - 1.0 for e in cur):
+    if base_match and not (
+        abs(f_mid_y - cur_mid_y) > 1.5 and spans.has_overlap(frag.x0, frag.x1, 2.0)
+    ):
+        return True
+    if spans.has_overlap(frag.x0, frag.x1, -1.0):
         return False
     ov = min(frag.y1, anchor_y1) - max(frag.y0, anchor_y0)
     min_h = min(max(frag.y1 - frag.y0, 0.5), max(anchor_y1 - anchor_y0, 0.5))
@@ -101,16 +126,19 @@ def group_rows(frags: list[TextFrag]) -> list[list[TextFrag]]:
     ordered = sorted(frags, key=lambda f: (-((f.y0 + f.y1) * 0.5), f.x0))
     rows: list[list[TextFrag]] = []
     cur: list[TextFrag] = []
+    spans = _RowSpanIndex()
     cur_mid_y = 0.0
     anchor = (0.0, 0.0)
     for frag in ordered:
-        if cur and not _same_row(frag, cur, cur_mid_y, anchor):
+        if cur and not _same_row(frag, spans, cur_mid_y, anchor):
             rows.append(sorted(cur, key=lambda f: f.x0))
             cur = []
+            spans = _RowSpanIndex()
         if not cur:
             cur_mid_y = (frag.y0 + frag.y1) * 0.5
             anchor = (frag.y0, frag.y1)
         cur.append(frag)
+        spans.add(frag.x0, frag.x1)
     if cur:
         rows.append(sorted(cur, key=lambda f: f.x0))
     return rows
@@ -210,8 +238,12 @@ def _partition_gutter_bands(
         if not band:
             return
         if _is_gutter_band(band, mid):
-            left_rows = [lr for r in band if (lr := [f for f in r if f.x1 <= mid])]
-            right_rows = [rr for r in band if (rr := [f for f in r if f.x0 >= mid])]
+            left_rows = [
+                lr for r in band if (lr := [f for f in r if (f.x0 + f.x1) * 0.5 <= mid])
+            ]
+            right_rows = [
+                rr for r in band if (rr := [f for f in r if (f.x0 + f.x1) * 0.5 > mid])
+            ]
             out.extend(_split_prose_bands_recursive(left_rows, depth + 1))
             out.extend(_split_prose_bands_recursive(right_rows, depth + 1))
         else:
@@ -515,8 +547,8 @@ def coalesce_wrapped_kv_rows(rows: list[list[TextFrag]]) -> list[list[TextFrag]]
                 active = None
             out.append(row)
             continue
-        left = [f for f in row if f.x1 <= split_x + 2.0]
-        right = [f for f in row if f.x0 >= split_x - 2.0]
+        left = [f for f in row if (f.x0 + f.x1) * 0.5 <= split_x]
+        right = [f for f in row if (f.x0 + f.x1) * 0.5 > split_x]
         if active is not None and _fold_kv_row(active, left, right):
             continue
         if active is not None:

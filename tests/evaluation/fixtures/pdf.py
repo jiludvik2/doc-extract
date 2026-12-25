@@ -835,10 +835,10 @@ def pdf_list_markers_justified_and_bare_heading() -> bytes:
         b"1 0 0 1 72 696 Tm (4.1) Tj 1 0 0 1 102 696 Tm (Subject to Dealing Restrictions the Committee may grant awards.) Tj "
         b"1 0 0 1 72 676 Tm ((a)) Tj 1 0 0 1 102 676 Tm (whether the Award is a Share Award or Option) Tj "
         b"1 0 0 1 72 652 Tm (-) Tj 1 0 0 1 92 652 Tm (Renewable energy projects such as solar generation.) Tj "
-        b"1 0 0 1 72 630 Tm (Rehabilitation) Tj 1 0 0 1 170 630 Tm (of) Tj 1 0 0 1 220 630 Tm (transmission) Tj 1 0 0 1 320 630 Tm (networks) Tj "
-        b"1 0 0 1 72 614 Tm (Modernisation) Tj 1 0 0 1 165 614 Tm (of) Tj 1 0 0 1 210 614 Tm (industrial) Tj 1 0 0 1 305 614 Tm (facilities) Tj "
-        b"1 0 0 1 72 598 Tm (Construction) Tj 1 0 0 1 160 598 Tm (of) Tj 1 0 0 1 215 598 Tm (renewable) Tj 1 0 0 1 318 598 Tm (stations) Tj "
-        b"1 0 0 1 72 582 Tm (Upgrading) Tj 1 0 0 1 155 582 Tm (of) Tj 1 0 0 1 218 582 Tm (storage) Tj 1 0 0 1 320 582 Tm (capacity) Tj "
+        b"1 0 0 1 72 630 Tm (Rehabilitation) Tj 1 0 0 1 170 630 Tm (of) Tj 1 0 0 1 220 630 Tm (transmission) Tj 1 0 0 1 324.9 630 Tm (networks) Tj "
+        b"1 0 0 1 72 614 Tm (Modernisation) Tj 1 0 0 1 165 614 Tm (of) Tj 1 0 0 1 210 614 Tm (industrial) Tj 1 0 0 1 328.4 614 Tm (facilities) Tj "
+        b"1 0 0 1 72 598 Tm (Construction) Tj 1 0 0 1 160 598 Tm (of) Tj 1 0 0 1 215 598 Tm (renewable) Tj 1 0 0 1 329.6 598 Tm (stations) Tj "
+        b"1 0 0 1 72 582 Tm (Upgrading) Tj 1 0 0 1 155 582 Tm (of) Tj 1 0 0 1 218 582 Tm (storage) Tj 1 0 0 1 327.4 582 Tm (capacity) Tj "
         b"ET"
     )
     return build_pdf(

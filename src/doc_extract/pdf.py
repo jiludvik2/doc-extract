@@ -1370,7 +1370,7 @@ def _append_frag(
         )
 
 
-def _upright_y_jump(b1: _Box, b2: _Box) -> bool:
+def _axis_y_jump(b1: _Box, b2: _Box) -> bool:
     if max(b1[1], b2[1]) < min(b1[3], b2[3]):
         return False
     max_h = max(b1[3] - b1[1], b2[3] - b2[1], 0.0)
@@ -1398,8 +1398,9 @@ def _extract_line_row(
             b1, b2 = read_box(base_off + sp - 1), read_box(base_off + nxt)
             ub1 = _rotate_box_upright(b1, rot)
             ub2 = _rotate_box_upright(b2, rot)
+            # Require jump on both raw and upright axes so rotated /Rotate 270 lines stay intact.
             if _wide_raw_gap(b1, b2) or (
-                _upright_y_jump(b1, b2) and _upright_y_jump(ub1, ub2)
+                _axis_y_jump(b1, b2) and _axis_y_jump(ub1, ub2)
             ):
                 _append_frag(frags, line[cstart:sp], rbox, b1, rot)
                 cstart, rbox = nxt, b2

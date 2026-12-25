@@ -24,6 +24,7 @@ from doc_extract._pdf import (
     geom as _pdf_geom,
     layout as _pdf_layout,
     tables as _pdf_tables,
+    triage as _pdf_triage,
 )
 from doc_extract._security.error import SecurityError, SecurityErrorCode
 from doc_extract._security.fs import open_regular_source
@@ -32,6 +33,7 @@ _PageRules = _pdf_tables.PageRules
 _TextFrag = _pdf_layout.TextFrag
 _axis_y_jump = _pdf_geom.axis_y_jump
 _coalesce_wrapped_kv_rows = _pdf_layout.coalesce_wrapped_kv_rows
+_detect_broken_text_encoding = _pdf_triage.detect_broken_text_encoding
 _detect_page_angles = _pdf_geom.detect_page_angles
 _extract_page_rules = _pdf_geom.extract_page_rules
 _filter_offpage_rows = _pdf_geom.filter_offpage_rows
@@ -43,6 +45,7 @@ _merge_boxes = _pdf_layout.merge_boxes
 _merge_list_markers = _pdf_layout.merge_list_markers
 _merge_tight_inline_frags = _pdf_layout.merge_tight_inline_frags
 _merge_unaligned_prose_gaps = _pdf_layout.merge_unaligned_prose_gaps
+_page_has_unmapped_identity_font = _pdf_triage.page_has_unmapped_identity_font
 _reconstruct_tables = _pdf_tables.reconstruct_tables
 _rotate_box_upright = _pdf_geom.rotate_box_upright
 _snap_cardinal_angle = _pdf_geom.snap_cardinal_angle
@@ -72,6 +75,7 @@ PdfGapCode: TypeAlias = Literal[
     "strikeout_annotation",
     "cropbox_clipping",
     "embedded_document_not_expanded",
+    "broken_text_encoding",
     "empty_static",
 ]
 
@@ -296,6 +300,7 @@ class _PdfScanState:
     mediaboxes_by_page: dict[int, _Box] = field(default_factory=dict)
     raster_ratio_by_page: dict[int, float] = field(default_factory=dict)
     image_dom_by_page: dict[int, bool] = field(default_factory=dict)
+    unmapped_font_pages: set[int] = field(default_factory=set)
     gaps: list[PdfGap] = field(default_factory=list)
     gap_keys: set[tuple[PdfGapCode, str | None, str]] = field(default_factory=set)
 
@@ -1220,9 +1225,15 @@ def _classify_page_rasters(
     is_dom, loc = cov >= 0.50, f"page:{pno}"
     if is_dom:
         _add_gap(scan, "image_dominated", "Page raster coverage >= 50%", location=loc)
-    elif inline_hits > 0:
+    elif inline_hits > 0 or cov >= 0.012:
         msg = "Page contains non-spacer inline raster image(s)"
-        _add_gap(scan, "inline_raster_omission", msg, location=loc, count=inline_hits)
+        _add_gap(
+            scan,
+            "inline_raster_omission",
+            msg,
+            location=loc,
+            count=inline_hits or len(non_spacers),
+        )
     return cov, is_dom
 
 
@@ -1239,6 +1250,8 @@ def _scan_pdf_pages(
             cbox = mbox
         scan.mediaboxes_by_page[pno], scan.cropboxes_by_page[pno] = mbox, cbox
         crop_area = max((cbox[2] - cbox[0]) * (cbox[3] - cbox[1]), 1.0)
+        if _page_has_unmapped_identity_font(page):
+            scan.unmapped_font_pages.add(pno)
         if strikes := _page_strikeout_boxes(page):
             scan.strikeouts_by_page[pno] = strikes
         xobjs = _resource_xobjects(page)
@@ -1539,6 +1552,11 @@ def _extract_page_rows(
             else frozenset()
         )
         raw_str = str(tp.get_text_range(0, n_chars) or "")
+        enc_reason = _detect_broken_text_encoding(
+            raw_str, has_unmapped_font=(pno in scan.unmapped_font_pages)
+        )
+        if enc_reason is not None:
+            _add_gap(scan, "broken_text_encoding", enc_reason, location=f"page:{pno}")
         has_crop = False
         if cbox != mbox:
             bounded = str(

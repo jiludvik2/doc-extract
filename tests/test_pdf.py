@@ -1729,9 +1729,11 @@ def test_pdf_wave2_table_grid_orientation_triage_and_cli_json() -> None:
 
 def test_pdf_wave2_review_regressions(monkeypatch: pytest.MonkeyPatch) -> None:
     """Cover Wave 2 pinned-head review fixes: floor_idx, sweep-line clustering, angle index, and margin origin."""
-    import ctypes
     import math
     import time
+    from collections.abc import Callable
+
+    import pypdfium2
 
     from doc_extract import pdf as pdf_mod
     from doc_extract._pdf import layout as lay, tables as tbl
@@ -1835,26 +1837,16 @@ def test_pdf_wave2_review_regressions(monkeypatch: pytest.MonkeyPatch) -> None:
     def _fake_get_unicode(_raw: object, idx: int) -> int:
         return glyphs[idx][0]
 
-    def _fake_get_box(
-        _raw: object,
-        idx: int,
-        left: object,
-        bottom: object,
-        right: object,
-        top: object,
-    ) -> int:
-        x0, y0, x1, y1 = glyphs[idx][1]
-        for ref, val in ((left, x0), (bottom, y0), (right, x1), (top, y1)):
-            ctypes.cast(ref, ctypes.POINTER(ctypes.c_double)).contents.value = val  # type: ignore[arg-type]
-        return 1
+    def _fake_make_charbox_reader(
+        _tp: object,
+    ) -> Callable[[int], tuple[float, float, float, float]]:
+        return lambda idx: glyphs[idx][1]
 
     def _fake_get_angle(_raw: object, idx: int) -> float:
         return glyphs[idx][2]
 
-    import pypdfium2
-
+    monkeypatch.setattr(pdf_mod, "_make_charbox_reader", _fake_make_charbox_reader)
     monkeypatch.setattr(pypdfium2.raw, "FPDFText_GetUnicode", _fake_get_unicode)
-    monkeypatch.setattr(pypdfium2.raw, "FPDFText_GetCharBox", _fake_get_box)
     monkeypatch.setattr(pypdfium2.raw, "FPDFText_GetCharAngle", _fake_get_angle)
     frags, ortho, _, _ = pdf_mod._chars_to_frags(
         _FakeTextPage(),

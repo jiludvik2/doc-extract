@@ -1086,7 +1086,6 @@ def _handle_cfemail(
             "obfuscated_contact",
             "Substantive Cloudflare data-cfemail span retained without synthetic placeholder",
         )
-    _buf_append_text(buf, node.tail)
 
 
 def _is_open_template(attrs: dict[str, str]) -> bool:
@@ -1110,11 +1109,12 @@ def _render_template_node(
     ctx: _RenderContext,
 ) -> None:
     if _is_open_template(attrs):
-        _buf_append_text(buf, node.text)
+        if not ctx.vis.is_hidden:
+            _buf_append_text(buf, node.text)
         for child in node:
             _render_element(child, buf, ctx)
-        _buf_break_line(buf)
-        _buf_append_text(buf, node.tail)
+        if not ctx.vis.is_hidden:
+            _buf_break_line(buf)
         return
     tid = attrs.get("id", "")
     srm = attrs.get("shadowrootmode", "").lower()
@@ -1132,7 +1132,6 @@ def _render_template_node(
             "Closed shadow or inert template content was excluded",
             location=tid or None,
         )
-    _buf_append_text(buf, node.tail)
 
 
 def _render_table_row(
@@ -1146,7 +1145,6 @@ def _render_table_row(
         else:
             _render_element(child, buf, cell_ctx)
     _buf_append_table_row(buf, cells, sep=ctx.table_sep)
-    _buf_append_text(buf, tr_el.tail)
 
 
 def _append_continuations(
@@ -1253,7 +1251,6 @@ def _render_md_anchor(
         _buf_append_text(buf, f"[{safe_label}]({href})")
     elif label:
         _buf_append_text(buf, label)
-    _buf_append_text(buf, node.tail)
 
 
 def _append_visible_tail(
@@ -1287,6 +1284,7 @@ def _render_element(
     attrs = _attrs_dict(node) if tag != "#comment" else {}
     if tag == "template":
         _render_template_node(node, attrs, buf, ctx)
+        _append_visible_tail(buf, node, ctx)
         return
     el_ctx = _resolve_render_ctx(node, tag, attrs, buf, ctx)
     if el_ctx is None:
@@ -1294,15 +1292,13 @@ def _render_element(
     if "__cf_email__" in attrs.get("class", "") or "data-cfemail" in attrs:
         if not el_ctx.vis.is_hidden:
             _handle_cfemail(node, attrs, buf, el_ctx)
-        else:
-            _append_visible_tail(buf, node, ctx)
     elif tag == "a" and el_ctx.include_md_links and not el_ctx.vis.is_hidden:
         _render_md_anchor(node, attrs, buf, el_ctx)
     elif tag == "tr" and not el_ctx.in_table_cell:
         _render_table_row(node, buf, el_ctx)
     else:
         _render_standard_element(node, tag, attrs, buf, el_ctx)
-        _append_visible_tail(buf, node, ctx)
+    _append_visible_tail(buf, node, ctx)
 
 
 def _node_visibility(
@@ -1345,7 +1341,8 @@ def _extract_tables(
 ) -> tuple[tuple[tuple[str, ...], ...], ...]:
     tables: list[tuple[tuple[str, ...], ...]] = []
     for tbl in _find_matching(root, lambda n: _local_tag(n.tag) == "table"):
-        if not _is_subtree_visible(tbl, scan):
+        tbl_hard_hidden, _ = _node_visibility(tbl, scan)
+        if tbl_hard_hidden:
             continue
         rows: list[tuple[str, ...]] = []
         for tr in _find_matching(tbl, lambda n: _local_tag(n.tag) == "tr"):

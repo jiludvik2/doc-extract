@@ -751,3 +751,44 @@ def test_html_multi_article_peers_and_nested_span_chrome_safety() -> None:
     assert "One Two Three" in res_nested.primary_article
     assert "X Y Z" not in res_nested.primary_article
     assert "Long body paragraph content." in res_nested.primary_article
+
+
+def test_html_css_at_rule_eof_3d_transforms_and_inherited_tail_regressions() -> None:
+    # 1. Statement @-rules (@charset/@import) and unclosed EOF style blocks still apply hide rules
+    payload = (
+        b"<!doctype html><html><head>"
+        b'<style>@charset "UTF-8"; @import url("x.css"); .secret { display: none; }</style>'
+        b"<style>.unclosed { display: none</style>"
+        b"</head><body>"
+        b"<p>VISIBLE_BASE</p>"
+        b'<div class="secret">LEAKED_AFTER_AT_CHARSET</div>'
+        b'<div class="unclosed">LEAKED_UNCLOSED</div>'
+        b'<div style="transform:scale3d(0,1,1)">HIDDEN_SCALE3D</div>'
+        b'<div style="opacity:0;transform:translate3d(0,14px,0)">FRAMER_3D_CONTENT</div>'
+        b'<div style="visibility:hidden">'
+        b'<a href="https://example.com" style="visibility:visible">VIS_LINK</a>HIDDEN_AFTER_LINK'
+        b"<template>inert</template>HIDDEN_AFTER_TEMPLATE"
+        b'<template shadowrootmode="open">HIDDEN_OPEN_SHADOW</template>'
+        b'<span data-cfemail="006140622e636f6d" style="visibility:visible">x</span>HIDDEN_CF_TAIL'
+        b"</div>"
+        b'<table style="visibility:hidden"><tr style="visibility:visible"><td>VIS_CELL</td></tr>HIDDEN_AFTER_TR</table>'
+        b"</body></html>"
+    )
+    res = extract_html(payload, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res, HtmlDocument)
+    for view in (res.plain_reading_order, res.markdown or ""):
+        assert "VISIBLE_BASE" in view
+        assert "FRAMER_3D_CONTENT" in view
+        assert "VIS_LINK" in view
+        assert "VIS_CELL" in view
+        for leaked in (
+            "LEAKED_AFTER_AT_CHARSET",
+            "LEAKED_UNCLOSED",
+            "HIDDEN_SCALE3D",
+            "HIDDEN_AFTER_LINK",
+            "HIDDEN_AFTER_TEMPLATE",
+            "HIDDEN_OPEN_SHADOW",
+            "HIDDEN_CF_TAIL",
+            "HIDDEN_AFTER_TR",
+        ):
+            assert leaked not in view, f"Unexpected leak {leaked!r} in {view!r}"

@@ -61,10 +61,11 @@ _CLIP_RECT_ZERO_RE = re.compile(
 _CLIP_INSET_HIDE_RE = re.compile(r"^inset\(\s*(?:5[0-9]|[6-9]\d|100)%")
 _RGBA_ALPHA_ZERO_RE = re.compile(r"^(?:rgba|hsla)\([^)]*[,/]\s*0+(?:\.0+)?%?\s*\)$")
 _SCALE_ZERO_RE = re.compile(
-    r"\bscale(?:[xy3d])?\(\s*(?:0+(?:\.0+)?(?:\s*,[^)]*)?|[^,)]*,\s*0+(?:\.0+)?)\s*\)"
+    r"\bscale(?:[xy]|3d)?\(\s*(?:0+(?:\.0+)?(?:\s*,[^)]*)?|[^,)]*,\s*0+(?:\.0+)?(?:\s*,[^)]*)?)\s*\)"
 )
-_TRANSLATE_ANIM_RE = re.compile(r"\btranslate(?:[xyz3d])?\(", re.IGNORECASE)
+_TRANSLATE_ANIM_RE = re.compile(r"\btranslate(?:[xyz]|3d)?\(", re.IGNORECASE)
 _BRACE_OR_QUOTE_RE = re.compile(r"""[{}"']""")
+_AT_END_RE = re.compile(r"""[;{"']""")
 
 
 @dataclass(slots=True)
@@ -423,13 +424,14 @@ def is_hard_hidden_decls(decls: dict[str, str]) -> bool:
 def _apply_selector_rule(
     selector: str, decls: dict[str, str], rules: StylesheetHideRules
 ) -> None:
-    cls_m = _SIMPLE_CLASS_RE.match(selector)
-    id_m = _SIMPLE_ID_RE.match(selector) if cls_m is None else None
-    if cls_m is None and id_m is None:
+    if (cls_m := _SIMPLE_CLASS_RE.match(selector)) is not None:
+        name = cls_m.group(1)
+        disp_set, vis_set = rules.display_none_classes, rules.vis_hidden_classes
+    elif (id_m := _SIMPLE_ID_RE.match(selector)) is not None:
+        name = id_m.group(1)
+        disp_set, vis_set = rules.display_none_ids, rules.vis_hidden_ids
+    else:
         return
-    name = cls_m.group(1) if cls_m is not None else id_m.group(1)  # type: ignore[union-attr]
-    disp_set = rules.display_none_classes if cls_m else rules.display_none_ids
-    vis_set = rules.vis_hidden_classes if cls_m else rules.vis_hidden_ids
     if "display" in decls:
         if decls["display"] == "none":
             disp_set.add(name)
@@ -461,21 +463,42 @@ def _find_matching_brace(text: str, open_idx: int) -> int:
     return len(text)
 
 
+def _skip_at_rule(text: str, start_idx: int) -> int:
+    quote: str | None = None
+    for match in _AT_END_RE.finditer(text, start_idx + 1):
+        ch = match.group(0)
+        if quote is not None:
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+        elif ch == ";":
+            return match.end()
+        else:
+            return _find_matching_brace(text, match.start())
+    return len(text)
+
+
 def parse_stylesheet_rules(css_text: str, rules: StylesheetHideRules) -> None:
     """Collect unconditional top-level class/ID hide rules, skipping @-rules."""
     cleaned = strip_css_comments(css_text)
     pos = 0
     length = len(cleaned)
     while pos < length:
+        while pos < length and cleaned[pos].isspace():
+            pos += 1
+        if pos >= length:
+            break
+        if cleaned[pos] == "@":
+            pos = _skip_at_rule(cleaned, pos)
+            continue
         brace = cleaned.find("{", pos)
         if brace == -1:
             break
         prelude = cleaned[pos:brace].strip()
         end = _find_matching_brace(cleaned, brace)
-        if prelude.startswith("@"):
-            pos = end
-            continue
-        decls = parse_inline_declarations(cleaned[brace + 1 : max(brace + 1, end - 1)])
+        body_end = end - 1 if (end > brace + 1 and cleaned[end - 1] == "}") else end
+        decls = parse_inline_declarations(cleaned[brace + 1 : body_end])
         if decls:
             for sel in prelude.split(","):
                 _apply_selector_rule(sel.strip(), decls, rules)

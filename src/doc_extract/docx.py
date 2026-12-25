@@ -278,11 +278,23 @@ def _split_tag(tag: object) -> tuple[str, str]:
     return ("", tag)
 
 
+def _has_mc_text(branch: etree._Element) -> bool:
+    return any(
+        _split_tag(sub.tag)[1] == "t"
+        and sub.text is not None
+        and bool(sub.text.strip())
+        for sub in branch.iter()
+    )
+
+
 def _select_mc_branch(el: etree._Element) -> etree._Element | None:
     choice = next((c for c in el if _split_tag(c.tag) == (_MC_NS, "Choice")), None)
+    fallback = next((c for c in el if _split_tag(c.tag) == (_MC_NS, "Fallback")), None)
     if choice is not None:
-        return choice
-    return next((c for c in el if _split_tag(c.tag) == (_MC_NS, "Fallback")), None)
+        if _has_mc_text(choice) or fallback is None:
+            return choice
+        return fallback
+    return fallback
 
 
 def _get_rel_id(el: etree._Element) -> str | None:
@@ -504,6 +516,12 @@ def _record_suppressed_revision(local: str, state: _DocxPackageState) -> bool:
     return False
 
 
+_SKIP_PROP_TAGS = frozenset(
+    {"pPr", "rPr", "tblPr", "trPr", "tcPr", "sectPr", "tblGrid"}
+)
+_TABLE_WRAPPER_TAGS = frozenset({"ins", "moveTo", "sdt", "sdtContent"})
+
+
 def _collect_inline_text(el: etree._Element, state: _DocxPackageState) -> str:
     ns, local = _split_tag(el.tag)
     if ns == _MC_NS and local == "AlternateContent":
@@ -514,7 +532,11 @@ def _collect_inline_text(el: etree._Element, state: _DocxPackageState) -> str:
             else ""
         )
     if ns in _W_NS_SET:
-        if _record_suppressed_revision(local, state):
+        if (
+            _record_suppressed_revision(local, state)
+            or local in _SKIP_PROP_TAGS
+            or local.endswith(("PrChange", "GridChange"))
+        ):
             return ""
         if local in _INLINE_TOKEN_MAP:
             return _INLINE_TOKEN_MAP[local]
@@ -525,21 +547,40 @@ def _collect_inline_text(el: etree._Element, state: _DocxPackageState) -> str:
     return "".join(_collect_inline_text(c, state) for c in el)
 
 
+def _iter_table_children(
+    container: etree._Element,
+    target_local: str,
+    state: _DocxPackageState,
+) -> list[etree._Element]:
+    found: list[etree._Element] = []
+    for child in container:
+        ns, local = _split_tag(child.tag)
+        if ns == _MC_NS and local == "AlternateContent":
+            branch = _select_mc_branch(child)
+            if branch is not None:
+                found.extend(_iter_table_children(branch, target_local, state))
+            continue
+        if ns not in _W_NS_SET:
+            continue
+        if _record_suppressed_revision(local, state):
+            continue
+        if local == target_local:
+            found.append(child)
+        elif local in _TABLE_WRAPPER_TAGS:
+            found.extend(_iter_table_children(child, target_local, state))
+    return found
+
+
 def _render_nested_table_inline(
     tbl_el: etree._Element, state: _DocxPackageState
 ) -> str:
     row_texts: list[str] = []
-    for child in tbl_el:
-        ns, local = _split_tag(child.tag)
-        if ns not in _W_NS_SET or local != "tr":
-            continue
+    for tr in _iter_table_children(tbl_el, "tr", state):
         cell_texts: list[str] = []
-        for cell in child:
-            c_ns, c_local = _split_tag(cell.tag)
-            if c_ns in _W_NS_SET and c_local == "tc":
-                txt = _extract_cell_text(cell, state)
-                if txt:
-                    cell_texts.append(txt)
+        for cell in _iter_table_children(tr, "tc", state):
+            txt = _extract_cell_text(cell, state)
+            if txt:
+                cell_texts.append(txt)
         if cell_texts:
             row_texts.append(" | ".join(cell_texts))
     return "; ".join(row_texts)
@@ -561,6 +602,13 @@ def _extract_cell_text(tc_el: etree._Element, state: _DocxPackageState) -> str:
             other = " ".join(_collect_inline_text(child, state).split())
             if other:
                 segments.append(other)
+    txbx_flow = _SectionFlow()
+    _collect_txbx_paragraphs(tc_el, state, txbx_flow, skip_tables=True)
+    segments.extend(txbx_flow.paragraphs)
+    for tbl in txbx_flow.tables:
+        segments.extend(
+            row_txt for row in tbl if (row_txt := " | ".join(c for c in row if c))
+        )
     return " ".join(segments)
 
 
@@ -568,22 +616,11 @@ def _extract_table(
     tbl_el: etree._Element, state: _DocxPackageState
 ) -> tuple[tuple[str, ...], ...]:
     rows: list[tuple[str, ...]] = []
-    for child in tbl_el:
-        ns, local = _split_tag(child.tag)
-        if ns == _MC_NS and local == "AlternateContent":
-            branch = _select_mc_branch(child)
-            if branch is not None:
-                for sub in branch:
-                    if _split_tag(sub.tag)[1] == "tbl":
-                        rows.extend(_extract_table(sub, state))
-            continue
-        if ns not in _W_NS_SET or local != "tr":
-            continue
-        cells: list[str] = []
-        for tc in child:
-            tc_ns, tc_local = _split_tag(tc.tag)
-            if tc_ns in _W_NS_SET and tc_local == "tc":
-                cells.append(_extract_cell_text(tc, state))
+    for tr in _iter_table_children(tbl_el, "tr", state):
+        cells = [
+            _extract_cell_text(tc, state)
+            for tc in _iter_table_children(tr, "tc", state)
+        ]
         if cells:
             rows.append(tuple(cells))
     return tuple(rows)
@@ -620,9 +657,14 @@ def _extract_paragraph_style(p_el: etree._Element) -> tuple[int | None, bool]:
 
 
 def _collect_txbx_paragraphs(
-    el: etree._Element, state: _DocxPackageState, flow: _SectionFlow
+    el: etree._Element,
+    state: _DocxPackageState,
+    flow: _SectionFlow,
+    *,
+    skip_tables: bool = False,
 ) -> None:
-    stack: list[etree._Element] = [el]
+    stack: list[etree._Element] = list(reversed(list(el))) if skip_tables else [el]
+    skip_locals = ("del", "moveFrom", "tbl") if skip_tables else ("del", "moveFrom")
     while stack:
         node = stack.pop()
         ns, local = _split_tag(node.tag)
@@ -631,7 +673,7 @@ def _collect_txbx_paragraphs(
             if branch is not None:
                 stack.extend(reversed(list(branch)))
             continue
-        if ns in _W_NS_SET and local in ("del", "moveFrom"):
+        if ns in _W_NS_SET and local in skip_locals:
             continue
         if ns in _W_NS_SET and local == "txbxContent":
             _walk_block_container(node, state, flow)

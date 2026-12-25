@@ -715,6 +715,30 @@ def pdf_soft_hyphen_text_char() -> bytes:
     )
 
 
+def pdf_adversarial_mediabox_clipping_and_degenerate() -> bytes:
+    """Adversarial PDF: page 1 clips text outside /MediaBox [0 0 612 792]; page 2 recovers degenerate /MediaBox [0 0 0 0]."""
+    p1 = _stream_obj(
+        _text_block(
+            [
+                (72, 720, "CANARY_INSIDE_MEDIABOX"),
+                (800, 720, "SECRET_OUTSIDE_MEDIABOX"),
+            ]
+        )
+    )
+    p2 = _stream_obj(_text_block([(72, 720, "CANARY_ZERO_MEDIABOX")]))
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 6 0 R>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 0 0]/Resources<</Font<</F1 5 0 R>>>>/Contents 7 0 R>>",
+            _font_obj(),
+            p1,
+            p2,
+        ]
+    )
+
+
 PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_two_column_summary": pdf_two_column_summary,
     "pdf_split_table_multipage": pdf_split_table_multipage,
@@ -737,4 +761,5 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_kv_wrapped_and_stream_split": pdf_kv_wrapped_and_stream_split,
     "pdf_justified_prose_and_strikeout_punct": pdf_justified_prose_and_strikeout_punct,
     "pdf_soft_hyphen_text_char": pdf_soft_hyphen_text_char,
+    "pdf_adversarial_mediabox_clipping_and_degenerate": pdf_adversarial_mediabox_clipping_and_degenerate,
 }

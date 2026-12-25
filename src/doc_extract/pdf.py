@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import bisect
 import ctypes
 import hashlib
 import io
@@ -21,8 +20,16 @@ import pypdf.errors
 import pypdf.generic
 import pypdfium2
 
+from doc_extract import _pdf_layout
 from doc_extract._security.error import SecurityError, SecurityErrorCode
 from doc_extract._security.fs import open_regular_source
+
+_TextFrag = _pdf_layout.TextFrag
+_detect_prose_gutter = _pdf_layout.detect_prose_gutter
+_group_rows = _pdf_layout.group_rows
+_merge_boxes = _pdf_layout.merge_boxes
+_merge_unaligned_prose_gaps = _pdf_layout.merge_unaligned_prose_gaps
+_needs_kv_regroup = _pdf_layout.needs_kv_regroup
 
 SpanBasis: TypeAlias = Literal["utf8_bytes", "unicode_codepoints"]
 
@@ -209,15 +216,6 @@ class PdfDocument:
     text_spans: tuple[PdfSpan, ...]
     attachments: tuple[PdfAttachment, ...]
     gaps: tuple[PdfGap, ...]
-
-
-@dataclass(slots=True)
-class _TextFrag:
-    text: str
-    x0: float
-    y0: float
-    x1: float
-    y1: float
 
 
 @dataclass(slots=True)
@@ -1268,10 +1266,6 @@ def _make_charbox_reader(tp: pypdfium2.PdfTextPage) -> Callable[[int], _Box]:
     return _read
 
 
-def _merge_boxes(a: _Box, b: _Box) -> _Box:
-    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
-
-
 def _wide_raw_gap(b1: _Box, b2: _Box) -> bool:
     sep_x = max(b1[0], b2[0]) - min(b1[2], b2[2])
     sep_y = max(b1[1], b2[1]) - min(b1[3], b2[3])
@@ -1435,6 +1429,29 @@ def _extract_clipped_or_struck_rows(
     return _group_rows(frags), sum(len(f.text) for f in frags)
 
 
+def _filter_offpage_rows(
+    rows: list[list[_TextFrag]], cbox: _Box, rot: int
+) -> list[list[_TextFrag]]:
+    ux0, uy0, ux1, uy1 = _rotate_box_upright(cbox, rot)
+    if ux1 <= ux0 or uy1 <= uy0:
+        return rows
+    kept_rows: list[list[_TextFrag]] = []
+    for row in rows:
+        kept = [
+            f
+            for f in row
+            if not (
+                f.x1 < ux0 - 0.5
+                or f.x0 > ux1 + 0.5
+                or f.y1 < uy0 - 0.5
+                or f.y0 > uy1 + 0.5
+            )
+        ]
+        if kept:
+            kept_rows.append(kept)
+    return kept_rows
+
+
 def _extract_page_rows(
     page: pypdfium2.PdfPage, pno: int, scan: _PdfScanState
 ) -> tuple[list[list[_TextFrag]], int]:
@@ -1470,164 +1487,10 @@ def _extract_page_rows(
             if row := _extract_line_row(read_box, chunk, offset, rot):
                 rows.append(row)
             offset += len(chunk) + 1
+        rows = _filter_offpage_rows(rows, cbox, rot)
         return rows, sum(len(f.text) for r in rows for f in r)
     finally:
         tp.close()
-
-
-def _group_rows(frags: list[_TextFrag]) -> list[list[_TextFrag]]:
-    ordered = sorted(frags, key=lambda f: (-((f.y0 + f.y1) * 0.5), f.x0))
-    rows: list[list[_TextFrag]] = []
-    cur: list[_TextFrag] = []
-    cur_y, cur_y0 = 0.0, 0.0
-    for frag in ordered:
-        f_mid_y = (frag.y0 + frag.y1) * 0.5
-        if cur and abs(f_mid_y - cur_y) > 2.5 and abs(frag.y0 - cur_y0) > 2.0:
-            rows.append(sorted(cur, key=lambda f: f.x0))
-            cur, cur_y, cur_y0 = [frag], f_mid_y, frag.y0
-        else:
-            if not cur:
-                cur_y, cur_y0 = f_mid_y, frag.y0
-            cur.append(frag)
-    if cur:
-        rows.append(sorted(cur, key=lambda f: f.x0))
-    return rows
-
-
-def _is_gutter_candidate(
-    rows: list[list[_TextFrag]], all_frags: list[_TextFrag], mid: float
-) -> bool:
-    if any(f.x0 < mid < f.x1 for f in all_frags):
-        return False
-    left = [t for r in rows if (t := " ".join(f.text for f in r if f.x1 <= mid))]
-    right = [t for r in rows if (t := " ".join(f.text for f in r if f.x0 >= mid))]
-    if len(left) < 4 or len(right) < 4:
-        return False
-    if sum(1 for t in left if t.rstrip().endswith(":")) * 3 >= len(left):
-        return False
-    lwc, rwc = (
-        sorted(len(t.split()) for t in left),
-        sorted(len(t.split()) for t in right),
-    )
-    return lwc[len(lwc) // 2] >= 5 and rwc[len(rwc) // 2] >= 5
-
-
-def _detect_prose_gutter(rows: list[list[_TextFrag]]) -> float | None:
-    all_frags = [f for row in rows for f in row]
-    if len(all_frags) < 8:
-        return None
-    xs = sorted(
-        {round(f.x0, 1) for f in all_frags} | {round(f.x1, 1) for f in all_frags}
-    )
-    best_gap, best_mid = 0.0, 0.0
-    for a, b in itertools.pairwise(xs):
-        if (b - a) >= 20.0 and (b - a) > best_gap:
-            mid = (a + b) * 0.5
-            if _is_gutter_candidate(rows, all_frags, mid):
-                best_gap, best_mid = b - a, mid
-    return best_mid if best_gap >= 20.0 else None
-
-
-_RowEdges: TypeAlias = tuple[list[list[float]], list[list[float]], list[list[float]]]
-
-
-def _has_near(xs: list[float], x: float, min_n: int) -> bool:
-    return (bisect.bisect_right(xs, x + 1.0) - bisect.bisect_left(xs, x - 1.0)) >= min_n
-
-
-def _nbr_col_aligned(
-    rows: list[list[_TextFrag]],
-    nbr_xs: _RowEdges,
-    idx: int,
-    col_i: int,
-    prev: _TextFrag,
-) -> bool:
-    row, frag = rows[idx], rows[idx][col_i]
-    rx0, rx1, rix1 = nbr_xs
-    is_inner = col_i < len(row) - 1
-    is_num = (
-        len(row) == 2
-        and len(frag.text.split()) <= 3
-        and any(c.isdigit() for c in frag.text)
-    )
-    for n in (idx - 1, idx + 1):
-        if not (0 <= n < len(rows)) or len(rows[n]) < 2:
-            continue
-        r = rows[n]
-        if (
-            _has_near(rx0[n], frag.x0, 1)
-            or _has_near(rx1[n], prev.x1, 1)
-            or (is_inner and _has_near(rix1[n], frag.x1, 1))
-            or (
-                is_num
-                and len(r) == 2
-                and (r[1].x0 - r[0].x1) >= 22.0
-                and abs(r[1].x1 - frag.x1) <= 1.0
-                and abs(r[0].y0 - row[0].y0) <= 24.0
-                and not r[0].text.rstrip().endswith(":")
-            )
-        ):
-            return True
-    return False
-
-
-def _merge_unaligned_prose_gaps(rows: list[list[_TextFrag]]) -> list[list[_TextFrag]]:
-    rx0 = [sorted(f.x0 for f in r[1:]) if len(r) >= 2 else [] for r in rows]
-    rx1 = [sorted(f.x1 for f in r[:-1]) if len(r) >= 2 else [] for r in rows]
-    rix1 = [sorted(f.x1 for f in r[1:-1]) if len(r) >= 3 else [] for r in rows]
-    x0_xs, x1_xs, ix1_xs = (sorted(x for xs in g for x in xs) for g in (rx0, rx1, rix1))
-    nbr_xs: _RowEdges = (rx0, rx1, rix1)
-    out: list[list[_TextFrag]] = []
-    for idx, row in enumerate(rows):
-        if len(row) < 2:
-            out.append(row)
-            continue
-        merged, last_i = [row[0]], len(row) - 1
-        for col_i, frag in enumerate(row[1:], start=1):
-            prev = merged[-1]
-            if (
-                (frag.x0 - prev.x1) >= 22.0
-                or (len(row) == 2 and prev.text.rstrip().endswith(":"))
-                or _nbr_col_aligned(rows, nbr_xs, idx, col_i, prev)
-                or _has_near(x0_xs, frag.x0, 4)
-                or _has_near(x1_xs, prev.x1, 4)
-                or (col_i < last_i and _has_near(ix1_xs, frag.x1, 4))
-            ):
-                merged.append(frag)
-                continue
-            box = _merge_boxes(
-                (prev.x0, prev.y0, prev.x1, prev.y1),
-                (frag.x0, frag.y0, frag.x1, frag.y1),
-            )
-            merged[-1] = _TextFrag(f"{prev.text} {frag.text}", *box)
-        out.append(merged)
-    return out
-
-
-def _needs_kv_regroup(rows: list[list[_TextFrag]]) -> bool:
-    ys = [(r[0].y0 + r[0].y1) * 0.5 for r in rows]
-    for j in range(1, len(ys)):
-        if ys[j] <= ys[j - 1] + 10.0:
-            continue
-        k = j + 1
-        while k < len(rows) and ys[k] <= ys[k - 1] + 5.0 and ys[k] >= ys[j - 1] - 15.0:
-            k += 1
-        lo, hi = min(ys[j:k]) - 10.0, max(ys[j:k]) + 10.0
-        pre = [rows[i] for i in range(j) if lo <= ys[i] <= hi]
-        kv = sum(
-            1
-            for r in pre
-            if r[-1].text.rstrip().endswith(":")
-            and len(" ".join(f.text for f in r).split()) <= 10
-        )
-        if (
-            kv >= 3
-            and kv * 2 >= len(pre)
-            and max(f.x1 for r in pre for f in r)
-            <= min(f.x0 for r in rows[j:k] for f in r) + 2.0
-        ):
-            return True
-    return False
 
 
 def _layout_page_lines(

@@ -309,6 +309,67 @@ def xml_ustreasury_entity_bomb() -> bytes:
     )
 
 
+def zip_adversarial_nul_filename() -> bytes:
+    """Adversarial ZIP entry with embedded NUL byte in local/central filename."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zi = zipfile.ZipInfo("safeX.txt", date_time=FIXED_ZIP_TIME)
+        zf.writestr(zi, b"payload")
+    return buf.getvalue().replace(b"safeX.txt", b"safe\x00.txt")
+
+
+def zip_adversarial_nfc_nfd_collision() -> bytes:
+    """Adversarial ZIP archive with Unicode NFC vs NFD colliding member names."""
+    return build_zip_bytes(
+        [
+            ("caf\u00e9.txt", b"nfc-payload"),
+            ("cafe\u0301.txt", b"nfd-payload"),
+        ]
+    )
+
+
+def zip_adversarial_posix_fifo() -> bytes:
+    """Adversarial ZIP archive carrying a POSIX FIFO special-file entry mode."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zi = zipfile.ZipInfo("pipe.fifo", date_time=FIXED_ZIP_TIME)
+        zi.create_system = 3
+        zi.external_attr = (0o010644) << 16
+        zf.writestr(zi, b"")
+    return buf.getvalue()
+
+
+@cached_fixture
+def zip_adversarial_aggregate_ratio_bomb() -> bytes:
+    """Adversarial ZIP with 4 x 950 KiB entries evading per-member 1 MiB ratio floor."""
+    chunk = b"\x00" * (950 * 1024)
+    return build_zip_bytes([(f"part_{i}.bin", chunk) for i in range(4)])
+
+
+def zip_polyglot_stored_pdf() -> bytes:
+    """Adversarial ZIP storing uncompressed %PDF-1.4 payload within first 1024 bytes."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_STORED) as zf:
+        zi = zipfile.ZipInfo("note.pdf", date_time=FIXED_ZIP_TIME)
+        zf.writestr(zi, b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")
+    return buf.getvalue()
+
+
+def text_mentions_pdf_header() -> bytes:
+    """Adversarial plain UTF-8 prose quoting '%PDF-1.7' mid-line."""
+    return b"Format notes: header begins with %PDF-1.7\nCANARY_PROSE_OK\n"
+
+
+def xml_mixed_tail_comment_pdf_mention() -> bytes:
+    """Adversarial XML with 5 KiB leading comment, mixed-content el.tail, and %PDF-1.7 text."""
+    pad_comment = "<!-- " + ("C" * 5120) + " -->\n"
+    return (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        + pad_comment
+        + "<doc><p>Alpha <b>Beta</b> Gamma</p><note>See %PDF-1.7 spec</note></doc>\n"
+    ).encode("utf-8")
+
+
 ARCHIVE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "text_valid_utf8": text_valid_utf8,
     "text_invalid_utf8": text_invalid_utf8,
@@ -339,6 +400,13 @@ ARCHIVE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "xml_ustreasury_odata_atom_feed": xml_ustreasury_odata_atom_feed,
     "xml_ustreasury_empty_feed": xml_ustreasury_empty_feed,
     "xml_ustreasury_entity_bomb": xml_ustreasury_entity_bomb,
+    "zip_adversarial_nul_filename": zip_adversarial_nul_filename,
+    "zip_adversarial_nfc_nfd_collision": zip_adversarial_nfc_nfd_collision,
+    "zip_adversarial_posix_fifo": zip_adversarial_posix_fifo,
+    "zip_adversarial_aggregate_ratio_bomb": zip_adversarial_aggregate_ratio_bomb,
+    "zip_polyglot_stored_pdf": zip_polyglot_stored_pdf,
+    "text_mentions_pdf_header": text_mentions_pdf_header,
+    "xml_mixed_tail_comment_pdf_mention": xml_mixed_tail_comment_pdf_mention,
     "rar4_magic": rar4_magic,
     "rar5_magic": rar5_magic,
     "tar_archive": tar_archive,

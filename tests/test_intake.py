@@ -291,3 +291,11 @@ def test_sniff_xml_disambiguation_and_notice_regressions() -> None:
     assert sniff_format(utf32_html) == SniffResult(
         target_format="html", remaining_hint=None, hint_mismatch_notice=None
     )
+
+    # HTML with >4 KiB leading comment looks ahead past 4 KiB head buffer cleanly
+    long_comment_html = (
+        b"<!-- " + (b"C" * 5000) + b" --><html><body><p>ok</p></body></html>"
+    )
+    assert sniff_format(long_comment_html) == SniffResult(
+        target_format="html", remaining_hint=None, hint_mismatch_notice=None
+    )

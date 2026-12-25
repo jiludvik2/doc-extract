@@ -1287,10 +1287,12 @@ def _make_charbox_reader(tp: pypdfium2.PdfTextPage) -> Callable[[int], _Box]:
     return _read
 
 
-def _iter_pdfium_unicode_chars(tp: pypdfium2.PdfTextPage) -> list[tuple[str, _Box]]:
+def _iter_pdfium_unicode_chars(
+    tp: pypdfium2.PdfTextPage,
+) -> list[tuple[str, _Box, int]]:
     n, idx = int(tp.count_chars()), 0
     read_box = _make_charbox_reader(tp)
-    chars: list[tuple[str, _Box]] = []
+    chars: list[tuple[str, _Box, int]] = []
     while idx < n:
         code, box = (
             int(pypdfium2.raw.FPDFText_GetUnicode(tp.raw, idx)),
@@ -1300,11 +1302,11 @@ def _iter_pdfium_unicode_chars(tp: pypdfium2.PdfTextPage) -> list[tuple[str, _Bo
             low = int(pypdfium2.raw.FPDFText_GetUnicode(tp.raw, idx + 1))
             if 0xDC00 <= low <= 0xDFFF:
                 cp = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00)
-                chars.append((chr(cp), _merge_boxes(box, read_box(idx + 1))))
+                chars.append((chr(cp), _merge_boxes(box, read_box(idx + 1)), idx))
                 idx += 2
                 continue
         if 0 < code <= 0x10FFFF and not (0xD800 <= code <= 0xDFFF):
-            chars.append((chr(code), box))
+            chars.append((chr(code), box, idx))
         idx += 1
     return chars
 
@@ -1341,13 +1343,9 @@ def _chars_to_frags(
     raw = tp.raw
     get_ang = pypdfium2.raw.FPDFText_GetCharAngle
     struck, clipped = 0, 0
-    char_idx = 0
     last_ortho: int | None = None
-    for ch, raw_box in unicode_chars:
+    for ch, raw_box, cur_idx in unicode_chars:
         mx, my = (raw_box[0] + raw_box[2]) * 0.5, (raw_box[1] + raw_box[3]) * 0.5
-        step = 2 if ord(ch) > 0xFFFF else 1
-        cur_idx = char_idx
-        char_idx += step
         if mx < cx0 - 0.5 or mx > cx1 + 0.5 or my < cy0 - 0.5 or my > cy1 + 0.5:
             clipped += not ch.isspace()
             continue
@@ -1603,17 +1601,20 @@ def _layout_page_lines(
     pno: int,
     *,
     ortho_lines: list[str] | None = None,
-    page_width: float = 0.0,
+    x_bounds: tuple[float, float] = (0.0, 0.0),
     rules: _PageRules | None = None,
 ) -> tuple[list[list[str]], list[_TableCandidate], str]:
     if not rows and not ortho_lines:
         return [], [], ""
+    page_x0, page_width = x_bounds[0], x_bounds[1] - x_bounds[0]
     margin_tags: list[str] = []
     if rows:
         rows = _merge_tight_inline_frags(rows)
         rows = _split_prose_column_bands(rows)
         rows = _merge_unaligned_prose_gaps(rows)
-        rows, margin_tags = _isolate_right_margin_tags(rows, page_width=page_width)
+        rows, margin_tags = _isolate_right_margin_tags(
+            rows, page_width=page_width, page_x0=page_x0
+        )
         rows = _coalesce_wrapped_kv_rows(rows)
         rows = _merge_list_markers(rows)
         lines_cells = _reconstruct_tables(
@@ -1888,12 +1889,11 @@ def _extract_all_pages(
                     location=f"page:{pno}",
                 )
             ucbox = _rotate_box_upright(cbox, eff_rot)
-            page_w = ucbox[2] - ucbox[0]
             lines_cells, cands, plain = _layout_page_lines(
                 rows,
                 pno,
                 ortho_lines=ortho_lines,
-                page_width=page_w,
+                x_bounds=(ucbox[0], ucbox[2]),
                 rules=page_rules,
             )
             page_lines[pno] = lines_cells

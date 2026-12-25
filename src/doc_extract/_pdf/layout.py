@@ -783,12 +783,12 @@ def _count_margin_tag_rows(
 
 
 def isolate_right_margin_tags(
-    rows: list[list[TextFrag]], *, page_width: float
+    rows: list[list[TextFrag]], *, page_width: float, page_x0: float = 0.0
 ) -> tuple[list[list[TextFrag]], list[str]]:
     """Detach sparse far-right margin reference tags alongside wide wrapped prose lines."""
     if page_width <= 0.0 or len(rows) < 6:
         return rows, []
-    margin_x = page_width * 0.88
+    margin_x = page_x0 + page_width * 0.88
     tag_rows, prose_pairs = _count_margin_tag_rows(rows, margin_x)
     if (
         prose_pairs < 3

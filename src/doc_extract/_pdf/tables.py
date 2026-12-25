@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import bisect
+import heapq
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -278,48 +279,168 @@ def split_panel_spreads(
     return segments or [rows]
 
 
-def _hlines_connected_by_vlines(
-    y_upper: float,
-    y_lower: float,
-    x_lo: float,
-    x_hi: float,
-    vmerged: list[tuple[float, float, float]],
-) -> bool:
-    hits = 0
-    for vx, vy0, vy1 in vmerged:
-        if (
-            x_lo - 4.0 <= vx <= x_hi + 4.0
-            and vy0 <= y_lower + 10.0
-            and vy1 >= y_upper - 10.0
-        ):
-            hits += 1
-            if hits >= 2:
-                return True
-    return False
+@dataclass(slots=True)
+class _VLineSweep:
+    v_sorted: list[tuple[float, float, float]]
+    enter_order: list[int]
+    enter_ptr: int
+    exit_heap: list[tuple[float, int]]
+    active_xs: list[float]
+    active_ids: list[int]
+    active_set: set[int]
+    v_regs: list[list[int]]
+    v_reg_sets: list[set[int]]
+
+
+def _make_vline_sweep(vmerged: list[tuple[float, float, float]]) -> _VLineSweep:
+    v_sorted = sorted(vmerged)
+    n_v = len(v_sorted)
+    return _VLineSweep(
+        v_sorted=v_sorted,
+        enter_order=sorted(range(n_v), key=lambda i: -v_sorted[i][2]),
+        enter_ptr=0,
+        exit_heap=[],
+        active_xs=[],
+        active_ids=[],
+        active_set=set(),
+        v_regs=[[] for _ in range(n_v)],
+        v_reg_sets=[set() for _ in range(n_v)],
+    )
+
+
+def _advance_v_sweep(sweep: _VLineSweep, y: float) -> None:
+    v_sorted = sweep.v_sorted
+    enter_order = sweep.enter_order
+    n_v = len(enter_order)
+    while sweep.enter_ptr < n_v:
+        v_idx = enter_order[sweep.enter_ptr]
+        vx, vy0, vy1 = v_sorted[v_idx]
+        if vy1 + 10.0 < y:
+            break
+        sweep.enter_ptr += 1
+        if vy0 - 10.0 > y:
+            continue
+        pos = bisect.bisect_left(sweep.active_xs, vx)
+        sweep.active_xs.insert(pos, vx)
+        sweep.active_ids.insert(pos, v_idx)
+        sweep.active_set.add(v_idx)
+        heapq.heappush(sweep.exit_heap, (-vy0, v_idx))
+    while sweep.exit_heap and -sweep.exit_heap[0][0] - 10.0 > y:
+        _, v_idx = heapq.heappop(sweep.exit_heap)
+        vx = v_sorted[v_idx][0]
+        pos = bisect.bisect_left(sweep.active_xs, vx)
+        while pos < len(sweep.active_ids) and sweep.active_ids[pos] != v_idx:
+            pos += 1
+        if pos < len(sweep.active_ids):
+            sweep.active_xs.pop(pos)
+            sweep.active_ids.pop(pos)
+        sweep.active_set.discard(v_idx)
+        sweep.v_regs[v_idx].clear()
+        sweep.v_reg_sets[v_idx].clear()
+
+
+def _h_overlap_ok(sx0: float, sx1: float, rx0: float, rx1: float) -> bool:
+    ov = min(sx1, rx1) - max(sx0, rx0)
+    return ov >= 0.7 * min(sx1 - sx0, rx1 - rx0)
+
+
+def _find_matching_region(
+    sweep: _VLineSweep,
+    active_range: tuple[int, int],
+    x_span: tuple[float, float],
+    bounds: list[tuple[float, float]],
+) -> int | None:
+    lo, hi = active_range
+    sx0, sx1 = x_span
+    hits: dict[int, int] = {}
+    for pos in range(lo, hi):
+        for r_id in sweep.v_regs[sweep.active_ids[pos]]:
+            cnt = hits.get(r_id, 0) + 1
+            hits[r_id] = cnt
+            if cnt == 2:
+                rx0, rx1 = bounds[r_id]
+                if _h_overlap_ok(sx0, sx1, rx0, rx1):
+                    return r_id
+    return None
+
+
+def _register_region_vrange(
+    sweep: _VLineSweep, r_id: int, x_lo: float, x_hi: float
+) -> None:
+    lo = bisect.bisect_left(sweep.active_xs, x_lo - 4.0)
+    hi = bisect.bisect_right(sweep.active_xs, x_hi + 4.0)
+    for pos in range(lo, hi):
+        v_idx = sweep.active_ids[pos]
+        rset = sweep.v_reg_sets[v_idx]
+        if r_id not in rset:
+            rset.add(r_id)
+            sweep.v_regs[v_idx].append(r_id)
+
+
+def _register_region_updates(
+    sweep: _VLineSweep,
+    r_id: int,
+    old_bounds: tuple[float, float],
+    new_bounds: tuple[float, float],
+    old_epoch: int,
+) -> None:
+    old_rx0, old_rx1 = old_bounds
+    new_rx0, new_rx1 = new_bounds
+    if new_rx0 < old_rx0:
+        _register_region_vrange(sweep, r_id, new_rx0, old_rx0)
+    if new_rx1 > old_rx1:
+        _register_region_vrange(sweep, r_id, old_rx1, new_rx1)
+    lo = bisect.bisect_left(sweep.active_xs, new_rx0 - 4.0)
+    hi = bisect.bisect_right(sweep.active_xs, new_rx1 + 4.0)
+    if (sweep.enter_ptr - old_epoch) < (hi - lo):
+        v_sorted = sweep.v_sorted
+        for e_pos in range(old_epoch, sweep.enter_ptr):
+            v_idx = sweep.enter_order[e_pos]
+            if v_idx not in sweep.active_set:
+                continue
+            vx = v_sorted[v_idx][0]
+            if (
+                new_rx0 - 4.0 <= vx <= new_rx1 + 4.0
+                and r_id not in sweep.v_reg_sets[v_idx]
+            ):
+                sweep.v_reg_sets[v_idx].add(r_id)
+                sweep.v_regs[v_idx].append(r_id)
+    else:
+        _register_region_vrange(sweep, r_id, new_rx0, new_rx1)
 
 
 def _cluster_connected_hlines(
     long_h: list[tuple[float, float, float]],
     vmerged: list[tuple[float, float, float]],
 ) -> list[list[tuple[float, float, float]]]:
+    sweep = _make_vline_sweep(vmerged)
     regions: list[list[tuple[float, float, float]]] = []
+    bounds: list[tuple[float, float]] = []
+    reg_epoch: list[int] = []
     for seg in sorted(long_h, key=lambda s: -s[0]):
-        placed = False
-        for reg in regions:
-            rx0 = min(s[1] for s in reg)
-            rx1 = max(s[2] for s in reg)
-            ov = min(seg[2], rx1) - max(seg[1], rx0)
-            min_y = min(s[0] for s in reg)
-            if ov >= 0.7 * min(
-                seg[2] - seg[1], rx1 - rx0
-            ) and _hlines_connected_by_vlines(
-                min_y, seg[0], max(seg[1], rx0), min(seg[2], rx1), vmerged
-            ):
-                reg.append(seg)
-                placed = True
-                break
-        if not placed:
+        y, sx0, sx1 = seg
+        _advance_v_sweep(sweep, y)
+        lo = bisect.bisect_left(sweep.active_xs, sx0 - 4.0)
+        hi = bisect.bisect_right(sweep.active_xs, sx1 + 4.0)
+        if hi - lo < 2:
+            continue
+        match_id = _find_matching_region(sweep, (lo, hi), (sx0, sx1), bounds)
+        if match_id is not None:
+            regions[match_id].append(seg)
+            old_b = bounds[match_id]
+            new_b = (min(old_b[0], sx0), max(old_b[1], sx1))
+            bounds[match_id] = new_b
+            _register_region_updates(sweep, match_id, old_b, new_b, reg_epoch[match_id])
+            reg_epoch[match_id] = sweep.enter_ptr
+        else:
+            r_id = len(regions)
             regions.append([seg])
+            bounds.append((sx0, sx1))
+            reg_epoch.append(sweep.enter_ptr)
+            for pos in range(lo, hi):
+                v_idx = sweep.active_ids[pos]
+                sweep.v_reg_sets[v_idx].add(r_id)
+                sweep.v_regs[v_idx].append(r_id)
     return regions
 
 
@@ -367,11 +488,20 @@ def _detect_boxed_grids(rules: PageRules) -> list[_BoxGrid]:
 
 def _assign_boxed_table(rows: list[list[TextFrag]], grid: _BoxGrid) -> list[list[str]]:
     k = len(grid.x_walls) - 1
+    n_bands = len(grid.y_walls) - 1
+    asc_y = [-y for y in grid.y_walls]
+    bands: list[list[list[TextFrag]]] = [[] for _ in range(n_bands)]
+    for row in rows:
+        my = _row_mid_y(row)
+        idx = bisect.bisect_right(asc_y, -my) - 1
+        for b_idx in (idx - 1, idx, idx + 1):
+            if (
+                0 <= b_idx < n_bands
+                and grid.y_walls[b_idx + 1] - 2.0 <= my <= grid.y_walls[b_idx] + 2.0
+            ):
+                bands[b_idx].append(row)
     out: list[list[str]] = []
-    for b_idx in range(len(grid.y_walls) - 1):
-        y_top = grid.y_walls[b_idx] + 2.0
-        y_bot = grid.y_walls[b_idx + 1] - 2.0
-        band_rows = [r for r in rows if y_bot <= _row_mid_y(r) <= y_top]
+    for band_rows in bands:
         if not band_rows:
             continue
         cells: list[list[str]] = [[] for _ in range(k)]
@@ -788,13 +918,15 @@ def _find_header_start(
     rows: list[list[TextFrag]],
     run_start: int,
     tracks: list[tuple[float, float]],
+    *,
+    floor_idx: int = 0,
 ) -> int:
     grid_lo = tracks[0][0]
     hdr_start = run_start
     next_y1 = _row_bounds(rows[run_start])[3]
     for _ in range(5):
         cand_idx = hdr_start - 1
-        if cand_idx < 0 or not _is_header_candidate_row(
+        if cand_idx < floor_idx or not _is_header_candidate_row(
             rows[cand_idx], grid_lo, tracks, next_y1=next_y1
         ):
             break
@@ -808,6 +940,8 @@ def _reconstruct_unboxed_run(
     run_start: int,
     run_end: int,
     vlines_x: list[float],
+    *,
+    floor_idx: int = 0,
 ) -> tuple[int, list[list[str]]] | None:
     expanded = [expand_row_sub_frags(r) for r in rows[run_start:run_end]]
     body_rows = [er for er in expanded if _is_body_table_row(er)]
@@ -825,7 +959,7 @@ def _reconstruct_unboxed_run(
         or (len(tracks) == 2 and max(len(r) for r in rows[run_start:run_end]) >= 2)
     ):
         return None
-    hdr_start = _find_header_start(rows, run_start, tracks)
+    hdr_start = _find_header_start(rows, run_start, tracks, floor_idx=floor_idx)
     bounds = [(tracks[i][1] + tracks[i + 1][0]) * 0.5 for i in range(len(tracks) - 1)]
     full_slice = rows[hdr_start:run_end]
     grid_rows = [
@@ -861,11 +995,11 @@ def _is_subtable_header_break(row: list[TextFrag]) -> bool:
 
 
 def _collect_boxed_matches(
-    rows: list[list[TextFrag]], rules: PageRules
+    rows: list[list[TextFrag]], boxed_grids: list[_BoxGrid]
 ) -> tuple[dict[int, list[list[str]]], set[int]]:
     boxed_by_start: dict[int, list[list[str]]] = {}
     consumed: set[int] = set()
-    for grid in _detect_boxed_grids(rules):
+    for grid in boxed_grids:
         y_bot, y_top = grid.y_walls[-1] - 2.0, grid.y_walls[0] + 2.0
         x_lo, x_hi = grid.x_walls[0] - 6.0, grid.x_walls[-1] + 6.0
         matched_idx = [
@@ -912,21 +1046,28 @@ def _scan_table_run_end(
 
 
 def _reconstruct_segment_tables(
-    rows: list[list[TextFrag]], rules: PageRules
+    rows: list[list[TextFrag]],
+    rules: PageRules,
+    *,
+    boxed_grids: list[_BoxGrid] | None = None,
 ) -> list[list[str]]:
     if not rows:
         return []
-    boxed_by_start, consumed = _collect_boxed_matches(rows, rules)
+    grids = _detect_boxed_grids(rules) if boxed_grids is None else boxed_grids
+    boxed_by_start, consumed = _collect_boxed_matches(rows, grids)
     vlines_x = sorted({round(v[0], 1) for v in rules.vlines})
-    n, idx, out = len(rows), 0, []
+    n, idx, floor_idx = len(rows), 0, 0
+    out: list[list[str]] = []
     while idx < n:
         if idx in boxed_by_start:
             out.extend(boxed_by_start[idx])
             while idx < n and idx in consumed:
                 idx += 1
+            floor_idx = idx
             continue
         if idx in consumed:
             idx += 1
+            floor_idx = idx
             continue
         exp = expand_row_sub_frags(rows[idx])
         row_text = " ".join(f.text for f in rows[idx]).strip()
@@ -942,13 +1083,16 @@ def _reconstruct_segment_tables(
         run_end = run_limit
         while run_end > idx and len(expand_row_sub_frags(rows[run_end - 1])) < 2:
             run_end -= 1
-        rebuilt = _reconstruct_unboxed_run(rows, idx, run_end, vlines_x)
+        rebuilt = _reconstruct_unboxed_run(
+            rows, idx, run_end, vlines_x, floor_idx=floor_idx
+        )
         if rebuilt is not None:
             hdr_start, grid_rows = rebuilt
             if hdr_start < idx:
                 del out[-(idx - hdr_start) :]
             out.extend(grid_rows)
             idx = run_end
+            floor_idx = run_end
         else:
             out.extend([f.text for f in r] for r in rows[idx:run_limit])
             idx = run_limit
@@ -984,9 +1128,9 @@ def reconstruct_tables(
         return []
     boxed_grids = _detect_boxed_grids(rules)
     if boxed_grids and _rows_in_boxed_grid(rows, boxed_grids):
-        return _reconstruct_segment_tables(rows, rules)
+        return _reconstruct_segment_tables(rows, rules, boxed_grids=boxed_grids)
     panels = split_panel_spreads(rows, page_width=page_width)
     out: list[list[str]] = []
     for panel in panels:
-        out.extend(_reconstruct_segment_tables(panel, rules))
+        out.extend(_reconstruct_segment_tables(panel, rules, boxed_grids=boxed_grids))
     return out

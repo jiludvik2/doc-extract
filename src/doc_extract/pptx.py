@@ -150,6 +150,7 @@ class PptxSlide:
     notes: str | None
     charts: tuple[PptxChart, ...] = ()
     paired_icon_count: int = 0
+    comments: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -514,6 +515,18 @@ def _extract_graphic_frame_tables(
                 acc.tables.append(tbl)
 
 
+def _has_pptx_mc_content(branch: etree._Element) -> bool:
+    return any(
+        (
+            _split_tag(sub.tag)[1] == "t"
+            and sub.text is not None
+            and bool(sub.text.strip())
+        )
+        or _split_tag(sub.tag)[1] == "tbl"
+        for sub in branch.iter()
+    )
+
+
 def _walk_mc_branch(
     node: etree._Element,
     state: _PptxPackageState,
@@ -522,11 +535,13 @@ def _walk_mc_branch(
     is_slide: bool,
 ) -> None:
     choice = next((c for c in node if _split_tag(c.tag) == (_MC_NS, "Choice")), None)
-    branch = (
-        choice
-        if choice is not None
-        else next((c for c in node if _split_tag(c.tag) == (_MC_NS, "Fallback")), None)
+    fallback = next(
+        (c for c in node if _split_tag(c.tag) == (_MC_NS, "Fallback")), None
     )
+    if choice is not None and (_has_pptx_mc_content(choice) or fallback is None):
+        branch: etree._Element | None = choice
+    else:
+        branch = fallback
     if branch is not None:
         for sub in branch:
             _walk_sp_tree(sub, state, acc, is_slide=is_slide)
@@ -709,6 +724,42 @@ def _extract_masters(
     return tuple(masters)
 
 
+def _extract_slide_comments(comments_path: str, state: _PptxPackageState) -> list[str]:
+    raw = state.xml_by_fold.get(comments_path.casefold())
+    if raw is None:
+        return []
+    root = _parse_part_xml(raw, comments_path)
+    if isinstance(root, PptxFailure):
+        return []
+    out: list[str] = []
+    for el in root.iter():
+        if _split_tag(el.tag)[1] == "text" and el.text:
+            cleaned = " ".join(el.text.split())
+            if cleaned:
+                out.append(cleaned)
+    return out
+
+
+def _collect_slide_relations(
+    slide_path: str, state: _PptxPackageState
+) -> tuple[list[str], list[PptxChart], list[str]]:
+    notes_parts: list[str] = []
+    charts: list[PptxChart] = []
+    comments: list[str] = []
+    for rtype, target in _parse_rels(state, slide_path).values():
+        if rtype.endswith("/notesSlide"):
+            if ntxt := _extract_notes(target, state):
+                notes_parts.append(ntxt)
+        elif rtype.endswith("/chart"):
+            if (chart := _extract_chart(target, state)) is not None:
+                charts.append(chart)
+        elif rtype.endswith("/comments"):
+            comments.extend(_extract_slide_comments(target, state))
+        elif rtype.endswith("/diagramData"):
+            state.connector_or_diagram_count += 1
+    return notes_parts, charts, comments
+
+
 def _extract_single_slide(
     index: int,
     slide_path: str,
@@ -728,21 +779,7 @@ def _extract_single_slide(
     if sp_tree is not None:
         _walk_sp_tree(sp_tree, state, acc, is_slide=True)
 
-    notes_parts: list[str] = []
-    charts: list[PptxChart] = []
-    srels = _parse_rels(state, slide_path)
-    for rtype, target in srels.values():
-        if rtype.endswith("/notesSlide"):
-            ntxt = _extract_notes(target, state)
-            if ntxt:
-                notes_parts.append(ntxt)
-        elif rtype.endswith("/chart"):
-            chart = _extract_chart(target, state)
-            if chart is not None:
-                charts.append(chart)
-        elif rtype.endswith("/diagramData"):
-            state.connector_or_diagram_count += 1
-
+    notes_parts, charts, comments = _collect_slide_relations(slide_path, state)
     return PptxSlide(
         index=index,
         display_label=acc.display_label,
@@ -752,6 +789,7 @@ def _extract_single_slide(
         notes="\n".join(notes_parts) if notes_parts else None,
         charts=tuple(charts),
         paired_icon_count=acc.paired_icon_count,
+        comments=tuple(comments),
     )
 
 
@@ -782,6 +820,7 @@ def _slide_text_parts(slide: PptxSlide) -> list[str]:
             slide_parts.append(f"{sname}\t" + "\t".join(svals))
     if slide.notes:
         slide_parts.append(slide.notes)
+    slide_parts.extend(slide.comments)
     return slide_parts
 
 

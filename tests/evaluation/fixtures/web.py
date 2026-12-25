@@ -368,6 +368,80 @@ def html_deep_nested_spans_chrome_scale() -> bytes:
     )
 
 
+def html_adversarial_ixbrl_overflow_and_default_ns() -> bytes:
+    """Adversarial iXBRL: scale='9999999' Decimal overflow + prefixless default iXBRL namespace hidden leak."""
+    return (
+        b'<?xml version="1.0" encoding="utf-8"?>\n'
+        b'<html xmlns="http://www.w3.org/1999/xhtml" '
+        b'xmlns:ix="http://www.xbrl.org/2013/inlineXBRL" '
+        b'xmlns:qa="https://example.invalid/qa"><head><title>iXBRL Adversarial</title></head><body>'
+        b'<p>CANARY_SCALE_SAFE <ix:nonFraction name="qa:Big" contextRef="c" unitRef="u" '
+        b'scale="9999999">1</ix:nonFraction></p>'
+        b'<div xmlns="http://www.xbrl.org/2013/inlineXBRL">'
+        b'<hidden><nonNumeric name="qa:H" contextRef="c">HIDDEN_DEFAULT_IX_LEAK</nonNumeric></hidden>'
+        b'<p><nonNumeric name="qa:V" contextRef="c">CANARY_DEFAULT_IX_VISIBLE</nonNumeric></p>'
+        b"</div></body></html>"
+    )
+
+
+def html_adversarial_jsonld_rc_and_cf_title() -> bytes:
+    """Adversarial HTML: JSON-LD $RC smuggling, Cloudflare-like article title, and mixed <noscript>."""
+    prose = (
+        b"During our annual interview the chief executive detailed capital allocation, "
+        b"liquidity resilience, and long-term operating margin discipline across divisions. "
+    ) * 10
+    return (
+        b'<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        b"<title>Just a moment with our CEO: Annual Interview</title></head><body>"
+        b'<template id="B:1"><p>Loading1...</p></template>'
+        b'<div hidden id="S:1"><p>CANARY_PROMOTED_S1</p></div>'
+        b'<template id="B:3"><p>Loading3...</p></template>'
+        b'<div hidden id="S:3"><p>HIDDEN_JSONLD_RC_LEAK</p></div>'
+        b"<script>$RC('B:1','S:1')</script>"
+        b'<script type="application/ld+json">{"note":"$RC(\'B:3\',\'S:3\')"}</script>'
+        b"<noscript>"
+        b'<iframe src="https://www.googletagmanager.com/ns.html?id=GTM-1" height="0" width="0"></iframe>'
+        b"<p>CANARY_NOSCRIPT_MIXED</p></noscript>"
+        b"<article><h1>CANARY_CEO_INTERVIEW</h1><p>"
+        + prose
+        + b"</p></article></body></html>"
+    )
+
+
+def html_adversarial_css_obfuscation_and_iso_cp1252() -> bytes:
+    """Adversarial HTML: CSS obfuscation, visibility override, stylesheet rules, style regex traps, and WHATWG iso-8859-1."""
+    html_str = (
+        '<!doctype html><html lang="en"><head><meta charset="iso-8859-1">'
+        "<title>CSS Adversarial</title>"
+        "<style>"
+        ".secret { display: none; } "
+        "#ghost { visibility: hidden; } "
+        "@media print { .screen-ok { display: none; } }"
+        "</style></head><body>"
+        "<!-- Example PDF header: %PDF-1.4 -->"
+        "<p>CANARY_CP1252 \u20ac \u201cquoted\u201d \u2014 ok</p>"
+        '<p class="screen-ok">CANARY_MEDIA_PRINT_SAFE</p>'
+        "<p style=\"background:url('/bg?display:none'); --display:none\">CANARY_REGEX_TRAP_A</p>"
+        '<p style="display:none-invalid">CANARY_REGEX_TRAP_B</p>'
+        '<div style="dis/**/play:none">HIDDEN_COMMENT_SMUGGLE</div>'
+        '<div style="visibility:hidden">HIDDEN_VIS_PARENT'
+        '<span style="visibility:visible">CANARY_VIS_CHILD</span></div>'
+        '<div style="opacity:0">HIDDEN_OPACITY</div>'
+        '<div style="opacity:0;transform:translateY(14px)">CANARY_FRAMER_REVEAL</div>'
+        '<span style="font-size:0">HIDDEN_FONTSIZE</span>'
+        '<span style="color:transparent">HIDDEN_COLOR</span>'
+        '<div style="position:absolute;clip:rect(0,0,0,0)">HIDDEN_CLIP</div>'
+        '<div style="position:absolute;left:-9999px">HIDDEN_OFFSCREEN</div>'
+        '<div style="width:0;height:0;overflow:hidden">HIDDEN_ZERODIM</div>'
+        '<p style="text-indent:-9999px">HIDDEN_INDENT</p>'
+        '<div style="transform:scale(0)">HIDDEN_SCALE0</div>'
+        '<div class="secret">HIDDEN_CLASS_RULE</div>'
+        '<div id="ghost">HIDDEN_ID_RULE</div>'
+        "</body></html>"
+    )
+    return html_str.encode("cp1252")
+
+
 WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_react_streaming_ssr": html_react_streaming_ssr,
     "html_unhydrated_ssr_shell": html_unhydrated_ssr_shell,
@@ -389,4 +463,7 @@ WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_multi_article_changelog_peers": html_multi_article_changelog_peers,
     "html_multi_article_feature_cards_fallback": html_multi_article_feature_cards_fallback,
     "html_deep_nested_spans_chrome_scale": html_deep_nested_spans_chrome_scale,
+    "html_adversarial_ixbrl_overflow_and_default_ns": html_adversarial_ixbrl_overflow_and_default_ns,
+    "html_adversarial_jsonld_rc_and_cf_title": html_adversarial_jsonld_rc_and_cf_title,
+    "html_adversarial_css_obfuscation_and_iso_cp1252": html_adversarial_css_obfuscation_and_iso_cp1252,
 }

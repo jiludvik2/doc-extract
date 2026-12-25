@@ -1050,10 +1050,11 @@ def _extract_row_cells(
 
 def _format_cell_text(cell: XlsxCell) -> str:
     if cell.formula is not None:
+        formula_body = cell.formula.lstrip("=")
         raw = (
-            f"={cell.formula} ({cell.cached_value})"
+            f"={formula_body} ({cell.cached_value})"
             if cell.cached_value is not None
-            else f"={cell.formula}"
+            else f"={formula_body}"
         )
     elif cell.cached_value is not None:
         raw = cell.cached_value

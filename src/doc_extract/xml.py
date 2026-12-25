@@ -48,6 +48,8 @@ _XMLNS_ATTR_RE = re.compile(
 )
 _XHTML_NS = "http://www.w3.org/1999/xhtml"
 _PROLOG_SCAN_CAP = 65_536
+_PDF_HEADER_RE = re.compile(rb"%PDF-[12]\.\d(?:[ \t]*(?:\r\n|\r|\n)|\Z)")
+_PDF_PROSE_PREFIX_BYTES = frozenset(b" \t\"'>(:")
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +89,7 @@ class XmlElement:
     attributes: tuple[tuple[str, str], ...]
     text: str | None
     children: tuple[XmlElement, ...] = ()
+    tail: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -179,7 +182,7 @@ def _build_spans(
 
 
 def _decode_head_for_sniff(raw: bytes) -> str:
-    head = raw[:4096]
+    head = raw[:_PROLOG_SCAN_CAP]
     enc = "latin-1"
     offset = 0
     if head.startswith(b"\xff\xfe\x00\x00"):
@@ -232,20 +235,33 @@ def _has_non_xhtml_xmlns(fragment: str) -> bool:
     return _XHTML_NS not in {ns.lower() for ns in xmlns_matches}
 
 
+def _has_pdf_header(raw: bytes) -> bool:
+    sample = raw[:1036]
+    stripped = sample.lstrip(b" \t\r\n\xef\xbb\xbf").lower()
+    if stripped.startswith((b"<!doctype", b"<html", b"<?xml")):
+        return False
+    match = _PDF_HEADER_RE.search(sample)
+    if match is None or match.start() >= 1024:
+        return False
+    pos = match.start()
+    return not (pos > 0 and sample[pos - 1] in _PDF_PROSE_PREFIX_BYTES)
+
+
 def _check_xml_target(raw: bytes) -> XmlFailure | None:
-    if not raw:
+    if not raw or not raw.strip():
         return XmlFailure("corrupt_or_empty_document", "Empty XML payload")
-    if raw.startswith(_BINARY_MAGICS) or b"%PDF-" in raw[:1024]:
+    if (
+        raw.startswith(_BINARY_MAGICS)
+        or _has_pdf_header(raw)
+        or (len(raw) >= 262 and raw[257:262] == b"ustar")
+    ):
         return XmlFailure(
             "typed_target_mismatch",
             "Binary or compressed signature is not valid standalone XML",
         )
-    if len(raw) >= 262 and raw[257:262] == b"ustar":
-        return XmlFailure(
-            "typed_target_mismatch",
-            "POSIX tar signature is not valid standalone XML",
-        )
     head_text = _decode_head_for_sniff(raw)
+    if len(raw) <= _PROLOG_SCAN_CAP and not head_text.strip():
+        return XmlFailure("corrupt_or_empty_document", "Empty XML payload")
     after_comments = _skip_ws_comments_and_pis(head_text, skip_pis=False)
     if after_comments and not after_comments.startswith("<"):
         return XmlFailure(
@@ -289,11 +305,13 @@ def _build_xml_element_tree(root_el: etree._Element) -> XmlElement:
         el = frame.element
         attrs = tuple((str(k), str(v)) for k, v in el.attrib.items())
         text_val = el.text if el.text is not None and el.text.strip() else None
+        tail_val = el.tail if el.tail is not None and el.tail.strip() else None
         built = XmlElement(
             tag=str(el.tag),
             attributes=attrs,
             text=text_val,
             children=tuple(frame.built_children),
+            tail=tail_val,
         )
         if stack:
             stack[-1].built_children.append(built)
@@ -303,24 +321,42 @@ def _build_xml_element_tree(root_el: etree._Element) -> XmlElement:
     return root_built
 
 
+def _append_xml_tail(
+    tail: str | None,
+    depth: int,
+    plain_lines: list[str],
+    structured_lines: list[str],
+) -> None:
+    if tail is None:
+        return
+    cleaned = " ".join(tail.split())
+    if cleaned:
+        plain_lines.append(cleaned)
+        structured_lines.append(f"{'  ' * max(depth - 1, 0)}{cleaned}")
+
+
 def _collect_projections(
     root: XmlElement,
 ) -> tuple[list[tuple[str, bool]], str]:
     plain_lines: list[str] = []
     structured_lines: list[str] = []
-    work: list[tuple[XmlElement, int]] = [(root, 0)]
+    work: list[tuple[Literal["enter", "tail"], XmlElement, int]] = [("enter", root, 0)]
     while work:
-        node, depth = work.pop()
+        kind, node, depth = work.pop()
+        if kind == "tail":
+            _append_xml_tail(node.tail, depth, plain_lines, structured_lines)
+            continue
         local = node.tag.split("}", 1)[1] if "}" in node.tag else node.tag
         indent = "  " * depth
-        if node.text is not None:
-            cleaned = " ".join(node.text.split())
-            if cleaned:
-                plain_lines.append(cleaned)
-                structured_lines.append(f"{indent}{local}: {cleaned}")
+        cleaned = " ".join(node.text.split()) if node.text is not None else ""
+        if cleaned:
+            plain_lines.append(cleaned)
+            structured_lines.append(f"{indent}{local}: {cleaned}")
         elif node.children:
             structured_lines.append(f"{indent}{local}:")
-        work.extend((child, depth + 1) for child in reversed(node.children))
+        if node.tail is not None:
+            work.append(("tail", node, depth))
+        work.extend(("enter", child, depth + 1) for child in reversed(node.children))
 
     segments: list[tuple[str, bool]] = []
     for idx, line in enumerate(plain_lines):

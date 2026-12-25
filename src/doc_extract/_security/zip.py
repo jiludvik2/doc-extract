@@ -9,6 +9,7 @@ import posixpath
 import re
 import stat
 import struct
+import unicodedata
 import zipfile
 import zlib
 from dataclasses import dataclass
@@ -196,13 +197,19 @@ def normalize_and_validate_entries(
     seen_fold: set[str] = set()
     for info in infos:
         mode = info.external_attr >> 16
-        if stat.S_ISLNK(mode):
+        fmt = stat.S_IFMT(mode)
+        if fmt == stat.S_IFLNK:
             raise SecurityError(
                 "unsafe_archive_symlink",
                 f"Archive entry '{info.filename}' is a symbolic link",
             )
+        if fmt != 0 and fmt not in (stat.S_IFREG, stat.S_IFDIR):
+            raise SecurityError(
+                "unsafe_archive_path",
+                f"Archive entry '{info.filename}' uses unsafe POSIX file type {oct(fmt)}",
+            )
         norm = normalize_entry_name(info.filename)
-        folded = norm.casefold()
+        folded = unicodedata.normalize("NFC", norm).casefold()
         if folded in seen_fold:
             raise SecurityError(
                 "duplicate_case_entry",
@@ -247,7 +254,18 @@ def _seek_local_member_data(fp: IO[bytes], info: zipfile.ZipInfo) -> None:
             f"Member '{info.filename}' carries local encryption flag",
         )
     try:
-        fp.seek(fname_len + extra_len, os.SEEK_CUR)
+        raw_fname = fp.read(fname_len)
+        if len(raw_fname) != fname_len:
+            raise SecurityError(
+                "corrupt_or_empty_archive",
+                f"Truncated local ZIP filename for '{info.filename}'",
+            )
+        if b"\x00" in raw_fname:
+            raise SecurityError(
+                "unsafe_archive_path",
+                f"Archive member '{info.filename}' local header contains NUL byte",
+            )
+        fp.seek(extra_len, os.SEEK_CUR)
     except (OSError, ValueError) as exc:
         raise SecurityError(
             "corrupt_or_empty_archive",

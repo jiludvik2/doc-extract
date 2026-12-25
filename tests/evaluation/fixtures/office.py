@@ -916,6 +916,117 @@ def xlsx_boe_spot_curve_scale() -> bytes:
     )
 
 
+def docx_adversarial_revisions_fallback_and_tables() -> bytes:
+    """Adversarial DOCX: *PrChange suppression, empty mc:Choice fallback, cell textbox, and w:ins/w:sdt table wrappers."""
+    doc_xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?>'
+        f'<w:document xmlns:w="{_W_NS}" xmlns:r="{_R_NS}" '
+        f'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+        f'xmlns:v="urn:schemas-microsoft-com:vml"><w:body>'
+        f"<w:p>"
+        f'<w:pPr><w:pPrChange w:id="1" w:author="QA"><w:pPr><w:rPr>'
+        f"<w:t>SECRET_PPRCHANGE_LEAK</w:t></w:rPr></w:pPr></w:pPrChange></w:pPr>"
+        f'<w:r><w:rPr><w:rPrChange w:id="2" w:author="QA"><w:rPr>'
+        f"<w:t>SECRET_RPRCHANGE_LEAK</w:t></w:rPr></w:rPrChange></w:rPr>"
+        f"<w:t>CANARY_DOCX_HOST</w:t></w:r>"
+        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing/></mc:Choice>'
+        f"<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>"
+        f"<w:p><w:r><w:t>CANARY_MC_FALLBACK</w:t></w:r></w:p>"
+        f"</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>"
+        f"</mc:AlternateContent></w:p>"
+        f"<w:tbl>"
+        f"<w:tr><w:tc><w:p><w:r><w:t>CANARY_CELL_BASE</w:t></w:r>"
+        f"<w:r><w:pict><v:shape><v:textbox><w:txbxContent>"
+        f"<w:p><w:r><w:t>CANARY_CELL_TXBX</w:t></w:r></w:p>"
+        f"</w:txbxContent></v:textbox></v:shape></w:pict></w:r></w:p></w:tc>"
+        f"<w:sdt><w:sdtContent><w:tc><w:p><w:r><w:t>CANARY_TC_SDT</w:t></w:r></w:p></w:tc>"
+        f"</w:sdtContent></w:sdt></w:tr>"
+        f'<w:ins w:id="3"><w:tr><w:tc><w:p><w:r><w:t>CANARY_TR_INS</w:t></w:r></w:p></w:tc></w:tr></w:ins>'
+        f'<w:del w:id="4"><w:tr><w:tc><w:p><w:r><w:t>SECRET_TR_DEL</w:t></w:r></w:p></w:tc></w:tr></w:del>'
+        f"</w:tbl></w:body></w:document>"
+    )
+    return _wrap_docx(
+        doc_xml,
+        f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{_REL_NS}"/>',
+    )
+
+
+def xlsx_adversarial_leading_equals_formula() -> bytes:
+    """Adversarial XLSX: formula text carrying a leading '=' must render '=B1+1 (31)', never '==B1+1'."""
+    wb = (
+        f'<?xml version="1.0"?><workbook xmlns="{_SS_NS}" xmlns:r="{_R_NS}"><sheets>'
+        f'<sheet name="Formulas" sheetId="1" r:id="rId1"/></sheets></workbook>'
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/worksheet" Target="worksheets/sheet1.xml"/>'
+        f"</Relationships>"
+    )
+    sheet = (
+        f'<?xml version="1.0"?><worksheet xmlns="{_SS_NS}"><sheetData>'
+        f'<row r="1"><c r="A1"><v>10</v></c><c r="A2"><v>20</v></c>'
+        f'<c r="B1"><f>SUM(A1:A2)</f><v>30</v></c>'
+        f'<c r="C1"><f>=B1+1</f><v>31</v></c></row>'
+        f"</sheetData></worksheet>"
+    )
+    return _wrap_xlsx(wb, rels, [("worksheets/sheet1.xml", sheet)])
+
+
+def pptx_adversarial_fallback_and_comments() -> bytes:
+    """Adversarial PPTX: empty mc:Choice falling back to mc:Fallback plus slide comments."""
+    slide_xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?>'
+        f'<p:sld xmlns:p="{_P_NS}" xmlns:a="{_A_NS}" xmlns:r="{_R_NS}" '
+        f'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">'
+        f"<p:cSld><p:spTree>"
+        f"<p:sp><p:txBody><a:p><a:r><a:t>CANARY_PPT_HOST</a:t></a:r></a:p></p:txBody></p:sp>"
+        f'<mc:AlternateContent><mc:Choice Requires="p14"><p:sp/></mc:Choice>'
+        f"<mc:Fallback><p:sp><p:txBody><a:p><a:r><a:t>CANARY_PPT_FALLBACK</a:t></a:r></a:p></p:txBody></p:sp>"
+        f"</mc:Fallback></mc:AlternateContent>"
+        f"</p:spTree></p:cSld></p:sld>"
+    )
+    slide_rels = (
+        f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rIdC1" Type="{_OFFICE_DOC_REL}/comments" Target="../comments/comment1.xml"/>'
+        f"</Relationships>"
+    )
+    comment_xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?><p:cmLst xmlns:p="{_P_NS}">'
+        f'<p:cm authorId="0" idx="1"><p:text>CANARY_PPT_COMMENT</p:text></p:cm>'
+        f"</p:cmLst>"
+    )
+    pres = (
+        f'<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="{_P_NS}" xmlns:r="{_R_NS}">'
+        f'<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>'
+    )
+    pres_rels = (
+        f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/slide" Target="slides/slide1.xml"/>'
+        f"</Relationships>"
+    )
+    ct = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+        '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+        '<Override PartName="/ppt/comments/comment1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.comments+xml"/>'
+        "</Types>"
+    )
+    return build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct.encode("utf-8")),
+            ("_rels/.rels", _root_rels("ppt/presentation.xml")),
+            ("ppt/presentation.xml", pres.encode("utf-8")),
+            ("ppt/_rels/presentation.xml.rels", pres_rels.encode("utf-8")),
+            ("ppt/slides/slide1.xml", slide_xml.encode("utf-8")),
+            ("ppt/slides/_rels/slide1.xml.rels", slide_rels.encode("utf-8")),
+            ("ppt/comments/comment1.xml", comment_xml.encode("utf-8")),
+        ]
+    )
+
+
 OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "docx_two_sections_inverted_headers": docx_two_sections_inverted_headers,
     "docx_tracked_revisions": docx_tracked_revisions,
@@ -938,4 +1049,7 @@ OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pptx_slides_hidden_labels_stale_meta": pptx_slides_hidden_labels_stale_meta,
     "pptx_zero_slide_master": pptx_zero_slide_master,
     "pptx_chart_and_smartart": pptx_chart_and_smartart,
+    "docx_adversarial_revisions_fallback_and_tables": docx_adversarial_revisions_fallback_and_tables,
+    "xlsx_adversarial_leading_equals_formula": xlsx_adversarial_leading_equals_formula,
+    "pptx_adversarial_fallback_and_comments": pptx_adversarial_fallback_and_comments,
 }

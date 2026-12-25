@@ -57,10 +57,13 @@ _HintCategory: TypeAlias = Literal[
 
 _CHUNK_BYTES = 65_536
 _HEAD_BYTES = 4_096
+_COMMENT_LOOKAHEAD_BYTES = 65_536
 _COMPRESSED_MAGICS = (b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00")
 _OLE2_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _RAR_MAGICS = (b"Rar!\x1a\x07\x00", b"Rar!\x1a\x07\x01\x00")
 _PK_MAGICS = (b"PK\x03\x04", b"PK\x05\x06")
+_PDF_HEADER_RE = re.compile(rb"%PDF-[12]\.\d(?:[ \t]*(?:\r\n|\r|\n)|\Z)")
+_PDF_PROSE_PREFIX_BYTES = frozenset(b" \t\"'>(:")
 _BINARY_HINT_CATEGORIES: frozenset[_HintCategory] = frozenset(
     {
         "pdf",
@@ -499,6 +502,18 @@ def _sniff_plain_text(
     return SniffResult("text", declared_hint, _mismatch_notice("text", hint_cat))
 
 
+def _has_pdf_header(head: bytes) -> bool:
+    sample = head[:1036]
+    stripped = sample.lstrip(b" \t\r\n\xef\xbb\xbf").lower()
+    if stripped.startswith((b"<!doctype", b"<html", b"<?xml")):
+        return False
+    match = _PDF_HEADER_RE.search(sample)
+    if match is None or match.start() >= 1024:
+        return False
+    pos = match.start()
+    return not (pos > 0 and sample[pos - 1] in _PDF_PROSE_PREFIX_BYTES)
+
+
 def _sniff_text_or_markup(
     head: bytes,
     stream: BinaryIO,
@@ -506,7 +521,13 @@ def _sniff_text_or_markup(
     hint_cat: _HintCategory,
     options: SniffOptions,
 ) -> SniffResult | SniffFailure:
-    markup_kind = _looks_like_html_or_xml(_decode_text_sample(head))
+    sample_text = _decode_text_sample(head)
+    if sample_text.lstrip().startswith("<!--") and "-->" not in sample_text:
+        extra = stream.read(_COMMENT_LOOKAHEAD_BYTES - len(head))
+        stream.seek(len(head))
+        if extra:
+            sample_text = _decode_text_sample(head + extra)
+    markup_kind = _looks_like_html_or_xml(sample_text)
     if markup_kind == "html":
         return SniffResult("html", declared_hint, _mismatch_notice("html", hint_cat))
     if markup_kind == "xml":
@@ -548,10 +569,10 @@ def _sniff_binary_prefix(
             "unsupported_archive",
             "RAR and tar archives are unsupported",
         )
-    elif b"%PDF-" in head[:1024]:
-        result = SniffResult("pdf", declared_hint, _mismatch_notice("pdf", hint_cat))
     elif head.startswith(_PK_MAGICS):
         result = _sniff_pk(stream, declared_hint, hint_cat, options)
+    elif _has_pdf_header(head):
+        result = SniffResult("pdf", declared_hint, _mismatch_notice("pdf", hint_cat))
     return result
 
 

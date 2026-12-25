@@ -185,6 +185,25 @@ def _classify_role(locator: str, *, is_esef: bool) -> ZipEntryRole:
     return "member"
 
 
+def _check_aggregate_budget(
+    total_uncompressed: int, total_compressed: int, opts: ZipOptions
+) -> ZipFailure | None:
+    if total_uncompressed > opts.max_total_uncompressed_bytes:
+        return ZipFailure(
+            "zip_bomb_or_budget_exceeded",
+            f"Cumulative archive uncompressed bytes {total_uncompressed} "
+            f"exceeds cap {opts.max_total_uncompressed_bytes}",
+        )
+    if total_uncompressed > opts.ratio_floor_bytes:
+        agg_ratio = total_uncompressed / max(total_compressed, 1)
+        if agg_ratio > opts.max_expansion_ratio:
+            return ZipFailure(
+                "zip_bomb_or_budget_exceeded",
+                f"Aggregate archive expansion ratio {agg_ratio:.1f}x exceeds cap",
+            )
+    return None
+
+
 def _inspect_open_zip(stream: BinaryIO, opts: ZipOptions) -> ZipInventory | ZipFailure:
     stream.seek(0)
     hop1_limits = ZipLimits(
@@ -224,17 +243,18 @@ def _inspect_open_zip(stream: BinaryIO, opts: ZipOptions) -> ZipInventory | ZipF
             artifacts: list[ZipEntryArtifact] = []
             summary_lines: list[str] = []
             total_uncompressed = 0
+            total_compressed = 0
             for entry in file_entries:
                 res = stream_entry_verified(
                     zf, entry.info, limits=hop1_limits, collect_bytes=False
                 )
                 total_uncompressed += res.size_bytes
-                if total_uncompressed > opts.max_total_uncompressed_bytes:
-                    return ZipFailure(
-                        "zip_bomb_or_budget_exceeded",
-                        f"Cumulative archive uncompressed bytes {total_uncompressed} "
-                        f"exceeds cap {opts.max_total_uncompressed_bytes}",
-                    )
+                total_compressed += entry.info.compress_size
+                budget_err = _check_aggregate_budget(
+                    total_uncompressed, total_compressed, opts
+                )
+                if budget_err is not None:
+                    return budget_err
                 role = _classify_role(res.normalized_name, is_esef=is_esef)
                 artifacts.append(
                     ZipEntryArtifact(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from os import PathLike
 from typing import Literal, TypeAlias, assert_never
@@ -41,6 +42,8 @@ _UTF_MULTIBYTE_BOMS = (
 )
 
 _MARKUP_PROLOGS = ("<!doctype", "<html", "<?xml")
+_PDF_HEADER_RE = re.compile(rb"%PDF-[12]\.\d(?:[ \t]*(?:\r\n|\r|\n)|\Z)")
+_PDF_PROSE_PREFIX_BYTES = frozenset(b" \t\"'>(:")
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,8 +162,20 @@ def _strip_leading_ws_and_comments(text: str) -> str:
     return text[pos:]
 
 
+def _has_pdf_header(raw: bytes) -> bool:
+    sample = raw[:1036]
+    stripped = sample.lstrip(b" \t\r\n\xef\xbb\xbf").lower()
+    if stripped.startswith((b"<!doctype", b"<html", b"<?xml")):
+        return False
+    match = _PDF_HEADER_RE.search(sample)
+    if match is None or match.start() >= 1024:
+        return False
+    pos = match.start()
+    return not (pos > 0 and sample[pos - 1] in _PDF_PROSE_PREFIX_BYTES)
+
+
 def _validate_raw_bytes(raw: bytes) -> TextFailure | None:
-    if raw.startswith(_BINARY_MAGICS) or b"%PDF-" in raw[:1024]:
+    if raw.startswith(_BINARY_MAGICS) or _has_pdf_header(raw):
         return TextFailure(
             "typed_target_mismatch",
             "Input carries binary or compressed signature incompatible with plain text",

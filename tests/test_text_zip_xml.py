@@ -260,7 +260,7 @@ def test_xml_extraction_doctype_and_wrong_format_guards() -> None:
         assert isinstance(err, XmlFailure)
         assert err.error_code == "typed_target_mismatch"
 
-    for bad_syntax in (b"", b"<Root><Unclosed>"):
+    for bad_syntax in (b"", b"   \n\t  ", b"<Root><Unclosed>"):
         err = extract_xml(bad_syntax)
         assert isinstance(err, XmlFailure)
         assert err.error_code == "corrupt_or_empty_document"

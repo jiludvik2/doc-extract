@@ -739,6 +739,151 @@ def pdf_adversarial_mediabox_clipping_and_degenerate() -> bytes:
     )
 
 
+def pdf_out_of_order_stream_and_multi_y() -> bytes:
+    """Synthetic PDF: footer emitted first, header last, and vertically distinct rows sharing a stream block."""
+    stream = (
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 295 30 Tm (9) Tj "
+        b"1 0 0 1 72 740 Tm (STATEMENT OF CHANGES) Tj "
+        b"1 0 0 1 72 680 Tm (Alpha row) Tj 1 0 0 1 260 680 Tm (100.0) Tj "
+        b"1 0 0 1 72 666 Tm (Beta row) Tj 1 0 0 1 260 666 Tm (200.0) Tj "
+        b"1 0 0 1 72 652 Tm (Gamma row) Tj 1 0 0 1 260 652 Tm (300.0) Tj "
+        b"1 0 0 1 72 700 Tm (Description) Tj 1 0 0 1 260 700 Tm (Amount) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
+def pdf_wrapped_kv_with_baseline_offset() -> bytes:
+    """Synthetic EBRD-style KV table with wrapped keys, wrapped values, and slight baseline offset."""
+    stream = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 72 740 Tm (23) Tj 1 0 0 1 95 740 Tm ((a)) Tj "
+        b"1 0 0 1 120 740 Tm (Final Redemption Amount per) Tj "
+        b"1 0 0 1 300 743 Tm (100 per cent. per Specified Denomination,) Tj "
+        b"1 0 0 1 120 728 Tm (Specified Denomination other) Tj "
+        b"1 0 0 1 300 731 Tm (subject to Issuer option provisions above.) Tj "
+        b"1 0 0 1 120 716 Tm (than Indexed or Formula Note) Tj "
+        b"1 0 0 1 120 704 Tm (redemption amount:) Tj "
+        b"1 0 0 1 95 680 Tm ((b)) Tj "
+        b"1 0 0 1 120 680 Tm (Final Redemption Amount for) Tj "
+        b"1 0 0 1 300 680 Tm (Not Applicable) Tj "
+        b"1 0 0 1 120 668 Tm (Indexed Note:) Tj "
+        b"1 0 0 1 72 642 Tm (24) Tj 1 0 0 1 120 642 Tm (Instalment Note:) Tj "
+        b"1 0 0 1 300 642 Tm (Not Applicable) Tj "
+        b"1 0 0 1 72 618 Tm (25) Tj 1 0 0 1 120 618 Tm (Early Redemption Amount:) Tj "
+        b"1 0 0 1 300 618 Tm (Condition 5(d) applies) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
+def pdf_mixed_banner_and_multicolumn_bands() -> bytes:
+    """Synthetic PDF: full-width header/footer around a 2-column prose body band."""
+    lines = [
+        (72, 760, "ANNUAL GOVERNANCE AND STRATEGY REPORT FULL WIDTH HEADER BANNER"),
+        (72, 720, "Left column opens the operational review summary here."),
+        (72, 706, "Left column continues describing cash generation now."),
+        (72, 692, "Left column details capital allocation priorities well."),
+        (72, 678, "Left column finishes the first section cleanly today."),
+        (330, 720, "Right column begins the risk governance commentary."),
+        (330, 706, "Right column covers audit committee oversight work."),
+        (330, 692, "Right column notes compliance with listing standards."),
+        (330, 678, "Right column closes the second section cleanly now."),
+        (72, 620, "FULL WIDTH FOOTER DISCLAIMER LINE ACROSS THE BOTTOM OF PAGE"),
+    ]
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(
+                b"BT /F1 8 Tf "
+                + b" ".join(
+                    f"1 0 0 1 {x} {y} Tm ({txt}) Tj".encode("ascii")
+                    for x, y, txt in lines
+                )
+                + b" ET"
+            ),
+        ]
+    )
+
+
+def pdf_list_markers_justified_and_bare_heading() -> bytes:
+    """Synthetic PDF: hanging-indent bullets/clauses and justified prose merge; bare numbered heading keeps tab."""
+    stream = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 72 740 Tm (4) Tj 1 0 0 1 115 740 Tm (REASONS FOR THE OFFER) Tj "
+        b"1 0 0 1 72 716 Tm (4.) Tj 1 0 0 1 102 716 Tm (GRANT OF AWARDS) Tj "
+        b"1 0 0 1 72 696 Tm (4.1) Tj 1 0 0 1 102 696 Tm (Subject to Dealing Restrictions the Committee may grant awards.) Tj "
+        b"1 0 0 1 72 676 Tm ((a)) Tj 1 0 0 1 102 676 Tm (whether the Award is a Share Award or Option) Tj "
+        b"1 0 0 1 72 652 Tm (-) Tj 1 0 0 1 92 652 Tm (Renewable energy projects such as solar generation.) Tj "
+        b"1 0 0 1 72 630 Tm (Rehabilitation) Tj 1 0 0 1 170 630 Tm (of) Tj 1 0 0 1 220 630 Tm (transmission) Tj 1 0 0 1 324.9 630 Tm (networks) Tj "
+        b"1 0 0 1 72 614 Tm (Modernisation) Tj 1 0 0 1 165 614 Tm (of) Tj 1 0 0 1 210 614 Tm (industrial) Tj 1 0 0 1 328.4 614 Tm (facilities) Tj "
+        b"1 0 0 1 72 598 Tm (Construction) Tj 1 0 0 1 160 598 Tm (of) Tj 1 0 0 1 215 598 Tm (renewable) Tj 1 0 0 1 329.6 598 Tm (stations) Tj "
+        b"1 0 0 1 72 582 Tm (Upgrading) Tj 1 0 0 1 155 582 Tm (of) Tj 1 0 0 1 218 582 Tm (storage) Tj 1 0 0 1 327.4 582 Tm (capacity) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
+def pdf_sparse_numeric_table_and_ordinal() -> bytes:
+    """Synthetic PDF: 5-column numeric table with blank cells preserved and raised '3rd' ordinal kept inline."""
+    stream = (
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 72 740 Tm (This supplement \\(the 3) Tj "
+        b"/F1 8 Tf 1 0 0 1 171.5 742 Tm (rd Supplementary Prospectus\\)) Tj "
+        b"/F1 9 Tf "
+        b"1 0 0 1 72 700 Tm (Security) Tj 1 0 0 1 220 700 Tm (Nominal) Tj "
+        b"1 0 0 1 300 700 Tm (Cost) Tj 1 0 0 1 370 700 Tm (Fair Value) Tj 1 0 0 1 460 700 Tm (Weight) Tj "
+        b"1 0 0 1 72 680 Tm (Alpha Loan) Tj 1 0 0 1 220 680 Tm (369.3) Tj "
+        b"1 0 0 1 300 680 Tm (310.8) Tj 1 0 0 1 370 680 Tm (90.5) Tj 1 0 0 1 460 680 Tm (2.85%) Tj "
+        b"1 0 0 1 72 664 Tm (Beta Bond) Tj 1 0 0 1 220 664 Tm (150.0) Tj "
+        b"1 0 0 1 300 664 Tm (140.2) Tj 1 0 0 1 370 664 Tm (142.1) Tj 1 0 0 1 460 664 Tm (4.10%) Tj "
+        b"1 0 0 1 72 648 Tm (Gamma Note) Tj 1 0 0 1 220 648 Tm (80.0) Tj "
+        b"1 0 0 1 300 648 Tm (75.5) Tj 1 0 0 1 370 648 Tm (79.0) Tj 1 0 0 1 460 648 Tm (1.90%) Tj "
+        b"1 0 0 1 72 632 Tm (Tech Equity) Tj "
+        b"1 0 0 1 300 632 Tm (105.9) Tj 1 0 0 1 370 632 Tm (102.9) Tj 1 0 0 1 460 632 Tm (3.23%) Tj "
+        b"1 0 0 1 72 616 Tm (Biotech Equity) Tj "
+        b"1 0 0 1 300 616 Tm (125.1) Tj 1 0 0 1 370 616 Tm (33.8) Tj 1 0 0 1 460 616 Tm (1.07%) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
 PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_two_column_summary": pdf_two_column_summary,
     "pdf_split_table_multipage": pdf_split_table_multipage,
@@ -762,4 +907,9 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_justified_prose_and_strikeout_punct": pdf_justified_prose_and_strikeout_punct,
     "pdf_soft_hyphen_text_char": pdf_soft_hyphen_text_char,
     "pdf_adversarial_mediabox_clipping_and_degenerate": pdf_adversarial_mediabox_clipping_and_degenerate,
+    "pdf_out_of_order_stream_and_multi_y": pdf_out_of_order_stream_and_multi_y,
+    "pdf_wrapped_kv_with_baseline_offset": pdf_wrapped_kv_with_baseline_offset,
+    "pdf_mixed_banner_and_multicolumn_bands": pdf_mixed_banner_and_multicolumn_bands,
+    "pdf_list_markers_justified_and_bare_heading": pdf_list_markers_justified_and_bare_heading,
+    "pdf_sparse_numeric_table_and_ordinal": pdf_sparse_numeric_table_and_ordinal,
 }

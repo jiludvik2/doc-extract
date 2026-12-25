@@ -1,14 +1,44 @@
-"""Private geometric row, gutter, and prose-column layout helpers for ``doc_extract.pdf``."""
+"""Private geometric row, gutter, prose-column, KV, and table layout helpers."""
 
 from __future__ import annotations
 
 import bisect
-import itertools
+import math
+import re
+from collections import Counter
 from dataclasses import dataclass
 from typing import TypeAlias
 
 Box: TypeAlias = tuple[float, float, float, float]
 _RowEdges: TypeAlias = tuple[list[list[float]], list[list[float]], list[list[float]]]
+
+_BULLET_MARKERS = frozenset(
+    {
+        "\u2022",
+        "\u00b7",
+        "-",
+        "\u2013",
+        "\u25aa",
+        "\u25e6",
+        "\u25cb",
+        "\u25a0",
+        "\u25a1",
+        "*",
+        "\u27a2",
+        "\u27a4",
+    }
+)
+_LIST_CLAUSE_RE = re.compile(
+    r"^(?:\d+(?:\.\d+)+\.?|\d+\.|[A-Za-z]\.|\([a-z0-9ivx]{1,4}\))$"
+)
+_ORDINAL_START_RE = re.compile(r"^(?:st|nd|rd|th)(?:\b|[\s,.;:)\]])", re.IGNORECASE)
+_SUBLIST_START_RE = re.compile(
+    r"^(?:[\u2022\u00b7\-\u2013\u25aa\u25e6\u25cb\u25a0\u25a1*\u27a2\u27a4]\s|[a-z]\.\s|o\s|\([ivx0-9a-z]{1,4}\)\s)"
+)
+_NUMERIC_OR_UNIT_RE = re.compile(
+    r"^(?:[-\u2013\u2014]+|[£$€¥₦]?\(?\d[\d,.\s]*\)?%?[A-Za-z]{0,2}|[£$€¥₦][A-Za-z]?|%|Note|n/a)$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(slots=True)
@@ -22,9 +52,121 @@ class TextFrag:
     y1: float
 
 
+@dataclass(slots=True)
+class _KvEntry:
+    leading: list[TextFrag]
+    key_parts: list[str]
+    key_box: Box
+    key_closed: bool
+    key_x0: float
+    val_parts: list[str]
+    val_box: Box | None
+    last_y0: float
+    last_val_y0: float | None
+
+
 def merge_boxes(a: Box, b: Box) -> Box:
     """Return the axis-aligned union bounding box of two rectangles."""
     return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _frag_box(f: TextFrag) -> Box:
+    return (f.x0, f.y0, f.x1, f.y1)
+
+
+class _DisjointSpans:
+    """Chunked sorted disjoint [lo, hi] intervals for O(log K) insert and overlap queries."""
+
+    __slots__ = ("chunks", "starts")
+
+    def __init__(self) -> None:
+        self.starts: list[float] = []
+        self.chunks: list[list[tuple[float, float]]] = []
+
+    def add(self, lo: float, hi: float) -> None:
+        if not self.chunks:
+            self.starts.append(lo)
+            self.chunks.append([(lo, hi)])
+            return
+        ci = max(0, bisect.bisect_right(self.starts, lo) - 1)
+        if ci > 0 and self.chunks[ci - 1][-1][1] >= lo:
+            ci -= 1
+        while ci + 1 < len(self.chunks) and self.starts[ci + 1] <= hi:
+            self.chunks[ci].extend(self.chunks.pop(ci + 1))
+            self.starts.pop(ci + 1)
+        chunk = self.chunks[ci]
+        i = bisect.bisect_left(chunk, (lo, -math.inf))
+        if i > 0 and chunk[i - 1][1] >= lo:
+            i -= 1
+        j = i
+        while j < len(chunk) and chunk[j][0] <= hi:
+            lo = min(lo, chunk[j][0])
+            hi = max(hi, chunk[j][1])
+            j += 1
+        chunk[i:j] = [(lo, hi)]
+        self.starts[ci] = chunk[0][0]
+        while len(chunk) > 256:
+            mid = len(chunk) // 2
+            right = chunk[mid:]
+            del chunk[mid:]
+            self.chunks.insert(ci + 1, right)
+            self.starts.insert(ci + 1, right[0][0])
+            ci += 1
+            chunk = right
+
+    def has_overlap(self, q0: float, q1: float, min_ov: float) -> bool:
+        if not self.chunks or (min_ov >= 0.0 and q1 - q0 <= min_ov):
+            return False
+        target = q1 - min_ov
+        ci = bisect.bisect_left(self.starts, target) - 1
+        if ci < 0:
+            return False
+        chunk = self.chunks[ci]
+        k = bisect.bisect_left(chunk, (target, -math.inf)) - 1
+        lo, hi = chunk[k]
+        return (min(q1, hi) - max(q0, lo)) > min_ov
+
+
+class _RowSpanIndex:
+    """Exact O(log K) near-overlap (>-1pt) and wide-overlap (>2pt) row span index."""
+
+    __slots__ = ("raw", "wide")
+
+    def __init__(self) -> None:
+        self.raw = _DisjointSpans()
+        self.wide = _DisjointSpans()
+
+    def add(self, q0: float, q1: float) -> None:
+        self.raw.add(q0, q1)
+        if q1 - q0 > 2.0:
+            self.wide.add(q0, q1)
+
+    def has_near_overlap(self, q0: float, q1: float) -> bool:
+        return self.raw.has_overlap(q0, q1, -1.0)
+
+    def has_wide_overlap(self, q0: float, q1: float) -> bool:
+        return self.wide.has_overlap(q0, q1, 2.0)
+
+
+def _same_row(
+    frag: TextFrag,
+    spans: _RowSpanIndex,
+    cur_mid_y: float,
+    anchor: tuple[float, float],
+) -> bool:
+    anchor_y0, anchor_y1 = anchor
+    f_mid_y = (frag.y0 + frag.y1) * 0.5
+    base_match = abs(f_mid_y - cur_mid_y) <= 2.5 or abs(frag.y0 - anchor_y0) <= 2.0
+    if base_match and not (
+        abs(f_mid_y - cur_mid_y) > 1.5 and spans.has_wide_overlap(frag.x0, frag.x1)
+    ):
+        return True
+    if spans.has_near_overlap(frag.x0, frag.x1):
+        return False
+    ov = min(frag.y1, anchor_y1) - max(frag.y0, anchor_y0)
+    min_h = min(max(frag.y1 - frag.y0, 0.5), max(anchor_y1 - anchor_y0, 0.5))
+    max_h = max(frag.y1 - frag.y0, anchor_y1 - anchor_y0, 1.0)
+    return ov >= 0.40 * min_h and abs(f_mid_y - cur_mid_y) <= max(5.5, 0.75 * max_h)
 
 
 def group_rows(frags: list[TextFrag]) -> list[list[TextFrag]]:
@@ -32,54 +174,195 @@ def group_rows(frags: list[TextFrag]) -> list[list[TextFrag]]:
     ordered = sorted(frags, key=lambda f: (-((f.y0 + f.y1) * 0.5), f.x0))
     rows: list[list[TextFrag]] = []
     cur: list[TextFrag] = []
-    cur_y, cur_y0 = 0.0, 0.0
+    spans = _RowSpanIndex()
+    cur_mid_y = 0.0
+    anchor = (0.0, 0.0)
     for frag in ordered:
-        f_mid_y = (frag.y0 + frag.y1) * 0.5
-        if cur and abs(f_mid_y - cur_y) > 2.5 and abs(frag.y0 - cur_y0) > 2.0:
+        if cur and not _same_row(frag, spans, cur_mid_y, anchor):
             rows.append(sorted(cur, key=lambda f: f.x0))
-            cur, cur_y, cur_y0 = [frag], f_mid_y, frag.y0
-        else:
-            if not cur:
-                cur_y, cur_y0 = f_mid_y, frag.y0
-            cur.append(frag)
+            cur = []
+            spans = _RowSpanIndex()
+        if not cur:
+            cur_mid_y = (frag.y0 + frag.y1) * 0.5
+            anchor = (frag.y0, frag.y1)
+        cur.append(frag)
+        spans.add(frag.x0, frag.x1)
     if cur:
         rows.append(sorted(cur, key=lambda f: f.x0))
     return rows
 
 
-def _is_gutter_candidate(
-    rows: list[list[TextFrag]], all_frags: list[TextFrag], mid: float
-) -> bool:
-    if any(f.x0 < mid < f.x1 for f in all_frags):
+def _should_tight_merge(prev: TextFrag, frag: TextFrag) -> bool:
+    gap = frag.x0 - prev.x1
+    if gap < -1.5 or gap > 1.2 or not prev.text or not frag.text:
         return False
-    left = [t for r in rows if (t := " ".join(f.text for f in r if f.x1 <= mid))]
-    right = [t for r in rows if (t := " ".join(f.text for f in r if f.x0 >= mid))]
-    if len(left) < 4 or len(right) < 4:
+    if prev.text[-1].isdigit() and frag.text[0].isdigit():
         return False
-    if sum(1 for t in left if t.rstrip().endswith(":")) * 3 >= len(left):
+    if prev.text[-1].isdigit() and _ORDINAL_START_RE.match(frag.text):
+        return True
+    prev_h = max(prev.y1 - prev.y0, 0.1)
+    frag_h = max(frag.y1 - frag.y0, 0.1)
+    return gap <= 0.9 and (frag.y0 > prev.y0 + 1.0 or frag_h < prev_h * 0.85)
+
+
+def merge_tight_inline_frags(rows: list[list[TextFrag]]) -> list[list[TextFrag]]:
+    """Rejoin tightly kerned ordinals and raised inline superscripts onto prior tokens."""
+    out: list[list[TextFrag]] = []
+    for row in rows:
+        if len(row) < 2:
+            out.append(row)
+            continue
+        merged = [row[0]]
+        for frag in row[1:]:
+            prev = merged[-1]
+            if _should_tight_merge(prev, frag):
+                box = merge_boxes(_frag_box(prev), _frag_box(frag))
+                merged[-1] = TextFrag(f"{prev.text}{frag.text}", *box)
+            else:
+                merged.append(frag)
+        out.append(merged)
+    return out
+
+
+def _has_numeric_heavy_side(left: list[str], right: list[str]) -> bool:
+    for side in (left, right):
+        toks = [tok for line in side for tok in line.split()]
+        if (
+            toks
+            and sum(1 for tok in toks if _is_numeric_or_unit_cell(tok)) * 5
+            >= len(toks) * 2
+        ):
+            return True
+    return False
+
+
+def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
+    lf_rows = [lr for r in band if (lr := [f for f in r if (f.x0 + f.x1) * 0.5 <= mid])]
+    rf_rows = [rr for r in band if (rr := [f for f in r if (f.x0 + f.x1) * 0.5 > mid])]
+    if len(lf_rows) < 4 or len(rf_rows) < 4:
         return False
-    lwc, rwc = (
-        sorted(len(t.split()) for t in left),
-        sorted(len(t.split()) for t in right),
+    lfc = sorted(len(lr) for lr in lf_rows)
+    rfc = sorted(len(rr) for rr in rf_rows)
+    if lfc[len(lfc) // 2] > 2 or rfc[len(rfc) // 2] > 2:
+        return False
+    left = [" ".join(f.text for f in lr) for lr in lf_rows]
+    right = [" ".join(f.text for f in rr) for rr in rf_rows]
+    colon_cnt = sum(1 for t in left if t.rstrip().endswith(":"))
+    lo_n, hi_n = min(len(lf_rows), len(rf_rows)), max(len(lf_rows), len(rf_rows))
+    unbalanced = colon_cnt > 0 and hi_n * 2 > 3 * lo_n
+    kv_like = colon_cnt * 3 >= len(left) or (
+        left[-1].rstrip().endswith(":")
+        and any(t.strip() == "Not Applicable" for t in right)
     )
+    if unbalanced or kv_like or _has_numeric_heavy_side(left, right):
+        return False
+    lwc = sorted(len(t.split()) for t in left)
+    rwc = sorted(len(t.split()) for t in right)
     return lwc[len(lwc) // 2] >= 5 and rwc[len(rwc) // 2] >= 5
 
 
-def detect_prose_gutter(rows: list[list[TextFrag]]) -> float | None:
-    """Detect a clean vertical two-column prose gutter x-coordinate, if present."""
+def _score_gutter_bands(rows: list[list[TextFrag]], mid: float) -> int:
+    band: list[list[TextFrag]] = []
+    score = 0
+    for row in rows:
+        if any(f.x0 < mid < f.x1 for f in row):
+            if band and _is_gutter_band(band, mid):
+                score += len(band)
+            band.clear()
+        else:
+            band.append(row)
+    if band and _is_gutter_band(band, mid):
+        score += len(band)
+    return score
+
+
+def _partition_gutter_bands(
+    rows: list[list[TextFrag]], mid: float, depth: int
+) -> list[list[TextFrag]]:
+    out: list[list[TextFrag]] = []
+    band: list[list[TextFrag]] = []
+
+    def _flush() -> None:
+        if not band:
+            return
+        if _is_gutter_band(band, mid):
+            left_rows = [
+                lr for r in band if (lr := [f for f in r if (f.x0 + f.x1) * 0.5 <= mid])
+            ]
+            right_rows = [
+                rr for r in band if (rr := [f for f in r if (f.x0 + f.x1) * 0.5 > mid])
+            ]
+            out.extend(_split_prose_bands_recursive(left_rows, depth + 1))
+            out.extend(_split_prose_bands_recursive(right_rows, depth + 1))
+        else:
+            out.extend(band)
+        band.clear()
+
+    for row in rows:
+        if any(f.x0 < mid < f.x1 for f in row):
+            _flush()
+            out.append(row)
+        else:
+            band.append(row)
+    _flush()
+    return out
+
+
+def _candidate_gutters(rows: list[list[TextFrag]]) -> list[float]:
     all_frags = [f for row in rows for f in row]
     if len(all_frags) < 8:
-        return None
+        return []
+    min_x = min(f.x0 for f in all_frags)
+    max_x = max(f.x1 for f in all_frags)
+    span = max_x - min_x
+    if span < 80.0:
+        return []
+    lo_x, hi_x = min_x + 0.15 * span, min_x + 0.85 * span
+    buckets: Counter[int] = Counter()
+    bucket_sums: dict[int, float] = {}
+    for row in rows:
+        for idx in range(len(row) - 1):
+            a, b = row[idx], row[idx + 1]
+            if b.x0 - a.x1 >= 15.0:
+                mid = (a.x1 + b.x0) * 0.5
+                if lo_x <= mid <= hi_x:
+                    key = round(mid / 2.0)
+                    buckets[key] += 1
+                    bucket_sums[key] = bucket_sums.get(key, 0.0) + mid
+    cands = [bucket_sums[k] / cnt for k, cnt in buckets.most_common(12)]
     xs = sorted(
         {round(f.x0, 1) for f in all_frags} | {round(f.x1, 1) for f in all_frags}
     )
-    best_gap, best_mid = 0.0, 0.0
-    for a, b in itertools.pairwise(xs):
-        if (b - a) >= 20.0 and (b - a) > best_gap:
-            mid = (a + b) * 0.5
-            if _is_gutter_candidate(rows, all_frags, mid):
-                best_gap, best_mid = b - a, mid
-    return best_mid if best_gap >= 20.0 else None
+    edge_gaps = sorted(
+        ((xs[i + 1] - xs[i], (xs[i] + xs[i + 1]) * 0.5) for i in range(len(xs) - 1)),
+        reverse=True,
+    )
+    for gap, mid in edge_gaps[:6]:
+        if gap >= 15.0 and lo_x <= mid <= hi_x:
+            cands.append(mid)
+    return cands
+
+
+def _split_prose_bands_recursive(
+    rows: list[list[TextFrag]], depth: int
+) -> list[list[TextFrag]]:
+    if depth >= 3 or len(rows) < 4:
+        return rows
+    best_mid: float | None = None
+    best_score = 0
+    for mid in _candidate_gutters(rows):
+        score = _score_gutter_bands(rows, mid)
+        if score > best_score:
+            best_score = score
+            best_mid = mid
+    if best_mid is None:
+        return rows
+    return _partition_gutter_bands(rows, best_mid, depth)
+
+
+def split_prose_column_bands(rows: list[list[TextFrag]]) -> list[list[TextFrag]]:
+    """Split contiguous multi-column prose bands while preserving spanning headers/footers."""
+    return _split_prose_bands_recursive(rows, 0)
 
 
 def _has_near(xs: list[float], x: float, min_n: int) -> bool:
@@ -122,12 +405,30 @@ def _nbr_col_aligned(
     return False
 
 
+def _is_justified_wide_gap(
+    row: list[TextFrag],
+    prev: TextFrag,
+    frag: TextFrag,
+    right_xs: list[float],
+) -> bool:
+    if prev.text.rstrip().endswith(":"):
+        return False
+    if not _has_near(right_xs, row[-1].x1, 4):
+        return False
+    if len(row) >= 3:
+        return True
+    return bool(
+        frag.text and frag.text[0].islower() and not any(c.isdigit() for c in frag.text)
+    )
+
+
 def merge_unaligned_prose_gaps(rows: list[list[TextFrag]]) -> list[list[TextFrag]]:
     """Merge non-tabular wide inline gaps while preserving aligned table columns."""
     rx0 = [sorted(f.x0 for f in r[1:]) if len(r) >= 2 else [] for r in rows]
     rx1 = [sorted(f.x1 for f in r[:-1]) if len(r) >= 2 else [] for r in rows]
     rix1 = [sorted(f.x1 for f in r[1:-1]) if len(r) >= 3 else [] for r in rows]
     x0_xs, x1_xs, ix1_xs = (sorted(x for xs in g for x in xs) for g in (rx0, rx1, rix1))
+    right_xs = sorted(r[-1].x1 for r in rows if r)
     nbr_xs: _RowEdges = (rx0, rx1, rix1)
     out: list[list[TextFrag]] = []
     for idx, row in enumerate(rows):
@@ -137,47 +438,300 @@ def merge_unaligned_prose_gaps(rows: list[list[TextFrag]]) -> list[list[TextFrag
         merged, last_i = [row[0]], len(row) - 1
         for col_i, frag in enumerate(row[1:], start=1):
             prev = merged[-1]
-            if (
-                (frag.x0 - prev.x1) >= 22.0
-                or (len(row) == 2 and prev.text.rstrip().endswith(":"))
+            aligned = (
+                (len(row) == 2 and prev.text.rstrip().endswith(":"))
                 or _nbr_col_aligned(rows, nbr_xs, idx, col_i, prev)
                 or _has_near(x0_xs, frag.x0, 4)
                 or _has_near(x1_xs, prev.x1, 4)
                 or (col_i < last_i and _has_near(ix1_xs, frag.x1, 4))
+            )
+            wide = (frag.x0 - prev.x1) >= 22.0
+            if aligned or (
+                wide and not _is_justified_wide_gap(row, prev, frag, right_xs)
             ):
                 merged.append(frag)
                 continue
-            box = merge_boxes(
-                (prev.x0, prev.y0, prev.x1, prev.y1),
-                (frag.x0, frag.y0, frag.x1, frag.y1),
-            )
+            box = merge_boxes(_frag_box(prev), _frag_box(frag))
             merged[-1] = TextFrag(f"{prev.text} {frag.text}", *box)
         out.append(merged)
     return out
 
 
-def needs_kv_regroup(rows: list[list[TextFrag]]) -> bool:
-    """Return True when vertical key/value blocks need horizontal row regrouping."""
-    ys = [(r[0].y0 + r[0].y1) * 0.5 for r in rows]
-    for j in range(1, len(ys)):
-        if ys[j] <= ys[j - 1] + 10.0:
+def _detect_kv_split_x(rows: list[list[TextFrag]]) -> float | None:
+    buckets: Counter[int] = Counter()
+    bucket_sums: dict[int, float] = {}
+    colon_rows = 0
+    for row in rows:
+        has_colon = any(f.text.rstrip().endswith(":") for f in row)
+        if has_colon:
+            colon_rows += 1
+        if len(row) < 2:
             continue
-        k = j + 1
-        while k < len(rows) and ys[k] <= ys[k - 1] + 5.0 and ys[k] >= ys[j - 1] - 15.0:
-            k += 1
-        lo, hi = min(ys[j:k]) - 10.0, max(ys[j:k]) + 10.0
-        pre = [rows[i] for i in range(j) if lo <= ys[i] <= hi]
-        kv = sum(
-            1
-            for r in pre
-            if r[-1].text.rstrip().endswith(":")
-            and len(" ".join(f.text for f in r).split()) <= 10
+        for i in range(len(row) - 1):
+            if (
+                row[i].text.rstrip().endswith(":")
+                and (row[i + 1].x0 - row[i].x1) >= 8.0
+            ):
+                x = row[i + 1].x0
+                key = round(x / 2.0)
+                buckets[key] += 1
+                bucket_sums[key] = bucket_sums.get(key, 0.0) + x
+    if not buckets:
+        return None
+    best_k, best_cnt = buckets.most_common(1)[0]
+    split_x = bucket_sums[best_k] / best_cnt
+    if best_cnt >= 3 or (best_cnt >= 2 and colon_rows >= 4 and split_x >= 180.0):
+        return split_x
+    return None
+
+
+def _is_caps_banner(text: str) -> bool:
+    return len(text) >= 12 and text.isupper()
+
+
+def _starts_kv_entry(left: list[TextFrag], right: list[TextFrag]) -> bool:
+    if not left:
+        return False
+    if right:
+        return True
+    last_txt = left[-1].text.rstrip()
+    if last_txt.endswith(":"):
+        return True
+    if _is_caps_banner(" ".join(f.text for f in left)):
+        return False
+    return len(left) >= 2 and (
+        left[0].text.rstrip(".").isdigit() or bool(_LIST_CLAUSE_RE.match(left[0].text))
+    )
+
+
+def _new_kv_entry(left: list[TextFrag], right: list[TextFrag]) -> _KvEntry:
+    leading = left[:-1]
+    key_frag = left[-1]
+    val_parts = [f.text for f in right]
+    val_box = _frag_box(right[0]) if right else None
+    for f in right[1:]:
+        val_box = merge_boxes(val_box, _frag_box(f)) if val_box else _frag_box(f)
+    last_y0 = min(f.y0 for f in left + right)
+    last_val_y0 = min(f.y0 for f in right) if right else None
+    return _KvEntry(
+        leading=leading,
+        key_parts=[key_frag.text],
+        key_box=_frag_box(key_frag),
+        key_closed=key_frag.text.rstrip().endswith(":"),
+        key_x0=key_frag.x0,
+        val_parts=val_parts,
+        val_box=val_box,
+        last_y0=last_y0,
+        last_val_y0=last_val_y0,
+    )
+
+
+def _flush_kv_entry(entry: _KvEntry) -> list[TextFrag]:
+    row = list(entry.leading)
+    row.append(TextFrag(" ".join(entry.key_parts), *entry.key_box))
+    if entry.val_parts and entry.val_box is not None:
+        row.append(TextFrag(" ".join(entry.val_parts), *entry.val_box))
+    return row
+
+
+def _append_kv_right(entry: _KvEntry, right: list[TextFrag]) -> None:
+    if not right:
+        return
+    entry.val_parts.extend(f.text for f in right)
+    for f in right:
+        entry.val_box = (
+            _frag_box(f)
+            if entry.val_box is None
+            else merge_boxes(entry.val_box, _frag_box(f))
         )
+    entry.last_val_y0 = min(f.y0 for f in right)
+
+
+def _fold_kv_row(
+    entry: _KvEntry,
+    left: list[TextFrag],
+    right: list[TextFrag],
+) -> bool:
+    all_nxt = left + right
+    if not all_nxt or entry.last_y0 - max(f.y1 for f in all_nxt) > 9.0:
+        return False
+    if left:
+        left_txt = " ".join(f.text for f in left)
         if (
-            kv >= 3
-            and kv * 2 >= len(pre)
-            and max(f.x1 for r in pre for f in r)
-            <= min(f.x0 for r in rows[j:k] for f in r) + 2.0
+            entry.key_closed
+            or left[0].x0 < entry.key_x0 - 4.0
+            or _is_caps_banner(left_txt)
+        ):
+            return False
+        entry.key_parts.extend(f.text for f in left)
+        for f in left:
+            entry.key_box = merge_boxes(entry.key_box, _frag_box(f))
+        if left_txt.rstrip().endswith(":"):
+            entry.key_closed = True
+    else:
+        ref_y0 = entry.last_val_y0 if entry.last_val_y0 is not None else entry.last_y0
+        if (
+            not right
+            or _SUBLIST_START_RE.match(right[0].text)
+            or ref_y0 - max(f.y1 for f in right) > 9.0
+        ):
+            return False
+    _append_kv_right(entry, right)
+    entry.last_y0 = min(f.y0 for f in all_nxt)
+    return True
+
+
+def coalesce_wrapped_kv_rows(rows: list[list[TextFrag]]) -> list[list[TextFrag]]:
+    """Coalesce multi-line wrapped key-value rows aligned on a recurring value x-edge."""
+    split_x = _detect_kv_split_x(rows)
+    if split_x is None:
+        return rows
+    out: list[list[TextFrag]] = []
+    active: _KvEntry | None = None
+    for row in rows:
+        if any(f.x0 < split_x - 2.0 and f.x1 > split_x + 2.0 for f in row):
+            if active is not None:
+                out.append(_flush_kv_entry(active))
+                active = None
+            out.append(row)
+            continue
+        left = [f for f in row if (f.x0 + f.x1) * 0.5 <= split_x]
+        right = [f for f in row if (f.x0 + f.x1) * 0.5 > split_x]
+        if active is not None and _fold_kv_row(active, left, right):
+            continue
+        if active is not None:
+            out.append(_flush_kv_entry(active))
+            active = None
+        if _starts_kv_entry(left, right):
+            active = _new_kv_entry(left, right)
+        else:
+            out.append(row)
+    if active is not None:
+        out.append(_flush_kv_entry(active))
+    return out
+
+
+def _neighbor_aligns_value(
+    rows: list[list[TextFrag]], idx: int, target_x0: float
+) -> bool:
+    for n in (idx - 1, idx + 1):
+        if (
+            0 <= n < len(rows)
+            and len(rows[n]) >= 3
+            and any(abs(f.x0 - target_x0) <= 2.0 for f in rows[n])
         ):
             return True
     return False
+
+
+def _should_merge_list_marker(rows: list[list[TextFrag]], idx: int) -> bool:
+    row = rows[idx]
+    if len(row) != 2:
+        return False
+    marker, body = row[0], row[1]
+    gap = body.x0 - marker.x1
+    if marker.text in _BULLET_MARKERS:
+        return gap <= 45.0
+    if not _LIST_CLAUSE_RE.match(marker.text) or gap > 55.0:
+        return False
+    if body.text.rstrip().endswith(":") or not any(c.isalpha() for c in body.text):
+        return False
+    return not _neighbor_aligns_value(rows, idx, body.x0)
+
+
+def merge_list_markers(rows: list[list[TextFrag]]) -> list[list[TextFrag]]:
+    """Rejoin hanging-indent bullets and punctuated legal clause markers to their text."""
+    out: list[list[TextFrag]] = []
+    for idx, row in enumerate(rows):
+        if _should_merge_list_marker(rows, idx):
+            box = merge_boxes(_frag_box(row[0]), _frag_box(row[1]))
+            out.append([TextFrag(f"{row[0].text} {row[1].text}", *box)])
+        else:
+            out.append(row)
+    return out
+
+
+def _is_numeric_or_unit_cell(text: str) -> bool:
+    stripped = text.strip()
+    if not stripped:
+        return False
+    return bool(_NUMERIC_OR_UNIT_RE.match(stripped))
+
+
+def _fit_numeric_run_columns(
+    run: list[list[TextFrag]],
+) -> tuple[int, list[tuple[float, float]]] | None:
+    max_k = max(len(r) for r in run)
+    if max_k < 4:
+        return None
+    anchors = [r for r in run if len(r) == max_k]
+    if len(anchors) < 3:
+        return None
+    if sum(1 for r in anchors if r[0].text.rstrip().endswith(":")) * 4 >= len(anchors):
+        return None
+    val_cells = [f.text for r in anchors for f in r[1:]]
+    num_hits = sum(1 for t in val_cells if _is_numeric_or_unit_cell(t))
+    if not val_cells or num_hits * 2 < len(val_cells):
+        return None
+    intervals = [
+        (min(r[c].x0 for r in anchors), max(r[c].x1 for r in anchors))
+        for c in range(max_k)
+    ]
+    for c in range(max_k - 1):
+        if intervals[c][1] >= intervals[c + 1][0] + 2.0:
+            return None
+    return max_k, intervals
+
+
+def _map_sparse_row(
+    row: list[TextFrag], max_k: int, intervals: list[tuple[float, float]]
+) -> list[str]:
+    slots = [""] * max_k
+    last_col = -1
+    for frag in row:
+        f_mid = (frag.x0 + frag.x1) * 0.5
+        best_c = -1
+        best_dist = float("inf")
+        for c, (lo, hi) in enumerate(intervals):
+            if frag.x1 < lo - 8.0 or frag.x0 > hi + 8.0:
+                continue
+            dist = abs(f_mid - (lo + hi) * 0.5)
+            if dist < best_dist:
+                best_dist = dist
+                best_c = c
+        if best_c <= last_col:
+            return [f.text for f in row]
+        slots[best_c] = frag.text
+        last_col = best_c
+    return slots
+
+
+def align_numeric_table_columns(rows: list[list[TextFrag]]) -> list[list[str]]:
+    """Preserve empty column slots inside contiguous numeric financial tables."""
+    out: list[list[str]] = []
+    idx, n = 0, len(rows)
+    while idx < n:
+        if len(rows[idx]) < 2:
+            out.append([f.text for f in rows[idx]])
+            idx += 1
+            continue
+        start = idx
+        idx += 1
+        while idx < n and len(rows[idx]) >= 2:
+            prev_y0 = min(f.y0 for f in rows[idx - 1])
+            cur_y1 = max(f.y1 for f in rows[idx])
+            if prev_y0 - cur_y1 > 28.0:
+                break
+            idx += 1
+        run = rows[start:idx]
+        spec = _fit_numeric_run_columns(run)
+        if spec is None:
+            out.extend([f.text for f in r] for r in run)
+            continue
+        max_k, intervals = spec
+        for r in run:
+            if len(r) == max_k:
+                out.append([f.text for f in r])
+            else:
+                out.append(_map_sparse_row(r, max_k, intervals))
+    return out

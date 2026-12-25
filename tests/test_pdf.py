@@ -836,22 +836,22 @@ def test_pdf_wave3_fidelity_and_triage_regressions() -> None:
                 "Left column paragraph four confirms settlement conventions today.",
             ),
             (
-                320,
+                420,
                 705,
                 "Right column section starts with distinct governance disclosures.",
             ),
             (
-                320,
+                420,
                 690,
                 "Right column paragraph two lists additional covenants and dates.",
             ),
             (
-                320,
+                420,
                 675,
                 "Right column paragraph three details paying agent contact points.",
             ),
             (
-                320,
+                420,
                 660,
                 "Right column paragraph four closes the right column summary block.",
             ),
@@ -862,7 +862,7 @@ def test_pdf_wave3_fidelity_and_triage_regressions() -> None:
             [
                 b"<</Type/Catalog/Pages 2 0 R>>",
                 b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 800 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
                 _font_obj(),
                 _stream_obj(col_stream),
             ]
@@ -1172,16 +1172,16 @@ def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
             (72, 632, "3. Outlook:"),
             (72, 618, "Management expects resilient customer demand to hold"),
             (72, 604, "steady into the coming financial year ahead."),
-            (320, 730, "Right column begins governance commentary for board"),
-            (320, 716, "oversight committees that met quarterly to review"),
-            (320, 702, "capital allocation, audit findings, and risk controls."),
-            (320, 688, "Independent directors confirmed compliance with all"),
-            (320, 674, "applicable listing rules and statutory obligations."),
-            (320, 660, "Shareholder engagement sessions covered remuneration"),
-            (320, 646, "alignment and long-term sustainability milestones."),
-            (320, 632, "Further disclosures appear in the appendix notes."),
-            (320, 618, "External auditors issued an unmodified opinion on"),
-            (320, 604, "the consolidated financial statements for the year."),
+            (370, 730, "Right column begins governance commentary for board"),
+            (370, 716, "oversight committees that met quarterly to review"),
+            (370, 702, "capital allocation, audit findings, and risk controls."),
+            (370, 688, "Independent directors confirmed compliance with all"),
+            (370, 674, "applicable listing rules and statutory obligations."),
+            (370, 660, "Shareholder engagement sessions covered remuneration"),
+            (370, 646, "alignment and long-term sustainability milestones."),
+            (370, 632, "Further disclosures appear in the appendix notes."),
+            (370, 618, "External auditors issued an unmodified opinion on"),
+            (370, 604, "the consolidated financial statements for the year."),
         ]
     )
     res_2c = extract_pdf(_one_page(two_col_with_header))
@@ -1280,3 +1280,298 @@ def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
     assert (time.perf_counter() - t0) < 0.25
     assert all(len(r) == 10 for r in res_ad)
     assert all(len(r) == 10 for r in res_od)
+
+
+def test_pdf_vlm_microscope_layout_helpers() -> None:
+    """Cover _pdf_layout helpers directly: numeric-table gutter rejection, ordinals, and sparse columns."""
+    from doc_extract import _pdf_layout as lay
+
+    # Wide multi-column numeric table must NOT be split vertically by split_prose_column_bands.
+    fin_rows = [
+        [
+            lay.TextFrag(
+                f"Row{i} item label", 40.0, 700.0 - i * 14.0, 120.0, 710.0 - i * 14.0
+            ),
+            lay.TextFrag("100", 140.0, 700.0 - i * 14.0, 165.0, 710.0 - i * 14.0),
+            lay.TextFrag("200", 180.0, 700.0 - i * 14.0, 205.0, 710.0 - i * 14.0),
+            lay.TextFrag("300", 220.0, 700.0 - i * 14.0, 245.0, 710.0 - i * 14.0),
+            lay.TextFrag("400", 290.0, 700.0 - i * 14.0, 315.0, 710.0 - i * 14.0),
+            lay.TextFrag("500", 330.0, 700.0 - i * 14.0, 355.0, 710.0 - i * 14.0),
+            lay.TextFrag("600", 370.0, 700.0 - i * 14.0, 395.0, 710.0 - i * 14.0),
+            lay.TextFrag("700", 410.0, 700.0 - i * 14.0, 435.0, 710.0 - i * 14.0),
+        ]
+        for i in range(6)
+    ]
+    assert lay.split_prose_column_bands(fin_rows) == fin_rows
+
+    # Unbalanced left/right split (e.g. 8 wrapped key lines vs 4 short values) must NOT split.
+    unbal = [
+        [
+            lay.TextFrag(
+                f"Wrapped key phrase line {i} text{':' if i == 7 else ''}",
+                72.0,
+                700.0 - i * 12.0,
+                220.0,
+                709.0 - i * 12.0,
+            ),
+            *(
+                [
+                    lay.TextFrag(
+                        "Right value line text here now",
+                        300.0,
+                        700.0 - i * 12.0,
+                        460.0,
+                        709.0 - i * 12.0,
+                    )
+                ]
+                if i < 4
+                else []
+            ),
+        ]
+        for i in range(8)
+    ]
+    assert lay.split_prose_column_bands(unbal) == unbal
+
+    # Tight ordinal merges ('3' + 'rd ...') while digit+digit superscript ('6.0' + '3') stays separated.
+    ord_row = [
+        lay.TextFrag('the "3', 72.0, 700.0, 110.0, 710.0),
+        lay.TextFrag('rd Supplementary"', 110.8, 702.0, 200.0, 710.0),
+    ]
+    num_sup_row = [
+        lay.TextFrag("6.0", 72.0, 680.0, 90.0, 690.0),
+        lay.TextFrag("3", 90.5, 683.0, 96.0, 690.0),
+    ]
+    merged_inline = lay.merge_tight_inline_frags([ord_row, num_sup_row])
+    assert [f.text for f in merged_inline[0]] == ['the "3rd Supplementary"']
+    assert [f.text for f in merged_inline[1]] == ["6.0", "3"]
+
+    # Sparse numeric rows keep empty slots without shifting columns left.
+    sparse_table = [
+        [
+            lay.TextFrag("Alpha", 72.0, 700.0, 110.0, 710.0),
+            lay.TextFrag("10.0", 160.0, 700.0, 185.0, 710.0),
+            lay.TextFrag("20.0", 220.0, 700.0, 245.0, 710.0),
+            lay.TextFrag("30.0", 280.0, 700.0, 305.0, 710.0),
+        ],
+        [
+            lay.TextFrag("Beta", 72.0, 686.0, 105.0, 696.0),
+            lay.TextFrag("11.0", 160.0, 686.0, 185.0, 696.0),
+            lay.TextFrag("21.0", 220.0, 686.0, 245.0, 696.0),
+            lay.TextFrag("31.0", 280.0, 686.0, 305.0, 696.0),
+        ],
+        [
+            lay.TextFrag("Gamma", 72.0, 672.0, 112.0, 682.0),
+            lay.TextFrag("12.0", 160.0, 672.0, 185.0, 682.0),
+            lay.TextFrag("22.0", 220.0, 672.0, 245.0, 682.0),
+            lay.TextFrag("32.0", 280.0, 672.0, 305.0, 682.0),
+        ],
+        [
+            lay.TextFrag("Delta", 72.0, 658.0, 105.0, 668.0),
+            lay.TextFrag("23.0", 220.0, 658.0, 245.0, 668.0),
+            lay.TextFrag("33.0", 280.0, 658.0, 305.0, 668.0),
+        ],
+    ]
+    aligned = lay.align_numeric_table_columns(sparse_table)
+    assert aligned[3] == ["Delta", "", "23.0", "33.0"]
+
+    # Justified prose right-margin alignment merges wide gaps without touching tables.
+    just_rows = [
+        [
+            lay.TextFrag("Rehabilitation", 72.0, 700.0, 150.0, 710.0),
+            lay.TextFrag("of", 190.0, 700.0, 200.0, 710.0),
+            lay.TextFrag("networks", 240.0, 700.0, 300.0, 710.0),
+        ],
+        [
+            lay.TextFrag("Modernisation", 72.0, 686.0, 148.0, 696.0),
+            lay.TextFrag("of", 195.0, 686.0, 205.0, 696.0),
+            lay.TextFrag("plants", 250.0, 686.0, 300.0, 696.0),
+        ],
+        [
+            lay.TextFrag("Construction", 72.0, 672.0, 145.0, 682.0),
+            lay.TextFrag("of", 188.0, 672.0, 198.0, 682.0),
+            lay.TextFrag("stations", 248.0, 672.0, 300.0, 682.0),
+        ],
+        [
+            lay.TextFrag("Upgrading", 72.0, 658.0, 130.0, 668.0),
+            lay.TextFrag("of", 182.0, 658.0, 192.0, 668.0),
+            lay.TextFrag("capacity", 242.0, 658.0, 300.0, 668.0),
+        ],
+    ]
+    merged_just = lay.merge_unaligned_prose_gaps(just_rows)
+    assert [f.text for f in merged_just[0]] == ["Rehabilitation of networks"]
+
+    # Dense 1,000-row layout pipeline stays fast (O(N log N)).
+    big_rows = [
+        [
+            lay.TextFrag(
+                f"label{r}", 40.0, 2000.0 - r * 12.0, 100.0, 2009.0 - r * 12.0
+            ),
+            lay.TextFrag("1,234", 160.0, 2000.0 - r * 12.0, 190.0, 2009.0 - r * 12.0),
+            lay.TextFrag("5,678", 240.0, 2000.0 - r * 12.0, 270.0, 2009.0 - r * 12.0),
+            lay.TextFrag("9.1%", 320.0, 2000.0 - r * 12.0, 350.0, 2009.0 - r * 12.0),
+        ]
+        for r in range(1000)
+    ]
+    t1 = time.perf_counter()
+    out_big = lay.align_numeric_table_columns(
+        lay.merge_list_markers(
+            lay.coalesce_wrapped_kv_rows(
+                lay.merge_unaligned_prose_gaps(lay.split_prose_column_bands(big_rows))
+            )
+        )
+    )
+    assert (time.perf_counter() - t1) < 0.50
+    assert len(out_big) == 1000
+    assert all(len(r) == 4 for r in out_big)
+
+    # Narrow fragment sitting on KV split_x must never be duplicated across columns.
+    kv_rows = [
+        [
+            lay.TextFrag("Key A:", 72.0, 740.0, 120.0, 750.0),
+            lay.TextFrag("Val A", 300.0, 740.0, 340.0, 750.0),
+        ],
+        [
+            lay.TextFrag("Key B:", 72.0, 720.0, 120.0, 730.0),
+            lay.TextFrag("Val B", 300.0, 720.0, 340.0, 730.0),
+        ],
+        [
+            lay.TextFrag("Key C:", 72.0, 700.0, 120.0, 710.0),
+            lay.TextFrag("Val C", 300.0, 700.0, 340.0, 710.0),
+        ],
+        [
+            lay.TextFrag("-", 298.5, 658.0, 301.5, 668.0),
+            lay.TextFrag("after", 310.0, 658.0, 350.0, 668.0),
+        ],
+    ]
+    coalesced_kv = lay.coalesce_wrapped_kv_rows(kv_rows)
+    flat_tokens = [tok for r in coalesced_kv for f in r for tok in f.text.split()]
+    assert flat_tokens.count("-") == 1
+
+    # Single dense row of 2,000 slightly staggered fragments stays fast (no O(N^2) scan).
+    staggered_row = [
+        lay.TextFrag(
+            f"t{i}",
+            i * 10.0,
+            500.0 + (2.0 if i == 0 else 0.0) + (0.2 if i % 2 else 0.0),
+            i * 10.0 + 6.0,
+            508.0 + (2.0 if i == 0 else 0.0) + (0.2 if i % 2 else 0.0),
+        )
+        for i in range(2000)
+    ]
+    t2 = time.perf_counter()
+    grouped_stagger = lay.group_rows(staggered_row)
+    assert (time.perf_counter() - t2) < 0.25
+    assert sum(len(r) for r in grouped_stagger) == 2000
+
+    # Zero-width fragment sitting exactly on a prose gutter midpoint is not duplicated.
+    zw_band = [
+        [
+            lay.TextFrag(
+                "Left column prose line words one",
+                72.0,
+                700.0 - i * 12.0,
+                200.0,
+                709.0 - i * 12.0,
+            ),
+            *(
+                [lay.TextFrag("|", 250.0, 700.0 - i * 12.0, 250.0, 709.0 - i * 12.0)]
+                if i == 0
+                else []
+            ),
+            lay.TextFrag(
+                "Right column prose line words one",
+                300.0,
+                700.0 - i * 12.0,
+                440.0,
+                709.0 - i * 12.0,
+            ),
+        ]
+        for i in range(5)
+    ]
+    zw_out = lay.split_prose_column_bands(zw_band)
+    assert sum(1 for r in zw_out for f in r if f.text == "|") == 1
+
+
+def test_row_span_index_exactness_and_scaling() -> None:
+    """Verify _RowSpanIndex against review counterexamples, brute-force fuzzing, and RTL scaling."""
+    import random
+    import time
+
+    from doc_extract import _pdf_layout as lay
+
+    # Counterexample A: narrow interval [25, 26] must not mask wide [0, 20].
+    idx_a = lay._RowSpanIndex()
+    idx_a.add(0.0, 20.0)
+    idx_a.add(25.0, 26.0)
+    assert idx_a.has_wide_overlap(10.0, 28.0) is True
+
+    # Counterexample B: right-edge wide interval [25, 35] with overlap == 2.0 must not mask [0, 20].
+    idx_b = lay._RowSpanIndex()
+    idx_b.add(0.0, 20.0)
+    idx_b.add(25.0, 35.0)
+    assert idx_b.has_wide_overlap(10.0, 27.0) is True
+
+    # Counterexample C: zero-width [20, 20] at strict boundary q1 - min_ov must not mask [10, 12].
+    idx_c = lay._RowSpanIndex()
+    idx_c.add(10.0, 12.0)
+    idx_c.add(20.0, 20.0)
+    assert idx_c.has_near_overlap(11.0, 19.0) is True
+    idx_c2 = lay._RowSpanIndex()
+    idx_c2.add(10.0, 12.0)
+    assert idx_c2.has_near_overlap(13.0, 15.0) is False
+
+    # Seeded differential fuzz test across ascending, descending, random, zero-width, and chunk splits.
+    def _merge(ivs: list[tuple[float, float]]) -> list[tuple[float, float]]:
+        out: list[tuple[float, float]] = []
+        for lo, hi in sorted(ivs):
+            if out and out[-1][1] >= lo:
+                out[-1] = (out[-1][0], max(out[-1][1], hi))
+            else:
+                out.append((lo, hi))
+        return out
+
+    rng = random.Random(42)
+    idx = lay._RowSpanIndex()
+    raw_ref: list[tuple[float, float]] = []
+    wide_ref: list[tuple[float, float]] = []
+    for step in range(1000):
+        mode = step % 4
+        if mode == 0:
+            lo = float(step * 3)
+            hi = lo + rng.choice([0.0, 0.5, 2.0, 5.0])
+        elif mode == 1:
+            lo = float((1000 - step) * 3)
+            hi = lo + rng.choice([0.0, 1.0, 3.0, 8.0])
+        else:
+            lo = float(rng.randint(-50, 3100))
+            hi = lo + rng.choice([0.0, 0.5, 1.5, 2.0, 2.5, 10.0, 40.0])
+        idx.add(lo, hi)
+        raw_ref.append((lo, hi))
+        if hi - lo > 2.0:
+            wide_ref.append((lo, hi))
+        if step % 10 == 9:
+            merged_raw = _merge(raw_ref)
+            merged_wide = _merge(wide_ref)
+            for _ in range(5):
+                q0 = float(rng.randint(-60, 3150))
+                q1 = q0 + rng.choice([0.0, 1.0, 2.0, 2.5, 6.0, 25.0])
+                exp_near = any(min(q1, b) - max(q0, a) > -1.0 for a, b in merged_raw)
+                exp_wide = any(min(q1, b) - max(q0, a) > 2.0 for a, b in merged_wide)
+                assert idx.has_near_overlap(q0, q1) is exp_near
+                assert idx.has_wide_overlap(q0, q1) is exp_wide
+
+    # Right-to-left descending arrival across 4,000 fragments on one row stays fast (O(N log N)).
+    rtl_row = [
+        lay.TextFrag(
+            f"r{i}",
+            (4000 - i) * 10.0,
+            500.0 - i * 0.0005,
+            (4000 - i) * 10.0 + 6.0,
+            508.0 - i * 0.0005,
+        )
+        for i in range(4000)
+    ]
+    t0 = time.perf_counter()
+    grouped_rtl = lay.group_rows(rtl_row)
+    assert (time.perf_counter() - t0) < 0.25
+    assert sum(len(r) for r in grouped_rtl) == 4000

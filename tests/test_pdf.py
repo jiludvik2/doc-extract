@@ -1575,3 +1575,152 @@ def test_row_span_index_exactness_and_scaling() -> None:
     grouped_rtl = lay.group_rows(rtl_row)
     assert (time.perf_counter() - t0) < 0.25
     assert sum(len(r) for r in grouped_rtl) == 4000
+
+
+def test_pdf_wave2_table_grid_orientation_triage_and_cli_json() -> None:
+    """Cover Wave 2 helpers: 2000x15 scaling, rotation math, CMap contrast, and CLI JSON."""
+    import json
+    import math
+    import time
+
+    from doc_extract import cli
+    from doc_extract._pdf import (
+        geom as pdf_geom,
+        layout as pdf_lay,
+        tables as pdf_tbl,
+        triage as pdf_triage,
+    )
+    from tests.evaluation.fixtures.pdf import (
+        pdf_broken_tounicode_cmap_mojibake,
+        pdf_rotated_270_horizontal_table_and_ortho_tabs,
+        pdf_sliced_inline_raster_letterhead,
+        pdf_stacked_headers_wrapped_labels_and_boxed_grid,
+        pdf_tight_gap_financial_table_and_sparse_cells,
+    )
+
+    # 1. Rotation snapping across cardinal angles and diagonal rejection.
+    assert pdf_geom.snap_cardinal_angle(0.0) == 0
+    assert pdf_geom.snap_cardinal_angle(math.radians(90.0)) == 90
+    assert pdf_geom.snap_cardinal_angle(math.radians(-90.0)) == 270
+    assert pdf_geom.snap_cardinal_angle(math.radians(179.0)) == 180
+    assert pdf_geom.snap_cardinal_angle(math.radians(45.0)) is None
+
+    # 2. Upright box rotation preserves width/height across all 4 quadrants.
+    box = (10.0, 20.0, 50.0, 80.0)
+    assert pdf_geom.rotate_box_upright(box, 0) == box
+    r90 = pdf_geom.rotate_box_upright(box, 90)
+    assert (r90[2] - r90[0], r90[3] - r90[1]) == (60.0, 40.0)
+    r180 = pdf_geom.rotate_box_upright(box, 180)
+    assert (r180[2] - r180[0], r180[3] - r180[1]) == (40.0, 60.0)
+    r270 = pdf_geom.rotate_box_upright(box, 270)
+    assert (r270[2] - r270[0], r270[3] - r270[1]) == (60.0, 40.0)
+
+    # 3. O(N log N) dense table stress test (2,000 rows x 15 columns) and empty/degenerate guards.
+    assert pdf_tbl.reconstruct_tables([], page_width=612.0) == []
+    assert pdf_tbl.split_panel_spreads([], page_width=842.0) == [[]]
+    dense_rows = [
+        [
+            pdf_lay.TextFrag(
+                f"Row{r}", 40.0, 30000.0 - r * 14.0, 80.0, 30010.0 - r * 14.0
+            ),
+            *[
+                pdf_lay.TextFrag(
+                    f"{r * 10 + c}",
+                    100.0 + c * 32.0,
+                    30000.0 - r * 14.0,
+                    122.0 + c * 32.0,
+                    30010.0 - r * 14.0,
+                )
+                for c in range(14)
+            ],
+        ]
+        for r in range(2000)
+    ]
+    t0 = time.perf_counter()
+    rebuilt = pdf_tbl.reconstruct_tables(dense_rows, page_width=612.0)
+    assert (time.perf_counter() - t0) < 0.75
+    assert len(rebuilt) == 2000
+    assert len(rebuilt[0]) == 15
+
+    # 4. CMap mojibake triage: zero false positives on clean Cyrillic, Greek, accented Latin, math, and short text.
+    clean_samples = (
+        "Финансовый отчёт за 2025 год. Прибыль составила 1 250 млн рублей.",
+        "\u0391\u03c0\u03bf\u03bb\u03bf\u03b3\u03b9\u03c3\u03bc\u03cc\u03c2 \u03b5\u03c4\u03b1\u03b9\u03c1\u03b5\u03af\u03b1\u03c2 \u03b3\u03b9\u03b1 \u03c4\u03bf \u03ad\u03c4\u03bf\u03c2 2025. \u0388\u03c3\u03bf\u03b4\u03b1 \u20ac12,5 \u03b5\u03ba\u03b1\u03c4.",
+        "Résumé exécutif: sociétés françaises, naïve café, ₦500m, £1,200m, ∑xᵢ ≤ β.",
+        "短い日本語テキストとEnglish text mixed together cleanly.",
+        "\x01\x02\x03",  # Too short (<20 chars)
+    )
+    for sample in clean_samples:
+        assert (
+            pdf_triage.detect_broken_text_encoding(sample, has_unmapped_font=True)
+            is None
+        )
+        assert (
+            pdf_triage.detect_broken_text_encoding(sample, has_unmapped_font=False)
+            is None
+        )
+
+    # Positive cases: unmapped font + Cn/Mn/Cc and standalone extreme U+FFFD.
+    assert (
+        pdf_triage.detect_broken_text_encoding(
+            "A" * 40 + "\x01" * 20, has_unmapped_font=True
+        )
+        is not None
+    )
+    assert (
+        pdf_triage.detect_broken_text_encoding(
+            "A" * 40 + "\ufffd" * 10, has_unmapped_font=False
+        )
+        is not None
+    )
+
+    # 5. End-to-end checks on all 5 graduated Wave 2 fixtures.
+    res116 = extract_pdf(pdf_tight_gap_financial_table_and_sparse_cells())
+    assert isinstance(res116, PdfDocument) and res116.outcome == "usable"
+    assert "Energy and water\t17,010\t20,915\t20,757\t5%" in res116.plain_reading_order
+    assert "Water utilities\t1,503\t\t1,957\t2%" in res116.plain_reading_order
+
+    res117 = extract_pdf(pdf_stacked_headers_wrapped_labels_and_boxed_grid())
+    assert isinstance(res117, PdfDocument) and res117.outcome == "usable"
+    assert "INDEX\tCHANGE\tEFFECTIVE DATE (OPEN)" in res117.plain_reading_order
+    assert (
+        "Profit and total comprehensive income for the year\t\t352.2\t-\t352.2"
+        in res117.plain_reading_order
+    )
+
+    res118 = extract_pdf(pdf_rotated_270_horizontal_table_and_ortho_tabs())
+    assert isinstance(res118, PdfDocument) and res118.outcome == "usable"
+    assert "Mine Development\t5.4\t10.6\t12.0" in res118.plain_reading_order
+    assert (
+        "Strategic Report 01-73 Financial Statements 74-120"
+        in res118.plain_reading_order
+    )
+
+    res119 = extract_pdf(pdf_broken_tounicode_cmap_mojibake())
+    assert isinstance(res119, PdfDocument) and res119.outcome == "partial"
+    assert [g.code for g in res119.gaps] == ["broken_text_encoding"]
+
+    res120 = extract_pdf(pdf_sliced_inline_raster_letterhead())
+    assert isinstance(res120, PdfDocument) and res120.outcome == "partial"
+    assert [g.code for g in res120.gaps] == ["inline_raster_omission"]
+
+    # 6. CLI --view json serializes broken_text_encoding gap cleanly.
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+        tf.write(pdf_broken_tounicode_cmap_mojibake())
+        tmp_path = Path(tf.name)
+    try:
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["--format", "pdf", "--view", "json", str(tmp_path)])
+        assert rc == 0
+        payload = json.loads(buf.getvalue())["result"]
+        assert payload["outcome"] == "partial"
+        assert any(g["code"] == "broken_text_encoding" for g in payload["gaps"])
+    finally:
+        tmp_path.unlink(missing_ok=True)

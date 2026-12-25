@@ -836,22 +836,22 @@ def test_pdf_wave3_fidelity_and_triage_regressions() -> None:
                 "Left column paragraph four confirms settlement conventions today.",
             ),
             (
-                320,
+                420,
                 705,
                 "Right column section starts with distinct governance disclosures.",
             ),
             (
-                320,
+                420,
                 690,
                 "Right column paragraph two lists additional covenants and dates.",
             ),
             (
-                320,
+                420,
                 675,
                 "Right column paragraph three details paying agent contact points.",
             ),
             (
-                320,
+                420,
                 660,
                 "Right column paragraph four closes the right column summary block.",
             ),
@@ -862,7 +862,7 @@ def test_pdf_wave3_fidelity_and_triage_regressions() -> None:
             [
                 b"<</Type/Catalog/Pages 2 0 R>>",
                 b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
-                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 800 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
                 _font_obj(),
                 _stream_obj(col_stream),
             ]
@@ -1172,16 +1172,16 @@ def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
             (72, 632, "3. Outlook:"),
             (72, 618, "Management expects resilient customer demand to hold"),
             (72, 604, "steady into the coming financial year ahead."),
-            (320, 730, "Right column begins governance commentary for board"),
-            (320, 716, "oversight committees that met quarterly to review"),
-            (320, 702, "capital allocation, audit findings, and risk controls."),
-            (320, 688, "Independent directors confirmed compliance with all"),
-            (320, 674, "applicable listing rules and statutory obligations."),
-            (320, 660, "Shareholder engagement sessions covered remuneration"),
-            (320, 646, "alignment and long-term sustainability milestones."),
-            (320, 632, "Further disclosures appear in the appendix notes."),
-            (320, 618, "External auditors issued an unmodified opinion on"),
-            (320, 604, "the consolidated financial statements for the year."),
+            (370, 730, "Right column begins governance commentary for board"),
+            (370, 716, "oversight committees that met quarterly to review"),
+            (370, 702, "capital allocation, audit findings, and risk controls."),
+            (370, 688, "Independent directors confirmed compliance with all"),
+            (370, 674, "applicable listing rules and statutory obligations."),
+            (370, 660, "Shareholder engagement sessions covered remuneration"),
+            (370, 646, "alignment and long-term sustainability milestones."),
+            (370, 632, "Further disclosures appear in the appendix notes."),
+            (370, 618, "External auditors issued an unmodified opinion on"),
+            (370, 604, "the consolidated financial statements for the year."),
         ]
     )
     res_2c = extract_pdf(_one_page(two_col_with_header))
@@ -1280,3 +1280,146 @@ def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
     assert (time.perf_counter() - t0) < 0.25
     assert all(len(r) == 10 for r in res_ad)
     assert all(len(r) == 10 for r in res_od)
+
+
+def test_pdf_vlm_microscope_layout_helpers() -> None:
+    """Cover _pdf_layout helpers directly: numeric-table gutter rejection, ordinals, and sparse columns."""
+    from doc_extract import _pdf_layout as lay
+
+    # Wide multi-column numeric table must NOT be split vertically by split_prose_column_bands.
+    fin_rows = [
+        [
+            lay.TextFrag(
+                f"Row{i} item label", 40.0, 700.0 - i * 14.0, 120.0, 710.0 - i * 14.0
+            ),
+            lay.TextFrag("100", 140.0, 700.0 - i * 14.0, 165.0, 710.0 - i * 14.0),
+            lay.TextFrag("200", 180.0, 700.0 - i * 14.0, 205.0, 710.0 - i * 14.0),
+            lay.TextFrag("300", 220.0, 700.0 - i * 14.0, 245.0, 710.0 - i * 14.0),
+            lay.TextFrag("400", 290.0, 700.0 - i * 14.0, 315.0, 710.0 - i * 14.0),
+            lay.TextFrag("500", 330.0, 700.0 - i * 14.0, 355.0, 710.0 - i * 14.0),
+            lay.TextFrag("600", 370.0, 700.0 - i * 14.0, 395.0, 710.0 - i * 14.0),
+            lay.TextFrag("700", 410.0, 700.0 - i * 14.0, 435.0, 710.0 - i * 14.0),
+        ]
+        for i in range(6)
+    ]
+    assert lay.split_prose_column_bands(fin_rows) == fin_rows
+
+    # Unbalanced left/right split (e.g. 8 wrapped key lines vs 4 short values) must NOT split.
+    unbal = [
+        [
+            lay.TextFrag(
+                f"Wrapped key phrase line {i} text{':' if i == 7 else ''}",
+                72.0,
+                700.0 - i * 12.0,
+                220.0,
+                709.0 - i * 12.0,
+            ),
+            *(
+                [
+                    lay.TextFrag(
+                        "Right value line text here now",
+                        300.0,
+                        700.0 - i * 12.0,
+                        460.0,
+                        709.0 - i * 12.0,
+                    )
+                ]
+                if i < 4
+                else []
+            ),
+        ]
+        for i in range(8)
+    ]
+    assert lay.split_prose_column_bands(unbal) == unbal
+
+    # Tight ordinal merges ('3' + 'rd ...') while digit+digit superscript ('6.0' + '3') stays separated.
+    ord_row = [
+        lay.TextFrag('the "3', 72.0, 700.0, 110.0, 710.0),
+        lay.TextFrag('rd Supplementary"', 110.8, 702.0, 200.0, 710.0),
+    ]
+    num_sup_row = [
+        lay.TextFrag("6.0", 72.0, 680.0, 90.0, 690.0),
+        lay.TextFrag("3", 90.5, 683.0, 96.0, 690.0),
+    ]
+    merged_inline = lay.merge_tight_inline_frags([ord_row, num_sup_row])
+    assert [f.text for f in merged_inline[0]] == ['the "3rd Supplementary"']
+    assert [f.text for f in merged_inline[1]] == ["6.0", "3"]
+
+    # Sparse numeric rows keep empty slots without shifting columns left.
+    sparse_table = [
+        [
+            lay.TextFrag("Alpha", 72.0, 700.0, 110.0, 710.0),
+            lay.TextFrag("10.0", 160.0, 700.0, 185.0, 710.0),
+            lay.TextFrag("20.0", 220.0, 700.0, 245.0, 710.0),
+            lay.TextFrag("30.0", 280.0, 700.0, 305.0, 710.0),
+        ],
+        [
+            lay.TextFrag("Beta", 72.0, 686.0, 105.0, 696.0),
+            lay.TextFrag("11.0", 160.0, 686.0, 185.0, 696.0),
+            lay.TextFrag("21.0", 220.0, 686.0, 245.0, 696.0),
+            lay.TextFrag("31.0", 280.0, 686.0, 305.0, 696.0),
+        ],
+        [
+            lay.TextFrag("Gamma", 72.0, 672.0, 112.0, 682.0),
+            lay.TextFrag("12.0", 160.0, 672.0, 185.0, 682.0),
+            lay.TextFrag("22.0", 220.0, 672.0, 245.0, 682.0),
+            lay.TextFrag("32.0", 280.0, 672.0, 305.0, 682.0),
+        ],
+        [
+            lay.TextFrag("Delta", 72.0, 658.0, 105.0, 668.0),
+            lay.TextFrag("23.0", 220.0, 658.0, 245.0, 668.0),
+            lay.TextFrag("33.0", 280.0, 658.0, 305.0, 668.0),
+        ],
+    ]
+    aligned = lay.align_numeric_table_columns(sparse_table)
+    assert aligned[3] == ["Delta", "", "23.0", "33.0"]
+
+    # Justified prose right-margin alignment merges wide gaps without touching tables.
+    just_rows = [
+        [
+            lay.TextFrag("Rehabilitation", 72.0, 700.0, 150.0, 710.0),
+            lay.TextFrag("of", 190.0, 700.0, 200.0, 710.0),
+            lay.TextFrag("networks", 240.0, 700.0, 300.0, 710.0),
+        ],
+        [
+            lay.TextFrag("Modernisation", 72.0, 686.0, 148.0, 696.0),
+            lay.TextFrag("of", 195.0, 686.0, 205.0, 696.0),
+            lay.TextFrag("plants", 250.0, 686.0, 300.0, 696.0),
+        ],
+        [
+            lay.TextFrag("Construction", 72.0, 672.0, 145.0, 682.0),
+            lay.TextFrag("of", 188.0, 672.0, 198.0, 682.0),
+            lay.TextFrag("stations", 248.0, 672.0, 300.0, 682.0),
+        ],
+        [
+            lay.TextFrag("Upgrading", 72.0, 658.0, 130.0, 668.0),
+            lay.TextFrag("of", 182.0, 658.0, 192.0, 668.0),
+            lay.TextFrag("capacity", 242.0, 658.0, 300.0, 668.0),
+        ],
+    ]
+    merged_just = lay.merge_unaligned_prose_gaps(just_rows)
+    assert [f.text for f in merged_just[0]] == ["Rehabilitation of networks"]
+
+    # Dense 1,000-row layout pipeline stays fast (O(N log N)).
+    big_rows = [
+        [
+            lay.TextFrag(
+                f"label{r}", 40.0, 2000.0 - r * 12.0, 100.0, 2009.0 - r * 12.0
+            ),
+            lay.TextFrag("1,234", 160.0, 2000.0 - r * 12.0, 190.0, 2009.0 - r * 12.0),
+            lay.TextFrag("5,678", 240.0, 2000.0 - r * 12.0, 270.0, 2009.0 - r * 12.0),
+            lay.TextFrag("9.1%", 320.0, 2000.0 - r * 12.0, 350.0, 2009.0 - r * 12.0),
+        ]
+        for r in range(1000)
+    ]
+    t1 = time.perf_counter()
+    out_big = lay.align_numeric_table_columns(
+        lay.merge_list_markers(
+            lay.coalesce_wrapped_kv_rows(
+                lay.merge_unaligned_prose_gaps(lay.split_prose_column_bands(big_rows))
+            )
+        )
+    )
+    assert (time.perf_counter() - t1) < 0.50
+    assert len(out_big) == 1000
+    assert all(len(r) == 4 for r in out_big)

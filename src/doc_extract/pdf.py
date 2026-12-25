@@ -25,11 +25,14 @@ from doc_extract._security.error import SecurityError, SecurityErrorCode
 from doc_extract._security.fs import open_regular_source
 
 _TextFrag = _pdf_layout.TextFrag
-_detect_prose_gutter = _pdf_layout.detect_prose_gutter
+_align_numeric_table_columns = _pdf_layout.align_numeric_table_columns
+_coalesce_wrapped_kv_rows = _pdf_layout.coalesce_wrapped_kv_rows
 _group_rows = _pdf_layout.group_rows
 _merge_boxes = _pdf_layout.merge_boxes
+_merge_list_markers = _pdf_layout.merge_list_markers
+_merge_tight_inline_frags = _pdf_layout.merge_tight_inline_frags
 _merge_unaligned_prose_gaps = _pdf_layout.merge_unaligned_prose_gaps
-_needs_kv_regroup = _pdf_layout.needs_kv_regroup
+_split_prose_column_bands = _pdf_layout.split_prose_column_bands
 
 SpanBasis: TypeAlias = Literal["utf8_bytes", "unicode_codepoints"]
 
@@ -1367,6 +1370,13 @@ def _append_frag(
         )
 
 
+def _upright_y_jump(b1: _Box, b2: _Box) -> bool:
+    if max(b1[1], b2[1]) < min(b1[3], b2[3]):
+        return False
+    max_h = max(b1[3] - b1[1], b2[3] - b2[1], 0.0)
+    return abs((b1[1] + b1[3] - b2[1] - b2[3]) * 0.5) > max(4.0, max_h * 0.55)
+
+
 def _extract_line_row(
     read_box: Callable[[int], _Box], raw_line: str, base_off: int, rot: int
 ) -> list[_TextFrag]:
@@ -1386,7 +1396,11 @@ def _extract_line_row(
             break
         if sp - 1 >= cstart:
             b1, b2 = read_box(base_off + sp - 1), read_box(base_off + nxt)
-            if _wide_raw_gap(b1, b2):
+            ub1 = _rotate_box_upright(b1, rot)
+            ub2 = _rotate_box_upright(b2, rot)
+            if _wide_raw_gap(b1, b2) or (
+                _upright_y_jump(b1, b2) and _upright_y_jump(ub1, ub2)
+            ):
                 _append_frag(frags, line[cstart:sp], rbox, b1, rot)
                 cstart, rbox = nxt, b2
             else:
@@ -1488,6 +1502,8 @@ def _extract_page_rows(
                 rows.append(row)
             offset += len(chunk) + 1
         rows = _filter_offpage_rows(rows, cbox, rot)
+        flat = [f for r in rows for f in r]
+        rows = _group_rows(flat)
         return rows, sum(len(f.text) for r in rows for f in r)
     finally:
         tp.close()
@@ -1498,13 +1514,12 @@ def _layout_page_lines(
 ) -> tuple[list[list[str]], list[_TableCandidate], str]:
     if not rows:
         return [], [], ""
-    if _needs_kv_regroup(rows):
-        rows = _group_rows([f for r in rows for f in r])
-    if (gx := _detect_prose_gutter(rows)) is not None:
-        rows = [lr for r in rows if (lr := [f for f in r if f.x1 <= gx])] + [
-            rr for r in rows if (rr := [f for f in r if f.x0 >= gx])
-        ]
-    lines_cells = [[f.text for f in r] for r in _merge_unaligned_prose_gaps(rows)]
+    rows = _merge_tight_inline_frags(rows)
+    rows = _split_prose_column_bands(rows)
+    rows = _merge_unaligned_prose_gaps(rows)
+    rows = _coalesce_wrapped_kv_rows(rows)
+    rows = _merge_list_markers(rows)
+    lines_cells = _align_numeric_table_columns(rows)
     return (
         lines_cells,
         _extract_page_tables(lines_cells, pno),
@@ -1623,6 +1638,14 @@ def _build_pdf_metadata(reader: pypdf.PdfReader, *, owner_perms: bool) -> PdfMet
     )
 
 
+def _append_row_segments(segments: list[tuple[str, bool]], row: list[str]) -> None:
+    for c_idx, cell in enumerate(row):
+        if c_idx > 0:
+            segments.append(("\t", True))
+        if cell:
+            segments.append((cell, False))
+
+
 def _project_document_text(
     pages: list[PageRecord],
     page_lines: dict[int, list[list[str]]],
@@ -1644,10 +1667,7 @@ def _project_document_text(
         for r_idx, row in enumerate(rows):
             if r_idx > 0:
                 segments.append(("\n", True))
-            for c_idx, cell in enumerate(row):
-                if c_idx > 0:
-                    segments.append(("\t", True))
-                segments.append((cell, False))
+            _append_row_segments(segments, row)
             joined = " | ".join(row) if len(row) >= 2 else row[0]
             struct_lines.append(joined)
             if md_lines is not None:

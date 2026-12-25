@@ -1284,7 +1284,7 @@ def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
 
 def test_pdf_vlm_microscope_layout_helpers() -> None:
     """Cover _pdf_layout helpers directly: numeric-table gutter rejection, ordinals, and sparse columns."""
-    from doc_extract import _pdf_layout as lay
+    from doc_extract._pdf import layout as lay
 
     # Wide multi-column numeric table must NOT be split vertically by split_prose_column_bands.
     fin_rows = [
@@ -1497,7 +1497,7 @@ def test_row_span_index_exactness_and_scaling() -> None:
     import random
     import time
 
-    from doc_extract import _pdf_layout as lay
+    from doc_extract._pdf import layout as lay
 
     # Counterexample A: narrow interval [25, 26] must not mask wide [0, 20].
     idx_a = lay._RowSpanIndex()

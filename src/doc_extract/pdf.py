@@ -20,19 +20,34 @@ import pypdf.errors
 import pypdf.generic
 import pypdfium2
 
-from doc_extract import _pdf_layout
+from doc_extract._pdf import (
+    geom as _pdf_geom,
+    layout as _pdf_layout,
+    tables as _pdf_tables,
+)
 from doc_extract._security.error import SecurityError, SecurityErrorCode
 from doc_extract._security.fs import open_regular_source
 
+_PageRules = _pdf_tables.PageRules
 _TextFrag = _pdf_layout.TextFrag
-_align_numeric_table_columns = _pdf_layout.align_numeric_table_columns
+_axis_y_jump = _pdf_geom.axis_y_jump
 _coalesce_wrapped_kv_rows = _pdf_layout.coalesce_wrapped_kv_rows
+_detect_page_angles = _pdf_geom.detect_page_angles
+_extract_page_rules = _pdf_geom.extract_page_rules
+_filter_offpage_rows = _pdf_geom.filter_offpage_rows
 _group_rows = _pdf_layout.group_rows
+_is_sub_frag_gap = _pdf_geom.is_sub_frag_gap
+_isolate_right_margin_tags = _pdf_layout.isolate_right_margin_tags
+_join_ortho_row = _pdf_geom.join_ortho_row
 _merge_boxes = _pdf_layout.merge_boxes
 _merge_list_markers = _pdf_layout.merge_list_markers
 _merge_tight_inline_frags = _pdf_layout.merge_tight_inline_frags
 _merge_unaligned_prose_gaps = _pdf_layout.merge_unaligned_prose_gaps
+_reconstruct_tables = _pdf_tables.reconstruct_tables
+_rotate_box_upright = _pdf_geom.rotate_box_upright
+_snap_cardinal_angle = _pdf_geom.snap_cardinal_angle
 _split_prose_column_bands = _pdf_layout.split_prose_column_bands
+_wide_raw_gap = _pdf_geom.wide_raw_gap
 
 SpanBasis: TypeAlias = Literal["utf8_bytes", "unicode_codepoints"]
 
@@ -1245,16 +1260,6 @@ def _scan_pdf_pages(
             scan.raster_ratio_by_page[pno], scan.image_dom_by_page[pno] = 0.0, False
 
 
-def _rotate_box_upright(box: _Box, rotation: int) -> _Box:
-    x0, y0, x1, y1 = box
-    rot = rotation % 360
-    if rot == 90:
-        return (y0, -x1, y1, -x0)
-    if rot == 180:
-        return (-x1, -y1, -x0, -y0)
-    return (-y1, x0, -y0, x1) if rot == 270 else box
-
-
 def _make_charbox_reader(tp: pypdfium2.PdfTextPage) -> Callable[[int], _Box]:
     raw, get_box = tp.raw, pypdfium2.raw.FPDFText_GetCharBox
     left, right, bottom, top = (ctypes.c_double() for _ in range(4))
@@ -1267,18 +1272,6 @@ def _make_charbox_reader(tp: pypdfium2.PdfTextPage) -> Callable[[int], _Box]:
         return (left.value, bottom.value, right.value, top.value)
 
     return _read
-
-
-def _wide_raw_gap(b1: _Box, b2: _Box) -> bool:
-    sep_x = max(b1[0], b2[0]) - min(b1[2], b2[2])
-    sep_y = max(b1[1], b2[1]) - min(b1[3], b2[3])
-    if sep_x <= 12.0 and sep_y <= 12.0:
-        return False
-    lim = max(
-        12.0,
-        max(b1[2] - b1[0], b1[3] - b1[1], b2[2] - b2[0], b2[3] - b2[1], 0.0) * 1.1,
-    )
-    return sep_x > lim or sep_y > lim
 
 
 def _iter_pdfium_unicode_chars(tp: pypdfium2.PdfTextPage) -> list[tuple[str, _Box]]:
@@ -1303,17 +1296,45 @@ def _iter_pdfium_unicode_chars(tp: pypdfium2.PdfTextPage) -> list[tuple[str, _Bo
     return chars
 
 
+def _assemble_ortho_lines(
+    ortho_by_ang: dict[int, list[tuple[str, _Box]]],
+) -> list[str]:
+    lines: list[str] = []
+    for ang in sorted(ortho_by_ang):
+        chars = ortho_by_ang[ang]
+        if not chars:
+            continue
+        frags = _assemble_char_frags(chars)
+        lines.extend(
+            joined for row in _group_rows(frags) if (joined := _join_ortho_row(row))
+        )
+    return lines
+
+
 def _chars_to_frags(
-    tp: pypdfium2.PdfTextPage, cropbox: _Box, strikes: list[_Box], rotation: int
-) -> tuple[list[_TextFrag], int, int]:
+    tp: pypdfium2.PdfTextPage,
+    cropbox: _Box,
+    strikes: list[_Box],
+    rotation: int,
+    *,
+    ortho_angles: frozenset[int] = frozenset(),
+) -> tuple[list[_TextFrag], list[str], int, int]:
     unicode_chars = _iter_pdfium_unicode_chars(tp)
     if not unicode_chars:
-        return [], 0, 0
+        return [], [], 0, 0
     cx0, cy0, cx1, cy1 = cropbox
     kept: list[tuple[str, _Box]] = []
+    ortho_by_ang: dict[int, list[tuple[str, _Box]]] = {}
+    raw = tp.raw
+    get_ang = pypdfium2.raw.FPDFText_GetCharAngle
     struck, clipped = 0, 0
+    char_idx = 0
+    last_ortho: int | None = None
     for ch, raw_box in unicode_chars:
         mx, my = (raw_box[0] + raw_box[2]) * 0.5, (raw_box[1] + raw_box[3]) * 0.5
+        step = 2 if ord(ch) > 0xFFFF else 1
+        cur_idx = char_idx
+        char_idx += step
         if mx < cx0 - 0.5 or mx > cx1 + 0.5 or my < cy0 - 0.5 or my > cy1 + 0.5:
             clipped += not ch.isspace()
             continue
@@ -1322,8 +1343,33 @@ def _chars_to_frags(
         ):
             struck += not ch.isspace()
             continue
+        if ortho_angles:
+            if ch.isspace():
+                if last_ortho is not None:
+                    o_rot = (360 - last_ortho) % 360
+                    ortho_by_ang.setdefault(last_ortho, []).append(
+                        (ch, _rotate_box_upright(raw_box, o_rot))
+                    )
+                    if ch in ("\r", "\n"):
+                        last_ortho = None
+                    continue
+            else:
+                card = _snap_cardinal_angle(float(get_ang(raw, cur_idx)))
+                if card in ortho_angles:
+                    last_ortho = card
+                    o_rot = (360 - card) % 360
+                    ortho_by_ang.setdefault(card, []).append(
+                        (ch, _rotate_box_upright(raw_box, o_rot))
+                    )
+                    continue
+                last_ortho = None
         kept.append((ch, _rotate_box_upright(raw_box, rotation)))
-    return _assemble_char_frags(kept), struck, clipped
+    return (
+        _assemble_char_frags(kept),
+        _assemble_ortho_lines(ortho_by_ang),
+        struck,
+        clipped,
+    )
 
 
 def _assemble_char_frags(chars: list[tuple[str, _Box]]) -> list[_TextFrag]:
@@ -1341,40 +1387,53 @@ def _assemble_char_frags(chars: list[tuple[str, _Box]]) -> list[_TextFrag]:
         box = None
 
     prev_r = 0.0
+    prev_b: _Box | None = None
     for ch, b in chars:
         if ch in ("\r", "\n"):
             _flush()
+            prev_b = None
             continue
-        if box is not None:
+        if box is not None and prev_b is not None:
+            same_lig = all(abs(b[k] - prev_b[k]) <= 0.1 for k in range(4))
             ref_h = max(b[3] - b[1], box[3] - box[1], 0.0)
             same_y = (
                 (b[1] >= box[1] - 2.5 and b[3] <= box[3] + 2.5)
                 or abs((b[1] + b[3] - box[1] - box[3]) * 0.5) <= max(4.0, ref_h * 0.45)
                 or abs(b[1] - box[1]) <= max(2.5, ref_h * 0.30)
             )
-            if not same_y or (b[0] - prev_r) > 12.0 or (b[0] - prev_r) < -4.0:
+            if not same_lig and (
+                not same_y or (b[0] - prev_r) > 12.0 or (b[0] - prev_r) < -4.0
+            ):
                 _flush()
         box = b if box is None else _merge_boxes(box, b)
         cur_text.append(ch)
         prev_r = max(b[2], b[0])
+        prev_b = b
     _flush()
     return frags
 
 
 def _append_frag(
-    frags: list[_TextFrag], raw: str, box_a: _Box, box_b: _Box, rot: int
+    frags: list[_TextFrag],
+    raw: str,
+    span_box: _Box,
+    rot: int,
+    sub_frags: tuple[tuple[str, float, float], ...] = (),
 ) -> None:
     if txt := " ".join(raw.replace("\ufffe", "-").split()):
-        frags.append(
-            _TextFrag(txt, *_rotate_box_upright(_merge_boxes(box_a, box_b), rot))
-        )
+        frags.append(_TextFrag(txt, *_rotate_box_upright(span_box, rot), sub_frags))
 
 
-def _axis_y_jump(b1: _Box, b2: _Box) -> bool:
-    if max(b1[1], b2[1]) < min(b1[3], b2[3]):
-        return False
-    max_h = max(b1[3] - b1[1], b2[3] - b2[1], 0.0)
-    return abs((b1[1] + b1[3] - b2[1] - b2[3]) * 0.5) > max(4.0, max_h * 0.55)
+def _flush_sub_seg(
+    subs: list[tuple[str, float, float]],
+    raw: str,
+    box_a: _Box,
+    box_b: _Box,
+    rot: int,
+) -> None:
+    if txt := " ".join(raw.replace("\ufffe", "-").split()):
+        ub = _rotate_box_upright(_merge_boxes(box_a, box_b), rot)
+        subs.append((txt, ub[0], ub[2]))
 
 
 def _extract_line_row(
@@ -1388,6 +1447,8 @@ def _extract_line_row(
     e = s + len(stripped)
     frags: list[_TextFrag] = []
     cstart, pos, rbox = s, s, read_box(base_off + s)
+    sub_start, sub_rbox = s, rbox
+    cur_subs: list[tuple[str, float, float]] = []
     while (sp := line.find(" ", pos, e)) >= 0:
         nxt = sp + 1
         while nxt < e and line[nxt] == " ":
@@ -1396,18 +1457,30 @@ def _extract_line_row(
             break
         if sp - 1 >= cstart:
             b1, b2 = read_box(base_off + sp - 1), read_box(base_off + nxt)
-            ub1 = _rotate_box_upright(b1, rot)
-            ub2 = _rotate_box_upright(b2, rot)
-            # Require jump on both raw and upright axes so rotated /Rotate 270 lines stay intact.
+            ub1, ub2 = _rotate_box_upright(b1, rot), _rotate_box_upright(b2, rot)
             if _wide_raw_gap(b1, b2) or (
                 _axis_y_jump(b1, b2) and _axis_y_jump(ub1, ub2)
             ):
-                _append_frag(frags, line[cstart:sp], rbox, b1, rot)
+                if cur_subs:
+                    _flush_sub_seg(cur_subs, line[sub_start:sp], sub_rbox, b1, rot)
+                _append_frag(
+                    frags, line[cstart:sp], _merge_boxes(rbox, b1), rot, tuple(cur_subs)
+                )
+                cur_subs = []
                 cstart, rbox = nxt, b2
+                sub_start, sub_rbox = nxt, b2
             else:
+                if _is_sub_frag_gap(line[sp - 1], line[nxt], ub1, ub2):
+                    _flush_sub_seg(cur_subs, line[sub_start:sp], sub_rbox, b1, rot)
+                    sub_start, sub_rbox = nxt, b2
                 rbox = _merge_boxes(rbox, b2)
         pos = nxt
-    _append_frag(frags, line[cstart:e], rbox, read_box(base_off + e - 1), rot)
+    end_box = read_box(base_off + e - 1)
+    if cur_subs:
+        _flush_sub_seg(cur_subs, line[sub_start:e], sub_rbox, end_box, rot)
+    _append_frag(
+        frags, line[cstart:e], _merge_boxes(rbox, end_box), rot, tuple(cur_subs)
+    )
     frags.sort(key=lambda f: f.x0)
     return frags
 
@@ -1416,14 +1489,17 @@ def _extract_clipped_or_struck_rows(
     tp: pypdfium2.PdfTextPage,
     pno: int,
     scan: _PdfScanState,
-    rot: int,
+    angle_cfg: tuple[int, frozenset[int]],
     *,
     has_crop_diff: bool,
-) -> tuple[list[list[_TextFrag]], int]:
+) -> tuple[list[list[_TextFrag]], list[str], int]:
+    rot, ortho_angles = angle_cfg
     cbox = scan.cropboxes_by_page.get(pno, (0.0, 0.0, 612.0, 792.0))
     mbox = scan.mediaboxes_by_page.get(pno, cbox)
     strikes = scan.strikeouts_by_page.get(pno, [])
-    frags, struck, clipped = _chars_to_frags(tp, cbox, strikes, rot)
+    frags, ortho_lines, struck, clipped = _chars_to_frags(
+        tp, cbox, strikes, rot, ortho_angles=ortho_angles
+    )
     loc = f"page:{pno}"
     if struck > 0 or strikes:
         _add_gap(
@@ -1441,43 +1517,27 @@ def _extract_clipped_or_struck_rows(
             location=loc,
             count=clipped or None,
         )
-    return _group_rows(frags), sum(len(f.text) for f in frags)
-
-
-def _filter_offpage_rows(
-    rows: list[list[_TextFrag]], cbox: _Box, rot: int
-) -> list[list[_TextFrag]]:
-    ux0, uy0, ux1, uy1 = _rotate_box_upright(cbox, rot)
-    if ux1 <= ux0 or uy1 <= uy0:
-        return rows
-    kept_rows: list[list[_TextFrag]] = []
-    for row in rows:
-        kept = [
-            f
-            for f in row
-            if not (
-                f.x1 < ux0 - 0.5
-                or f.x0 > ux1 + 0.5
-                or f.y1 < uy0 - 0.5
-                or f.y0 > uy1 + 0.5
-            )
-        ]
-        if kept:
-            kept_rows.append(kept)
-    return kept_rows
+    total_chars = sum(len(f.text) for f in frags) + sum(len(ln) for ln in ortho_lines)
+    return _group_rows(frags), ortho_lines, total_chars
 
 
 def _extract_page_rows(
     page: pypdfium2.PdfPage, pno: int, scan: _PdfScanState
-) -> tuple[list[list[_TextFrag]], int]:
-    rot = int(page.get_rotation()) % 360
+) -> tuple[list[list[_TextFrag]], list[str], int, int]:
+    page_rot = int(page.get_rotation()) % 360
     cbox = scan.cropboxes_by_page.get(pno, (0.0, 0.0, 612.0, 792.0))
     mbox = scan.mediaboxes_by_page.get(pno, cbox)
     tp = page.get_textpage()
     try:
         n_chars = int(tp.count_chars())
         if n_chars == 0:
-            return [], 0
+            return [], [], 0, page_rot
+        dom_ang, rot, has_ortho = _detect_page_angles(tp, n_chars, page_rot)
+        ortho_angles = (
+            frozenset({(dom_ang + 90) % 360, (dom_ang + 270) % 360})
+            if has_ortho
+            else frozenset()
+        )
         raw_str = str(tp.get_text_range(0, n_chars) or "")
         has_crop = False
         if cbox != mbox:
@@ -1489,14 +1549,24 @@ def _extract_page_rows(
             )
             has_crop = len("".join(bounded.split())) < len("".join(raw_str.split()))
         if scan.strikeouts_by_page.get(pno) or has_crop:
-            return _extract_clipped_or_struck_rows(
-                tp, pno, scan, rot, has_crop_diff=has_crop
+            rows, ortho_lines, total_chars = _extract_clipped_or_struck_rows(
+                tp,
+                pno,
+                scan,
+                (rot, ortho_angles),
+                has_crop_diff=has_crop,
             )
-        if len(raw_str) != n_chars:
-            frags, _, _ = _chars_to_frags(tp, cbox, [], rot)
-            return _group_rows(frags), sum(len(f.text) for f in frags)
+            return rows, ortho_lines, total_chars, rot
+        if len(raw_str) != n_chars or has_ortho:
+            frags, ortho_lines, _, _ = _chars_to_frags(
+                tp, cbox, [], rot, ortho_angles=ortho_angles
+            )
+            total_chars = sum(len(f.text) for f in frags) + sum(
+                len(ln) for ln in ortho_lines
+            )
+            return _group_rows(frags), ortho_lines, total_chars, rot
         read_box = _make_charbox_reader(tp)
-        rows: list[list[_TextFrag]] = []
+        rows = []
         offset = 0
         for chunk in raw_str.split("\n"):
             if row := _extract_line_row(read_box, chunk, offset, rot):
@@ -1505,25 +1575,43 @@ def _extract_page_rows(
         rows = _filter_offpage_rows(rows, cbox, rot)
         flat = [f for r in rows for f in r]
         rows = _group_rows(flat)
-        return rows, sum(len(f.text) for r in rows for f in r)
+        return rows, [], sum(len(f.text) for r in rows for f in r), rot
     finally:
         tp.close()
 
 
 def _layout_page_lines(
-    rows: list[list[_TextFrag]], pno: int
+    rows: list[list[_TextFrag]],
+    pno: int,
+    *,
+    ortho_lines: list[str] | None = None,
+    page_width: float = 0.0,
+    rules: _PageRules | None = None,
 ) -> tuple[list[list[str]], list[_TableCandidate], str]:
-    if not rows:
+    if not rows and not ortho_lines:
         return [], [], ""
-    rows = _merge_tight_inline_frags(rows)
-    rows = _split_prose_column_bands(rows)
-    rows = _merge_unaligned_prose_gaps(rows)
-    rows = _coalesce_wrapped_kv_rows(rows)
-    rows = _merge_list_markers(rows)
-    lines_cells = _align_numeric_table_columns(rows)
+    margin_tags: list[str] = []
+    if rows:
+        rows = _merge_tight_inline_frags(rows)
+        rows = _split_prose_column_bands(rows)
+        rows = _merge_unaligned_prose_gaps(rows)
+        rows, margin_tags = _isolate_right_margin_tags(rows, page_width=page_width)
+        rows = _coalesce_wrapped_kv_rows(rows)
+        rows = _merge_list_markers(rows)
+        lines_cells = _reconstruct_tables(
+            rows, rules if rules is not None else _PageRules(), page_width=page_width
+        )
+    else:
+        lines_cells = []
+    tables = _extract_page_tables(lines_cells, pno)
+    for tag in margin_tags:
+        lines_cells.append([tag])
+    if ortho_lines:
+        for ln in ortho_lines:
+            lines_cells.append([ln])
     return (
         lines_cells,
-        _extract_page_tables(lines_cells, pno),
+        tables,
         "\n".join("\t".join(c) for c in lines_cells),
     )
 
@@ -1763,7 +1851,8 @@ def _extract_all_pages(
             pno = idx + 1
             cbox = scan.cropboxes_by_page.get(pno, (0.0, 0.0, 612.0, 792.0))
             try:
-                rows, char_cnt = _extract_page_rows(pg, pno, scan)
+                rows, ortho_lines, char_cnt, eff_rot = _extract_page_rows(pg, pno, scan)
+                page_rules = _extract_page_rules(pg, eff_rot) if rows else _PageRules()
             finally:
                 pg.close()
             is_dom = scan.image_dom_by_page.get(pno, False)
@@ -1780,7 +1869,15 @@ def _extract_all_pages(
                     "Page contains vector/raster scan graphics without text",
                     location=f"page:{pno}",
                 )
-            lines_cells, cands, plain = _layout_page_lines(rows, pno)
+            ucbox = _rotate_box_upright(cbox, eff_rot)
+            page_w = ucbox[2] - ucbox[0]
+            lines_cells, cands, plain = _layout_page_lines(
+                rows,
+                pno,
+                ortho_lines=ortho_lines,
+                page_width=page_w,
+                rules=page_rules,
+            )
             page_lines[pno] = lines_cells
             table_cands.extend(cands)
             w_pt, h_pt = cbox[2] - cbox[0], cbox[3] - cbox[1]

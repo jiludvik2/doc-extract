@@ -212,6 +212,39 @@ class DocxDocument:
     gaps: tuple[DocxGap, ...]
 
 
+@dataclass(frozen=True, slots=True)
+class _StyleInfo:
+    based_on: str | None = None
+    num_id: str | None = None
+    ilvl: int | None = None
+    outline_lvl: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _LevelDef:
+    num_fmt: str
+    lvl_text: str
+    start: int = 1
+    lvl_restart: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class _NumDef:
+    abstract_id: str
+    level_overrides: dict[int, tuple[int | None, _LevelDef | None]] = field(
+        default_factory=dict
+    )
+
+
+@dataclass(slots=True)
+class _NumberingState:
+    styles: dict[str, _StyleInfo] = field(default_factory=dict)
+    abstract_nums: dict[str, dict[int, _LevelDef]] = field(default_factory=dict)
+    nums: dict[str, _NumDef] = field(default_factory=dict)
+    counters: dict[tuple[str, int], int] = field(default_factory=dict)
+    has_numbering_xml: bool = False
+
+
 @dataclass(slots=True)
 class _DocxPackageState:
     xml_by_fold: dict[str, bytes] = field(default_factory=dict)
@@ -220,6 +253,7 @@ class _DocxPackageState:
     moved_from_revisions: int = 0
     media_count: int = 0
     rels_map: dict[str, str] = field(default_factory=dict)
+    numbering: _NumberingState | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +261,7 @@ class _ParagraphFlowItem:
     text: str
     heading_level: int | None = None
     is_list_item: bool = False
+    is_tabbed_def: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -501,6 +536,7 @@ _INLINE_TOKEN_MAP: dict[str, str] = {
     "instrText": "",
     "txbxContent": "",
     "tab": "\t",
+    "ptab": "\t",
     "br": "\n",
     "cr": "\n",
 }
@@ -626,18 +662,288 @@ def _extract_table(
     return tuple(rows)
 
 
-def _has_active_num_pr(num_pr: etree._Element) -> bool:
+_ROMAN_VALS: tuple[tuple[int, str], ...] = (
+    (1000, "M"),
+    (900, "CM"),
+    (500, "D"),
+    (400, "CD"),
+    (100, "C"),
+    (90, "XC"),
+    (50, "L"),
+    (40, "XL"),
+    (10, "X"),
+    (9, "IX"),
+    (5, "V"),
+    (4, "IV"),
+    (1, "I"),
+)
+_LVL_PLACEHOLDER_RE = re.compile(r"%([1-9])")
+
+
+def _to_roman(num: int) -> str:
+    if num <= 0 or num > 3999:
+        return str(num)
+    out: list[str] = []
+    rem = num
+    for val, sym in _ROMAN_VALS:
+        cnt, rem = divmod(rem, val)
+        if cnt:
+            out.append(sym * cnt)
+    return "".join(out)
+
+
+def _to_alpha(num: int, *, upper: bool) -> str:
+    if num <= 0:
+        return str(num)
+    chars: list[str] = []
+    rem = num
+    while rem > 0:
+        rem, idx = divmod(rem - 1, 26)
+        chars.append(chr((65 if upper else 97) + idx))
+    return "".join(reversed(chars))
+
+
+def _format_counter(value: int, num_fmt: str) -> str:
+    if num_fmt == "lowerLetter":
+        return _to_alpha(value, upper=False)
+    if num_fmt == "upperLetter":
+        return _to_alpha(value, upper=True)
+    if num_fmt == "lowerRoman":
+        return _to_roman(value).lower()
+    if num_fmt == "upperRoman":
+        return _to_roman(value)
+    return str(value)
+
+
+def _parse_int_attr(
+    el: etree._Element, local: str, default: int | None = None
+) -> int | None:
+    raw = _get_w_attr(el, local)
+    if raw is None:
+        return default
+    try:
+        return int(raw.strip())
+    except ValueError:
+        return default
+
+
+def _parse_num_pr(num_pr: etree._Element) -> tuple[str | None, int | None]:
+    num_id: str | None = None
+    ilvl: int | None = None
     for sub in num_pr:
         s_ns, s_local = _split_tag(sub.tag)
-        if s_ns in _W_NS_SET and s_local == "numId":
+        if s_ns not in _W_NS_SET:
+            continue
+        if s_local == "numId":
             val = (_get_w_attr(sub, "val") or "").strip()
-            return bool(val) and val != "0"
-    return False
+            num_id = val if val else None
+        elif s_local == "ilvl":
+            ilvl = _parse_int_attr(sub, "val")
+    return num_id, ilvl
 
 
-def _extract_paragraph_style(p_el: etree._Element) -> tuple[int | None, bool]:
-    heading_level: int | None = None
-    is_list_item = False
+def _parse_lvl_def(lvl_el: etree._Element) -> _LevelDef:
+    num_fmt = "decimal"
+    lvl_text = "%1."
+    start = 1
+    lvl_restart: int | None = None
+    for child in lvl_el:
+        c_ns, c_local = _split_tag(child.tag)
+        if c_ns not in _W_NS_SET:
+            continue
+        if c_local == "numFmt":
+            num_fmt = (_get_w_attr(child, "val") or "decimal").strip()
+        elif c_local == "lvlText":
+            lvl_text = _get_w_attr(child, "val") or ""
+        elif c_local == "start":
+            parsed = _parse_int_attr(child, "val", 1)
+            start = max(parsed, 0) if parsed is not None else 1
+        elif c_local == "lvlRestart":
+            lvl_restart = _parse_int_attr(child, "val")
+    return _LevelDef(num_fmt, lvl_text, start, lvl_restart)
+
+
+def _parse_style_ppr(
+    ppr: etree._Element,
+) -> tuple[str | None, int | None, int | None]:
+    num_id: str | None = None
+    ilvl: int | None = None
+    outline_lvl: int | None = None
+    for prop in ppr:
+        p_ns, p_local = _split_tag(prop.tag)
+        if p_ns not in _W_NS_SET:
+            continue
+        if p_local == "numPr":
+            num_id, ilvl = _parse_num_pr(prop)
+        elif p_local == "outlineLvl":
+            outline_lvl = _parse_int_attr(prop, "val")
+    return num_id, ilvl, outline_lvl
+
+
+def _parse_styles_map(xml_by_fold: dict[str, bytes]) -> dict[str, _StyleInfo]:
+    raw = xml_by_fold.get("word/styles.xml")
+    if raw is None:
+        return {}
+    root = _parse_part_xml(raw, "word/styles.xml")
+    if isinstance(root, DocxFailure):
+        return {}
+    styles: dict[str, _StyleInfo] = {}
+    for st in root:
+        s_ns, s_local = _split_tag(st.tag)
+        if s_ns not in _W_NS_SET or s_local != "style":
+            continue
+        sid = _get_w_attr(st, "styleId")
+        if not sid:
+            continue
+        based_on: str | None = None
+        num_id: str | None = None
+        ilvl: int | None = None
+        outline_lvl: int | None = None
+        for ch in st:
+            c_ns, c_local = _split_tag(ch.tag)
+            if c_ns not in _W_NS_SET:
+                continue
+            if c_local == "basedOn":
+                based_on = _get_w_attr(ch, "val")
+            elif c_local == "pPr":
+                num_id, ilvl, outline_lvl = _parse_style_ppr(ch)
+        styles[sid] = _StyleInfo(based_on, num_id, ilvl, outline_lvl)
+    return styles
+
+
+def _parse_abstract_num_levels(el: etree._Element) -> dict[int, _LevelDef]:
+    lvls: dict[int, _LevelDef] = {}
+    for sub in el:
+        if _split_tag(sub.tag)[1] == "lvl":
+            idx = _parse_int_attr(sub, "ilvl", 0)
+            if idx is not None:
+                lvls[idx] = _parse_lvl_def(sub)
+    return lvls
+
+
+def _parse_num_override(ov_el: etree._Element) -> tuple[int | None, _LevelDef | None]:
+    so: int | None = None
+    ld: _LevelDef | None = None
+    for ov in ov_el:
+        ov_local = _split_tag(ov.tag)[1]
+        if ov_local == "startOverride":
+            so = _parse_int_attr(ov, "val")
+        elif ov_local == "lvl":
+            ld = _parse_lvl_def(ov)
+    return so, ld
+
+
+def _parse_num_def(el: etree._Element) -> _NumDef:
+    aid = ""
+    overrides: dict[int, tuple[int | None, _LevelDef | None]] = {}
+    for sub in el:
+        sub_local = _split_tag(sub.tag)[1]
+        if sub_local == "abstractNumId":
+            aid = (_get_w_attr(sub, "val") or "").strip()
+        elif sub_local == "lvlOverride":
+            idx = _parse_int_attr(sub, "ilvl", 0)
+            if idx is not None:
+                overrides[idx] = _parse_num_override(sub)
+    return _NumDef(aid, overrides)
+
+
+def _parse_numbering_xml(
+    xml_by_fold: dict[str, bytes],
+) -> tuple[bool, dict[str, dict[int, _LevelDef]], dict[str, _NumDef]]:
+    raw = xml_by_fold.get("word/numbering.xml")
+    if raw is None:
+        return False, {}, {}
+    root = _parse_part_xml(raw, "word/numbering.xml")
+    if isinstance(root, DocxFailure):
+        return False, {}, {}
+    abstract_nums: dict[str, dict[int, _LevelDef]] = {}
+    nums: dict[str, _NumDef] = {}
+    for el in root:
+        ns, local = _split_tag(el.tag)
+        if ns not in _W_NS_SET:
+            continue
+        if local == "abstractNum" and (aid := _get_w_attr(el, "abstractNumId")):
+            abstract_nums[aid] = _parse_abstract_num_levels(el)
+        elif local == "num" and (nid := _get_w_attr(el, "numId")):
+            nums[nid] = _parse_num_def(el)
+    return True, abstract_nums, nums
+
+
+def _build_numbering_state(xml_by_fold: dict[str, bytes]) -> _NumberingState:
+    styles = _parse_styles_map(xml_by_fold)
+    has_num, abstract_nums, nums = _parse_numbering_xml(xml_by_fold)
+    return _NumberingState(styles, abstract_nums, nums, {}, has_num)
+
+
+def _resolve_style_chain(
+    style_id: str | None, styles: dict[str, _StyleInfo]
+) -> tuple[str | None, int | None, int | None]:
+    num_id: str | None = None
+    ilvl: int | None = None
+    outline_lvl: int | None = None
+    cur = style_id
+    seen: set[str] = set()
+    for _ in range(32):
+        if not cur or cur in seen or cur not in styles:
+            break
+        seen.add(cur)
+        info = styles[cur]
+        if num_id is None and info.num_id is not None:
+            num_id = info.num_id
+        if ilvl is None and info.ilvl is not None:
+            ilvl = info.ilvl
+        if outline_lvl is None and info.outline_lvl is not None:
+            outline_lvl = info.outline_lvl
+        cur = info.based_on
+    return num_id, ilvl, outline_lvl
+
+
+def _resolve_level_def(
+    num_id: str, ilvl: int, nstate: _NumberingState
+) -> tuple[_LevelDef | None, int]:
+    num_def = nstate.nums.get(num_id)
+    if num_def is None:
+        return None, 1
+    base_lvls = nstate.abstract_nums.get(num_def.abstract_id, {})
+    so, ov_lvl = num_def.level_overrides.get(ilvl, (None, None))
+    lvl_def = ov_lvl if ov_lvl is not None else base_lvls.get(ilvl)
+    if lvl_def is None:
+        return None, 1
+    return lvl_def, (so if so is not None else lvl_def.start)
+
+
+def _advance_counter(
+    num_id: str, ilvl: int, nstate: _NumberingState, lvl_def: _LevelDef, start_val: int
+) -> str:
+    key = (num_id, ilvl)
+    cur = nstate.counters.get(key)
+    val = start_val if cur is None else cur + 1
+    nstate.counters[key] = val
+    for deep in range(ilvl + 1, 9):
+        deep_def, _ = _resolve_level_def(num_id, deep, nstate)
+        if deep_def is not None and deep_def.lvl_restart == 0:
+            continue
+        nstate.counters.pop((num_id, deep), None)
+
+    def _sub(match: re.Match[str]) -> str:
+        ref_lvl = int(match.group(1)) - 1
+        r_def, r_start = _resolve_level_def(num_id, ref_lvl, nstate)
+        r_val = nstate.counters.get((num_id, ref_lvl), r_start)
+        r_fmt = r_def.num_fmt if r_def is not None else lvl_def.num_fmt
+        return _format_counter(r_val, r_fmt)
+
+    return _LVL_PLACEHOLDER_RE.sub(_sub, lvl_def.lvl_text).strip()
+
+
+def _read_p_props(
+    p_el: etree._Element,
+) -> tuple[str | None, str | None, int | None, int | None, bool, bool]:
+    style_id: str | None = None
+    num_id: str | None = None
+    ilvl: int | None = None
+    outline_lvl: int | None = None
+    has_num_pr = False
+    is_hanging_def = False
     for child in p_el:
         ns, local = _split_tag(child.tag)
         if ns in _W_NS_SET and local == "pPr":
@@ -646,14 +952,118 @@ def _extract_paragraph_style(p_el: etree._Element) -> tuple[int | None, bool]:
                 if p_ns not in _W_NS_SET:
                     continue
                 if p_local == "pStyle":
-                    val = _get_w_attr(prop, "val")
-                    match = _HEADING_STYLE_RE.match(val.strip()) if val else None
-                    if match:
-                        heading_level = int(match.group(1))
+                    style_id = _get_w_attr(prop, "val")
                 elif p_local == "numPr":
-                    is_list_item = _has_active_num_pr(prop)
+                    has_num_pr = True
+                    num_id, ilvl = _parse_num_pr(prop)
+                elif p_local == "outlineLvl":
+                    outline_lvl = _parse_int_attr(prop, "val")
+                elif p_local == "ind":
+                    hang = _parse_int_attr(prop, "hanging", 0) or 0
+                    left = _parse_int_attr(prop, "left", 0) or 0
+                    is_hanging_def = hang >= 720 or left >= 720
             break
-    return heading_level, is_list_item
+    return style_id, num_id, ilvl, outline_lvl, has_num_pr, is_hanging_def
+
+
+def _extract_paragraph_meta(
+    p_el: etree._Element,
+    raw_text: str,
+    numbering: _NumberingState | None,
+) -> tuple[int | None, bool, str | None, bool]:
+    style_id, d_num_id, d_ilvl, d_ol, has_num_pr, is_hanging_def = _read_p_props(p_el)
+    s_num_id, s_ilvl, s_ol = (
+        _resolve_style_chain(style_id, numbering.styles)
+        if numbering is not None
+        else (None, None, None)
+    )
+    heading_level: int | None = None
+    style_match = _HEADING_STYLE_RE.match(style_id.strip()) if style_id else None
+    if style_match:
+        heading_level = int(style_match.group(1))
+    else:
+        eff_ol = d_ol if d_ol is not None else s_ol
+        if eff_ol is not None and 0 <= eff_ol <= 5:
+            heading_level = eff_ol + 1
+
+    eff_num_id = d_num_id if has_num_pr else s_num_id
+    eff_ilvl = d_ilvl if d_ilvl is not None else (s_ilvl if s_ilvl is not None else 0)
+    if heading_level is not None and heading_level >= 5:
+        stripped = raw_text.strip()
+        if (
+            len(stripped) > 120
+            or stripped.endswith((";", ".", ":-", ":", ",", " and", " or"))
+            or (bool(eff_num_id) and eff_num_id != "0" and stripped[:1].islower())
+        ):
+            heading_level = None
+
+    if not eff_num_id or eff_num_id == "0":
+        return heading_level, False, None, is_hanging_def
+    if (
+        numbering is None
+        or not numbering.has_numbering_xml
+        or eff_num_id not in numbering.nums
+    ):
+        return heading_level, heading_level is None, None, is_hanging_def
+    lvl_def, start_val = _resolve_level_def(eff_num_id, eff_ilvl, numbering)
+    if lvl_def is None or lvl_def.num_fmt == "none":
+        return heading_level, False, None, is_hanging_def
+    if lvl_def.num_fmt == "bullet":
+        return heading_level, heading_level is None, None, is_hanging_def
+    label = _advance_counter(eff_num_id, eff_ilvl, numbering, lvl_def, start_val)
+    return heading_level, False, (label or None), is_hanging_def
+
+
+def _normalize_paragraph_text(
+    raw_inline: str, *, is_hanging_def: bool
+) -> tuple[str, bool]:
+    if is_hanging_def and "\t" in raw_inline:
+        cols = [" ".join(part.split()) for part in raw_inline.split("\t")]
+        non_empty = [c for c in cols if c]
+        if len(non_empty) == 2:
+            return f"{non_empty[0]}\t{non_empty[1]}", True
+        if (
+            len(non_empty) == 3
+            and _has_unclosed_quote(non_empty[0])
+            and non_empty[1].endswith(('"', "\u201d"))
+        ):
+            parts = non_empty[1].rsplit(" ", 1)
+            if len(parts) == 2:
+                return f"{non_empty[0]} {parts[1]}\t{parts[0]} {non_empty[2]}", True
+        if (
+            len(non_empty) >= 4
+            and len(non_empty) % 2 == 0
+            and _has_unclosed_quote(non_empty[0])
+        ):
+            left = " ".join(non_empty[0::2])
+            right = " ".join(non_empty[1::2])
+            return f"{left}\t{right}", True
+    return " ".join(raw_inline.split()), False
+
+
+def _has_unclosed_quote(left: str) -> bool:
+    if left.count('"') % 2 == 1:
+        return True
+    return left.count("\u201c") > left.count("\u201d")
+
+
+def _try_merge_wrapped_def(flow: _SectionFlow, cur_text: str) -> bool:
+    if not flow.items or not isinstance(flow.items[-1], _ParagraphFlowItem):
+        return False
+    prev = flow.items[-1]
+    if not prev.is_tabbed_def or "\t" not in prev.text or "\t" not in cur_text:
+        return False
+    p_left, p_right = prev.text.split("\t", 1)
+    c_left, c_right = cur_text.split("\t", 1)
+    if not _has_unclosed_quote(p_left):
+        return False
+    merged = f"{p_left} {c_left}\t{p_right} {c_right}"
+    flow.items[-1] = _ParagraphFlowItem(
+        merged, None, is_list_item=False, is_tabbed_def=True
+    )
+    if flow.paragraphs:
+        flow.paragraphs[-1] = merged
+    return True
 
 
 def _collect_txbx_paragraphs(
@@ -681,6 +1091,35 @@ def _collect_txbx_paragraphs(
         stack.extend(reversed(list(node)))
 
 
+def _append_paragraph_flow(
+    child: etree._Element,
+    raw_inline: str,
+    numbering: _NumberingState | None,
+    flow: _SectionFlow,
+) -> None:
+    plain_chk = " ".join(raw_inline.split())
+    if not plain_chk:
+        return
+    heading_level, is_list_item, label, is_hanging_def = _extract_paragraph_meta(
+        child, plain_chk, numbering
+    )
+    txt, is_tabbed_def = _normalize_paragraph_text(
+        raw_inline, is_hanging_def=is_hanging_def
+    )
+    if label:
+        txt = f"{label} {txt}"
+    if not (is_tabbed_def and not label and _try_merge_wrapped_def(flow, txt)):
+        flow.paragraphs.append(txt)
+        flow.items.append(
+            _ParagraphFlowItem(
+                txt,
+                heading_level,
+                is_list_item=is_list_item,
+                is_tabbed_def=is_tabbed_def,
+            )
+        )
+
+
 def _walk_block_element(
     child: etree._Element, state: _DocxPackageState, flow: _SectionFlow
 ) -> None:
@@ -699,13 +1138,9 @@ def _walk_block_element(
         _walk_block_container(child, state, flow)
         return
     if local == "p":
-        txt = " ".join(_collect_inline_text(child, state).split())
-        if txt:
-            heading_level, is_list_item = _extract_paragraph_style(child)
-            flow.paragraphs.append(txt)
-            flow.items.append(
-                _ParagraphFlowItem(txt, heading_level, is_list_item=is_list_item)
-            )
+        _append_paragraph_flow(
+            child, _collect_inline_text(child, state), state.numbering, flow
+        )
         _collect_txbx_paragraphs(child, state, flow)
     elif local == "tbl":
         tbl = _extract_table(child, state)
@@ -764,7 +1199,12 @@ def _extract_hf_part(
     if isinstance(root, DocxFailure):
         return root
     flow = _SectionFlow()
-    _walk_block_container(root, state, flow)
+    prev_num = state.numbering
+    state.numbering = None
+    try:
+        _walk_block_container(root, state, flow)
+    finally:
+        state.numbering = prev_num
     parts: list[str] = list(flow.paragraphs)
     for tbl in flow.tables:
         for row in tbl:
@@ -878,7 +1318,12 @@ def _extract_note_part(
         ) or nid in ("-1", "0"):
             continue
         flow = _SectionFlow()
-        _walk_block_container(child, state, flow)
+        prev_num = state.numbering
+        state.numbering = None
+        try:
+            _walk_block_container(child, state, flow)
+        finally:
+            state.numbering = prev_num
         text = " ".join(flow.paragraphs)
         if text:
             out.append((nid, text))
@@ -913,7 +1358,12 @@ def _extract_comments(
             continue
         cid = _get_w_attr(child, "id") or ""
         flow = _SectionFlow()
-        _walk_block_container(child, state, flow)
+        prev_num = state.numbering
+        state.numbering = None
+        try:
+            _walk_block_container(child, state, flow)
+        finally:
+            state.numbering = prev_num
         text = " ".join(flow.paragraphs)
         if text:
             out.append((cid, text))
@@ -928,8 +1378,10 @@ def _append_hf_area(
 ) -> bool:
     wrote = False
     label = "Header" if area == "header" else "Footer"
+    seen_texts: set[str] = set()
     for hf in hfs:
-        if hf.area == area and hf.text:
+        if hf.area == area and hf.text and hf.text not in seen_texts:
+            seen_texts.add(hf.text)
             if segments:
                 segments.append(("\n", False))
             segments.append((hf.text, False))
@@ -1048,6 +1500,18 @@ def _format_md_table(rows: tuple[tuple[str, ...], ...]) -> str:
     return "\n".join(formatted)
 
 
+def _dedup_md_hf(
+    hfs: tuple[DocxHeaderFooter, ...], area: Literal["header", "footer"]
+) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for hf in hfs:
+        if hf.area == area and hf.text and hf.text not in seen:
+            seen.add(hf.text)
+            out.append(f"> {hf.text}")
+    return out
+
+
 def _build_markdown_doc(
     section_flows: list[tuple[DocxSection, list[_FlowItem]]],
     footnotes: tuple[tuple[str, str], ...],
@@ -1057,11 +1521,7 @@ def _build_markdown_doc(
     md_blocks: list[str] = []
     for sec, flow_items in section_flows:
         md_blocks.append(f"## Section {sec.section_index}")
-        md_blocks.extend(
-            f"> {hf.text}"
-            for hf in sec.headers_footers
-            if hf.area == "header" and hf.text
-        )
+        md_blocks.extend(_dedup_md_hf(sec.headers_footers, "header"))
         for item in flow_items:
             if isinstance(item, _ParagraphFlowItem):
                 if item.heading_level:
@@ -1073,11 +1533,7 @@ def _build_markdown_doc(
                 md_blocks.append(prefix + item.text)
             elif item.rows:
                 md_blocks.append(_format_md_table(item.rows))
-        md_blocks.extend(
-            f"> {hf.text}"
-            for hf in sec.headers_footers
-            if hf.area == "footer" and hf.text
-        )
+        md_blocks.extend(_dedup_md_hf(sec.headers_footers, "footer"))
     md_blocks.extend(f"Footnote {fid}: {ftxt}" for fid, ftxt in footnotes)
     md_blocks.extend(f"Endnote {eid}: {etxt}" for eid, etxt in endnotes)
     md_blocks.extend(f"Comment {cid}: {ctxt}" for cid, ctxt in comments)
@@ -1230,6 +1686,7 @@ def _extract_docx_open(
     loaded.rels_map = _parse_rels(
         loaded.xml_by_fold, "word/_rels/document.xml.rels", "word/document.xml"
     )
+    loaded.numbering = _build_numbering_state(loaded.xml_by_fold)
     return _build_docx_document(loaded, body, opts)
 
 

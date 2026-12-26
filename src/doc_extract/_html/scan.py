@@ -656,7 +656,11 @@ _DATA_URI_TAG_ATTRS: dict[str, tuple[str, ...]] = {
     "img": ("src", "srcset"),
     "source": ("src", "srcset"),
     "image": ("href", "xlink:href"),
+    "feimage": ("href", "xlink:href"),
     "object": ("data",),
+    "video": ("src", "poster"),
+    "audio": ("src",),
+    "embed": ("src",),
 }
 
 
@@ -672,12 +676,9 @@ def _record_data_uri_hits(
         raw_css = _collect_raw_text(node)
         if "base64," in raw_css.lower():
             scan.data_uri_count += len(_DATA_URI_B64_RE.findall(raw_css))
-    elif (
-        (style := attrs.get("style", ""))
-        and "base64," in style.lower()
-        and _DATA_URI_B64_RE.search(style)
-    ):
-        scan.data_uri_count += 1
+        return
+    if (style := attrs.get("style", "")) and "base64," in style.lower():
+        scan.data_uri_count += len(_DATA_URI_B64_RE.findall(style))
 
 
 def _resolve_continuation_refs(scan: _ScanState) -> None:

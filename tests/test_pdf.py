@@ -2378,6 +2378,27 @@ def test_pdf_precutover_short_filter_aliases_xml_crypt_and_vector_scan() -> None
     assert isinstance(res_cm_gap, PdfDocument)
     assert "Comment gap matrix 55,000" in res_cm_gap.plain_reading_order
     assert any(g.code == "inline_raster_omission" for g in res_cm_gap.gaps)
+
+    # Punctuated PDF Name tokens ending in Q/q (/GS-Q gs, /ABCDEF+Q) must not pop/push CTM
+    gs_q_stream = (
+        _text_block([(72, 740, "Punctuated name report 77,888")])
+        + b"\nq 300 0 0 200 72 400 cm /GS-Q gs /ABCDEF+Q 10 Tf /Im1 Do Q\n"
+    )
+    pdf_gs_q = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R/ABCDEF+Q 4 0 R>>/XObject<</Im1 6 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(gs_q_stream),
+            _image_xobject(img_data, filter_name="FlateDecode"),
+        ]
+    )
+    res_gs_q = extract_pdf(pdf_gs_q)
+    assert isinstance(res_gs_q, PdfDocument)
+    assert "Punctuated name report 77,888" in res_gs_q.plain_reading_order
+    assert any(g.code == "inline_raster_omission" for g in res_gs_q.gaps)
+    assert res_gs_q.pages[0].raster_coverage_ratio > 0.10
     import logging
 
     assert logging.getLogger("pypdf").propagate is True

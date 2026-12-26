@@ -1010,3 +1010,44 @@ def test_html_precutover_deep_nesting_and_oversized_base64_prestrip() -> None:
     ]
     assert len(next_scripts) == 1
     assert next_scripts[0].parsed_json == {"blurDataURL": pixel_b64}
+
+    # ReDoS guard: large whitespace after href= alongside a data URI stays linear
+    import time
+
+    redos_html = (
+        b"<!doctype html><html><body><a href="
+        + (b" " * 30_000)
+        + b'"https://example.com">link</a>'
+        + b'<img src="data:image/png;base64,'
+        + (b"A" * 80)
+        + b'"><p>LINEAR_OK</p></body></html>'
+    )
+    t0 = time.perf_counter()
+    res_lin = extract_html(redos_html)
+    assert time.perf_counter() - t0 < 1.0
+    assert isinstance(res_lin, HtmlDocument)
+    assert "LINEAR_OK" in res_lin.plain_reading_order
+
+    # 76-char line-wrapped >10 MiB Base64 and multi-candidate srcset both strip cleanly
+    wrapped_chunk = (b"A" * 76 + b"\n") * 150_000
+    wrapped_html = (
+        b'<!doctype html><html><head><style>@font-face{src:url("data:font/woff2;base64,\n'
+        + wrapped_chunk
+        + b'")}</style></head><body><img srcset="data:image/png;base64,'
+        + (b"B" * 80)
+        + b" 1x, data:image/png;base64,"
+        + wrapped_chunk
+        + b' 2x"/><video poster="data:image/png;base64,'
+        + (b"C" * 80)
+        + b'" style="background:url(data:image/png;base64,'
+        + (b"D" * 80)
+        + b"),url(data:image/png;base64,"
+        + (b"E" * 80)
+        + b')"></video><p>WRAPPED_AND_SRCSET_SURVIVOR</p></body></html>'
+    )
+    res_wrap = extract_html(wrapped_html)
+    assert isinstance(res_wrap, HtmlDocument)
+    assert "WRAPPED_AND_SRCSET_SURVIVOR" in res_wrap.plain_reading_order
+    wrap_gaps = [g for g in res_wrap.gaps if g.code == "stripped_data_uri_assets"]
+    assert len(wrap_gaps) == 1
+    assert wrap_gaps[0].count == 6

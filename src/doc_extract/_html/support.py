@@ -49,19 +49,41 @@ _DOCTYPE_RE = re.compile(r"^<!doctype\b[^>\[]*(?:\[[^\]]*\][^>]*)?>", re.I | re.
 _HTML_DOCTYPE_RE = re.compile(r"^<!doctype\s+html(?:\s|>)", re.I)
 _ROOT_OPEN_TAG_RE = re.compile(r"^<([A-Za-z_][\w:.-]*)([^>]*)>", re.S)
 _B64_PROBE_BYTES_RE = re.compile(rb";base64,", re.I)
-_B64_DATA_URI_BYTES_RE = re.compile(
-    rb"((?:(?:\b(?:xlink:)?href|\bsrcset|\bsrc|\bposter|\bdata)\s*=\s*"
-    rb"(?:[\"']|&(?:quot|apos|#34|#39|#x22|#x27);)?|"
-    rb"url\(\s*(?:[\"']|&(?:quot|apos|#34|#39|#x22|#x27);)?)\s*"
-    rb"data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[A-Za-z0-9+/=]{64,}",
+_B64_QUOTED_BYTES_RE = re.compile(
+    rb"((?:(?:\b(?:xlink:)?href|\bsrcset|\bsrc|\bposter|\bdata)\s*=\s*|\burl\(\s*)"
+    rb"(?:[\"']|&(?:quot|apos|#34|#39|#x22|#x27);)\s*"
+    rb"data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/=\r\n]{63,}",
+    re.I,
+)
+_B64_UNQUOTED_BYTES_RE = re.compile(
+    rb"((?:\b(?:xlink:)?href|\bsrcset|\bsrc|\bposter|\bdata)\s*=\s*"
+    rb"data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[A-Za-z0-9+/=]{64,}"
+    rb"|(\burl\(\s*data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/=\r\n]{63,}",
+    re.I,
+)
+_SRCSET_PROBE_BYTES_RE = re.compile(rb"\bsrcset\s*=", re.I)
+_SRCSET_ATTR_BYTES_RE = re.compile(rb"\bsrcset\s*=\s*(?:\"[^\"]*\"|'[^']*')", re.I)
+_SRCSET_DATA_BYTES_RE = re.compile(
+    rb"(\bdata:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/=\r\n]{63,}",
     re.I,
 )
 _B64_PROBE_STR_RE = re.compile(r";base64,", re.I)
-_B64_DATA_URI_STR_RE = re.compile(
-    r"((?:(?:\b(?:xlink:)?href|\bsrcset|\bsrc|\bposter|\bdata)\s*=\s*"
-    r"(?:[\"']|&(?:quot|apos|#34|#39|#x22|#x27);)?|"
-    r"url\(\s*(?:[\"']|&(?:quot|apos|#34|#39|#x22|#x27);)?)\s*"
-    r"data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[A-Za-z0-9+/=]{64,}",
+_B64_QUOTED_STR_RE = re.compile(
+    r"((?:(?:\b(?:xlink:)?href|\bsrcset|\bsrc|\bposter|\bdata)\s*=\s*|\burl\(\s*)"
+    r"(?:[\"']|&(?:quot|apos|#34|#39|#x22|#x27);)\s*"
+    r"data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/=\r\n]{63,}",
+    re.I,
+)
+_B64_UNQUOTED_STR_RE = re.compile(
+    r"((?:\b(?:xlink:)?href|\bsrcset|\bsrc|\bposter|\bdata)\s*=\s*"
+    r"data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[A-Za-z0-9+/=]{64,}"
+    r"|(\burl\(\s*data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/=\r\n]{63,}",
+    re.I,
+)
+_SRCSET_PROBE_STR_RE = re.compile(r"\bsrcset\s*=", re.I)
+_SRCSET_ATTR_STR_RE = re.compile(r"\bsrcset\s*=\s*(?:\"[^\"]*\"|'[^']*')", re.I)
+_SRCSET_DATA_STR_RE = re.compile(
+    r"(\bdata:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/=\r\n]{63,}",
     re.I,
 )
 
@@ -295,13 +317,23 @@ def strip_inline_base64_bytes(raw: bytes) -> bytes:
         or _B64_PROBE_BYTES_RE.search(raw) is None
     ):
         return raw
-    return _B64_DATA_URI_BYTES_RE.sub(rb"\1", raw)
+    if _SRCSET_PROBE_BYTES_RE.search(raw) is not None:
+        raw = _SRCSET_ATTR_BYTES_RE.sub(
+            lambda m: _SRCSET_DATA_BYTES_RE.sub(rb"\1", m.group(0)), raw
+        )
+    raw = _B64_QUOTED_BYTES_RE.sub(rb"\1", raw)
+    return _B64_UNQUOTED_BYTES_RE.sub(lambda m: m.group(1) or m.group(2) or b"", raw)
 
 
 def strip_inline_base64_str(text: str) -> str:
     if _B64_PROBE_STR_RE.search(text) is None:
         return text
-    return _B64_DATA_URI_STR_RE.sub(r"\1", text)
+    if _SRCSET_PROBE_STR_RE.search(text) is not None:
+        text = _SRCSET_ATTR_STR_RE.sub(
+            lambda m: _SRCSET_DATA_STR_RE.sub(r"\1", m.group(0)), text
+        )
+    text = _B64_QUOTED_STR_RE.sub(r"\1", text)
+    return _B64_UNQUOTED_STR_RE.sub(lambda m: m.group(1) or m.group(2) or "", text)
 
 
 def prepare_html_source(text: str) -> str | tuple[HtmlDecodeErrorCode, str]:

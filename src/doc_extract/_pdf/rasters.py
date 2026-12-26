@@ -27,7 +27,8 @@ RasterGapCode: TypeAlias = Literal[
 ]
 
 _OP_SCAN_RE = re.compile(
-    rb"(?<![/#\w])(?:cm|q|Q)(?![#\w])|(/[^\s/\[\]()<>]+)\s+Do(?![#\w])"
+    rb"(?<![^\x00\t\n\x0c\r ()<>[\]{}%])(?:cm|q|Q)(?![^\x00\t\n\x0c\r ()<>[\]{}/%])"
+    rb"|(/[^\x00\t\n\x0c\r ()<>[\]{}/%]+)[\x00\t\n\x0c\r ]+Do(?![^\x00\t\n\x0c\r ()<>[\]{}/%])"
 )
 _PDF_NUM_RE = re.compile(rb"^[-+]?(?:\d+\.?\d*|\.\d+)$")
 _PDF_WS_BYTES = frozenset(b"\x00\t\n\x0c\r ")

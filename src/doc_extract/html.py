@@ -1534,7 +1534,8 @@ def _load_parsed_html(
     if len(decoded) == 2:
         return HtmlFailure(decoded[0], decoded[1])
     text, resolved_encoding, enc_notices = decoded
-    text = strip_inline_base64_str(text)
+    if resolved_encoding in ("utf-16", "utf-32") or "nul_bytes_stripped" in enc_notices:
+        text = strip_inline_base64_str(text)
     prepared = prepare_html_source(text)
     if isinstance(prepared, tuple):
         return HtmlFailure(prepared[0], prepared[1])

@@ -36,6 +36,7 @@ class _UnicodeStats:
     mn: int
     cc: int
     rep: int
+    ipa_ascii: int
 
 
 def _resolve(obj: object) -> object:
@@ -117,14 +118,21 @@ def page_has_unmapped_identity_font(page: pypdf.PageObject) -> bool:
 
 
 def _count_unicode_stats(text: str) -> _UnicodeStats:
-    cn = mn = cc = rep = total = 0
-    for ch in text:
+    cn = mn = cc = rep = ipa_ascii = total = 0
+    n = len(text)
+    for i, ch in enumerate(text):
         if ch in _NORMAL_WS:
             continue
         total += 1
         if ch == "\ufffd":
             rep += 1
             continue
+        code = ord(ch)
+        if 0x0250 <= code <= 0x02AF and (
+            (i > 0 and text[i - 1].isascii() and text[i - 1].isalpha())
+            or (i + 1 < n and text[i + 1].isascii() and text[i + 1].isalpha())
+        ):
+            ipa_ascii += 1
         cat = unicodedata.category(ch)
         if cat == "Cn":
             cn += 1
@@ -132,7 +140,7 @@ def _count_unicode_stats(text: str) -> _UnicodeStats:
             mn += 1
         elif cat == "Cc":
             cc += 1
-    return _UnicodeStats(total, cn, mn, cc, rep)
+    return _UnicodeStats(total, cn, mn, cc, rep, ipa_ascii)
 
 
 def _unmapped_font_reason(stats: _UnicodeStats) -> str | None:
@@ -145,6 +153,21 @@ def _unmapped_font_reason(stats: _UnicodeStats) -> str | None:
     return None
 
 
+def _general_encoding_reason(stats: _UnicodeStats) -> str | None:
+    if stats.rep >= 5 and stats.rep * 50 >= stats.total:
+        return f"Extracted text contains {stats.rep} replacement characters (U+FFFD)"
+    if stats.cn >= 10 and stats.cn * 50 >= stats.total:
+        return f"Extracted text contains {stats.cn} unassigned codepoints"
+    if stats.cc >= 30 and stats.cc * 20 >= stats.total:
+        return f"Extracted text contains {stats.cc} control characters"
+    if stats.ipa_ascii >= 4 or (stats.ipa_ascii >= 2 and stats.cc >= 6):
+        return (
+            f"Mixed-font shifted encoding ({stats.ipa_ascii} IPA-in-ASCII glyphs, "
+            f"{stats.cc} control characters)"
+        )
+    return None
+
+
 def detect_broken_text_encoding(text: str, *, has_unmapped_font: bool) -> str | None:
     """Detect systematic CMap/ToUnicode mojibake without flagging valid non-Latin scripts."""
     stats = _count_unicode_stats(text)
@@ -152,10 +175,4 @@ def detect_broken_text_encoding(text: str, *, has_unmapped_font: bool) -> str | 
         return None
     if has_unmapped_font and (reason := _unmapped_font_reason(stats)) is not None:
         return reason
-    if stats.rep >= 5 and stats.rep * 50 >= stats.total:
-        return f"Extracted text contains {stats.rep} replacement characters (U+FFFD)"
-    if stats.cn >= 10 and stats.cn * 50 >= stats.total:
-        return f"Extracted text contains {stats.cn} unassigned codepoints"
-    if stats.cc >= 30 and stats.cc * 20 >= stats.total:
-        return f"Extracted text contains {stats.cc} control characters"
-    return None
+    return _general_encoding_reason(stats)

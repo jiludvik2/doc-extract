@@ -1202,13 +1202,67 @@ _PAGE_NUM_CELL_RE = re.compile(
 
 def _is_running_footer_row(row: tuple[str, ...]) -> bool:
     non_empty = [c.strip() for c in row if c.strip()]
-    if len(non_empty) != 2:
+    if not (2 <= len(non_empty) <= 6):
         return False
-    a, b = non_empty
-    return bool(
-        (_PAGE_NUM_CELL_RE.match(a) and not _PAGE_NUM_CELL_RE.match(b))
-        or (_PAGE_NUM_CELL_RE.match(b) and not _PAGE_NUM_CELL_RE.match(a))
+    first_num = bool(_PAGE_NUM_CELL_RE.match(non_empty[0]))
+    last_num = bool(_PAGE_NUM_CELL_RE.match(non_empty[-1]))
+    if first_num == last_num:
+        return False
+    others = non_empty[1:] if first_num else non_empty[:-1]
+    return all(
+        not _PAGE_NUM_CELL_RE.match(c) and not _pdf_tables.is_numeric_cell(c)
+        for c in others
     )
+
+
+def _is_peelable_edge_row(
+    row: tuple[str, ...], neighbor: tuple[str, ...] | None
+) -> bool:
+    if not _is_running_footer_row(row):
+        return False
+    non_empty = [c.strip() for c in row if c.strip()]
+    if len(non_empty) >= 3 or neighbor is None:
+        return True
+    if any(c.lower().startswith("page ") for c in non_empty):
+        return True
+    nbr_non_empty = [c.strip() for c in neighbor if c.strip()]
+    return not (
+        len(nbr_non_empty) == 2
+        and (
+            _pdf_tables.is_numeric_cell(nbr_non_empty[0])
+            or _pdf_tables.is_numeric_cell(nbr_non_empty[1])
+        )
+    )
+
+
+def _peel_edge_chrome(
+    tbl_rows: list[tuple[str, ...]],
+    tbl_boxes: list[_Box | None],
+    *,
+    at_top: bool,
+    at_bottom: bool,
+) -> tuple[list[tuple[str, ...]], list[_Box]]:
+    rows_out = list(tbl_rows)
+    boxes_out = list(tbl_boxes)
+    if (
+        at_top
+        and rows_out
+        and _is_peelable_edge_row(
+            rows_out[0], rows_out[1] if len(rows_out) > 1 else None
+        )
+    ):
+        rows_out.pop(0)
+        boxes_out.pop(0)
+    if (
+        at_bottom
+        and rows_out
+        and _is_peelable_edge_row(
+            rows_out[-1], rows_out[-2] if len(rows_out) > 1 else None
+        )
+    ):
+        rows_out.pop()
+        boxes_out.pop()
+    return rows_out, [b for b in boxes_out if b is not None]
 
 
 def _extract_page_tables(
@@ -1226,25 +1280,27 @@ def _extract_page_tables(
             idx += 1
             continue
         start, tbl_rows = idx, []
-        tbl_boxes: list[_Box] = []
+        raw_boxes: list[_Box | None] = []
         while idx < n_lines and len(lines_cells[idx]) >= 2:
             tbl_rows.append(tuple(lines_cells[idx]))
-            if (b := line_boxes[idx]) is not None:
-                tbl_boxes.append(b)
+            raw_boxes.append(line_boxes[idx])
             idx += 1
-        is_bottom_non_footer = idx == n_lines and not _is_running_footer_row(
-            tbl_rows[0]
+        at_top, at_bottom = start == 0, idx == n_lines
+        peeled_rows, peeled_boxes = _peel_edge_chrome(
+            tbl_rows, raw_boxes, at_top=at_top, at_bottom=at_bottom
         )
-        if len(tbl_rows) >= 2 or (start <= 1 and pno > 1) or is_bottom_non_footer:
+        if not peeled_rows:
+            continue
+        if len(peeled_rows) >= 2 or (start <= 1 and pno > 1) or at_bottom:
             quals = _extract_unit_qualifiers(preceding_plain)
             tables.append(
                 _TableCandidate(
                     pno,
-                    start == 0,
-                    idx == n_lines,
-                    tbl_rows,
+                    at_top,
+                    at_bottom,
+                    peeled_rows,
                     quals,
-                    _union_bounds(tbl_boxes),
+                    _union_bounds(peeled_boxes),
                 )
             )
     return tables

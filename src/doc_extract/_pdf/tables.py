@@ -45,10 +45,22 @@ def is_numeric_cell(text: str) -> bool:
     return bool(stripped and _NUMERIC_CELL_RE.match(stripped))
 
 
+_DOT_LEADER_RE: Final = re.compile(r"^[.\u2024\u2026\s]+$")
+_SECTION_HEADING_RE: Final = re.compile(
+    r"^(?:\d+(?:\.\d+)*\.?\s+[A-Z]|[a-z]\)\s+[A-Z])"
+)
+
+
+def _strip_dot_leaders(frags: list[TextFrag]) -> list[TextFrag]:
+    if sum(1 for f in frags if _DOT_LEADER_RE.match(f.text)) < 2:
+        return frags
+    return [f for f in frags if not _DOT_LEADER_RE.match(f.text)]
+
+
 def expand_row_sub_frags(row: list[TextFrag]) -> list[TextFrag]:
     """Expand any TextFrag carrying finer sub-fragment spans into individual tokens."""
     if not any(len(f.sub_frags) >= 2 for f in row):
-        return row
+        return _strip_dot_leaders(row)
     out: list[TextFrag] = []
     for frag in row:
         if len(frag.sub_frags) < 2:
@@ -57,7 +69,7 @@ def expand_row_sub_frags(row: list[TextFrag]) -> list[TextFrag]:
         for txt, sx0, sx1 in frag.sub_frags:
             if txt:
                 out.append(TextFrag(txt, sx0, frag.y0, sx1, frag.y1))
-    return out
+    return _strip_dot_leaders(out)
 
 
 def _row_mid_y(row: list[TextFrag]) -> float:
@@ -978,9 +990,25 @@ _CAPTION_SUBTITLE_RE: Final = re.compile(
 )
 
 
+def _is_prose_sentence_row(row: list[TextFrag]) -> bool:
+    if len(row) != 1:
+        return False
+    txt = row[0].text.strip()
+    words = txt.split()
+    if len(words) < 7:
+        return False
+    exp = expand_row_sub_frags(row)
+    if sum(1 for f in exp if is_numeric_cell(f.text)) >= 2:
+        return False
+    alpha_words = sum(1 for w in words if any(c.isalpha() for c in w))
+    return alpha_words >= 6 and (len(exp) <= 4 or alpha_words * 10 >= len(words) * 7)
+
+
 def _is_valid_single_frag_header(
     row: list[TextFrag], joined: str, grid_lo: float, tracks: list[tuple[float, float]]
 ) -> bool:
+    if _SECTION_HEADING_RE.match(joined):
+        return False
     if len(row) != 1 or row[0].sub_frags:
         return True
     rx0, _, rx1, _ = _row_bounds(row)
@@ -1001,7 +1029,7 @@ def _is_header_candidate_row(
     *,
     next_y1: float,
 ) -> bool:
-    if not row:
+    if not row or _is_prose_sentence_row(row):
         return False
     rx0, ry0, rx1, _ = _row_bounds(row)
     if not (-4.0 <= ry0 - next_y1 <= 14.0):
@@ -1139,7 +1167,7 @@ def _subsection_bridges_to_data(
     nxt = idx + 1
     n = len(rows)
     for _ in range(2):
-        if nxt >= n or nxt in consumed:
+        if nxt >= n or nxt in consumed or _is_prose_sentence_row(rows[nxt]):
             return False
         if _row_bounds(rows[nxt - 1])[1] - _row_bounds(rows[nxt])[3] > 16.0:
             return False
@@ -1160,7 +1188,11 @@ def _scan_table_run_end(
         prev_y0 = _row_bounds(rows[idx - 1])[1]
         cur_y1 = _row_bounds(rows[idx])[3]
         gap = prev_y0 - cur_y1
-        if gap > 28.0 or (idx - start >= 4 and _is_subtable_header_break(rows[idx])):
+        if (
+            gap > 28.0
+            or _is_prose_sentence_row(rows[idx])
+            or (idx - start >= 4 and _is_subtable_header_break(rows[idx]))
+        ):
             break
         if len(expand_row_sub_frags(rows[idx])) >= 2:
             idx += 1
@@ -1212,7 +1244,8 @@ def _reconstruct_segment_tables(
             continue
         row = rows[idx]
         if (
-            (len(row) < 2 and len(expand_row_sub_frags(row)) < 3)
+            _is_prose_sentence_row(row)
+            or (len(row) < 2 and len(expand_row_sub_frags(row)) < 3)
             or _CAPTION_SUBTITLE_RE.match(" ".join(f.text for f in row).strip())
             or (row and row[0].text.rstrip().endswith(":"))
         ):

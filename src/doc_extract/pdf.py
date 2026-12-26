@@ -49,6 +49,7 @@ _axis_y_jump = _pdf_geom.axis_y_jump
 _coalesce_wrapped_kv_rows = _pdf_layout.coalesce_wrapped_kv_rows
 _detect_broken_text_encoding = _pdf_triage.detect_broken_text_encoding
 _detect_page_angles = _pdf_geom.detect_page_angles
+_detect_two_page_fold = _pdf_layout.detect_two_page_fold
 _extract_page_rules = _pdf_geom.extract_page_rules
 _filter_offpage_rows = _pdf_geom.filter_offpage_rows
 _group_rows = _pdf_layout.group_rows
@@ -1039,6 +1040,101 @@ def _extract_page_rows(
         tp.close()
 
 
+def _clip_page_rules(rules: _PageRules, x_lo: float, x_hi: float) -> _PageRules:
+    if not rules.hlines and not rules.vlines:
+        return rules
+    hlines = tuple(
+        (y, max(x0, x_lo), min(x1, x_hi))
+        for y, x0, x1 in rules.hlines
+        if x1 > x_lo + 4.0 and x0 < x_hi - 4.0
+    )
+    vlines = tuple(
+        (x, y0, y1) for x, y0, y1 in rules.vlines if x_lo - 2.0 <= x <= x_hi + 2.0
+    )
+    return _PageRules(hlines=hlines, vlines=vlines)
+
+
+def _layout_panel_rows(
+    rows: list[list[_TextFrag]],
+    pno: int,
+    *,
+    ucbox: _Box,
+    panel_x: tuple[float, float],
+    rules: _PageRules,
+) -> tuple[list[list[str]], list[_TableCandidate], list[str]]:
+    px0, px1 = panel_x
+    rows = _split_prose_column_bands(rows)
+    rows = _merge_unaligned_prose_gaps(rows)
+    rows, margin_tags = _isolate_right_margin_tags(
+        rows, page_width=px1 - px0, page_x0=px0
+    )
+    rows = _coalesce_wrapped_kv_rows(rows)
+    rows = _merge_list_markers(rows)
+    lines_cells, raw_boxes = _reconstruct_tables_with_boxes(
+        rows, rules, page_width=px1 - px0
+    )
+    line_boxes: list[PdfBox | None] = [
+        _to_upright_page_box(b, ucbox) if b is not None else None for b in raw_boxes
+    ]
+    return lines_cells, _extract_page_tables(lines_cells, line_boxes, pno), margin_tags
+
+
+def _split_rows_at_fold(
+    rows: list[list[_TextFrag]], fold_x: float, mid_y: float
+) -> tuple[
+    list[list[_TextFrag]],
+    list[list[_TextFrag]],
+    list[list[_TextFrag]],
+    list[list[_TextFrag]],
+]:
+    left_rows: list[list[_TextFrag]] = []
+    right_rows: list[list[_TextFrag]] = []
+    top_span: list[list[_TextFrag]] = []
+    bot_span: list[list[_TextFrag]] = []
+    for r in rows:
+        if any(f.x0 < fold_x < f.x1 for f in r):
+            (top_span if r[0].y0 >= mid_y else bot_span).append(r)
+            continue
+        if lf := [f for f in r if (f.x0 + f.x1) * 0.5 <= fold_x]:
+            left_rows.append(lf)
+        if rf := [f for f in r if (f.x0 + f.x1) * 0.5 > fold_x]:
+            right_rows.append(rf)
+    return top_span, left_rows, right_rows, bot_span
+
+
+def _layout_two_page_spread(
+    rows: list[list[_TextFrag]],
+    pno: int,
+    fold_x: float,
+    ucbox: _Box,
+    eff_rules: _PageRules,
+) -> tuple[list[list[str]], list[_TableCandidate], list[str]]:
+    top_span, left_rows, right_rows, bot_span = _split_rows_at_fold(
+        rows, fold_x, (ucbox[1] + ucbox[3]) * 0.5
+    )
+    lines_cells = [[" ".join(f.text for f in r)] for r in top_span]
+    tables: list[_TableCandidate] = []
+    margin_tags: list[str] = []
+    for p_rows, px0, px1 in (
+        (left_rows, ucbox[0], fold_x),
+        (right_rows, fold_x, ucbox[2]),
+    ):
+        if not p_rows:
+            continue
+        p_lines, p_tbls, p_tags = _layout_panel_rows(
+            p_rows,
+            pno,
+            ucbox=ucbox,
+            panel_x=(px0, px1),
+            rules=_clip_page_rules(eff_rules, px0, px1),
+        )
+        lines_cells.extend(p_lines)
+        tables.extend(p_tbls)
+        margin_tags.extend(p_tags)
+    lines_cells.extend([" ".join(f.text for f in r)] for r in bot_span)
+    return lines_cells, tables, margin_tags
+
+
 def _layout_page_lines(
     rows: list[list[_TextFrag]],
     pno: int,
@@ -1050,31 +1146,33 @@ def _layout_page_lines(
     if not rows and not ortho_lines:
         return [], [], ""
     page_x0, page_width = ucbox[0], ucbox[2] - ucbox[0]
+    eff_rules = rules if rules is not None else _PageRules()
+    lines_cells: list[list[str]] = []
+    tables: list[_TableCandidate] = []
     margin_tags: list[str] = []
     if rows:
         rows = _merge_tight_inline_frags(rows)
-        rows = _split_prose_column_bands(rows)
-        rows = _merge_unaligned_prose_gaps(rows)
-        rows, margin_tags = _isolate_right_margin_tags(
-            rows, page_width=page_width, page_x0=page_x0
+        fold_x = _detect_two_page_fold(
+            rows,
+            page_x0=page_x0,
+            page_width=page_width,
+            page_height=ucbox[3] - ucbox[1],
         )
-        rows = _coalesce_wrapped_kv_rows(rows)
-        rows = _merge_list_markers(rows)
-        lines_cells, raw_boxes = _reconstruct_tables_with_boxes(
-            rows, rules if rules is not None else _PageRules(), page_width=page_width
-        )
-        line_boxes: list[PdfBox | None] = [
-            _to_upright_page_box(b, ucbox) if b is not None else None for b in raw_boxes
-        ]
-    else:
-        lines_cells = []
-        line_boxes = []
-    tables = _extract_page_tables(lines_cells, line_boxes, pno)
-    for tag in margin_tags:
-        lines_cells.append([tag])
+        if fold_x is not None:
+            lines_cells, tables, margin_tags = _layout_two_page_spread(
+                rows, pno, fold_x, ucbox, eff_rules
+            )
+        else:
+            lines_cells, tables, margin_tags = _layout_panel_rows(
+                rows,
+                pno,
+                ucbox=ucbox,
+                panel_x=(ucbox[0], ucbox[2]),
+                rules=eff_rules,
+            )
+    lines_cells.extend([tag] for tag in margin_tags)
     if ortho_lines:
-        for ln in ortho_lines:
-            lines_cells.append([ln])
+        lines_cells.extend([ln] for ln in ortho_lines)
     return (
         lines_cells,
         tables,

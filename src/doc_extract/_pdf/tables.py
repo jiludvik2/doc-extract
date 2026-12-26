@@ -140,7 +140,15 @@ def _is_dual_table_band(band: list[list[TextFrag]], mid: float) -> bool:
         for r in right
         if sum(1 for f in expand_row_sub_frags(r) if is_numeric_cell(f.text)) >= 2
     )
-    return left_num >= 2 and right_num >= 2
+    if left_num < 2 or right_num < 2:
+        return False
+    right_labeled_num = sum(
+        1
+        for r in right
+        if _is_alpha_label_frag(r[0].text)
+        and sum(1 for f in expand_row_sub_frags(r) if is_numeric_cell(f.text)) >= 1
+    )
+    return right_labeled_num >= 3 and right_labeled_num * 2 >= right_num
 
 
 def _is_sidebar_table_band(band: list[list[TextFrag]], mid: float) -> bool:

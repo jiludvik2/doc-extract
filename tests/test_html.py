@@ -816,7 +816,8 @@ def test_html_wave_a_colspan_ixbrl_block_tables_and_nested_table() -> None:
     ix_cont_tbl = (
         b'<html xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"><body>'
         b'<ix:nonNumeric name="x:note" contextRef="c1" continuedAt="k1">Intro text</ix:nonNumeric>'
-        b'<ix:continuation id="k1"><table><tr><th>Segment</th><th>2024</th></tr>'
+        b'<ix:continuation id="k1"><ix:continuation id="k2">UNIQUE_CONT_PHRASE</ix:continuation>'
+        b"<table><tr><th>Segment</th><th>2024</th></tr>"
         b"<tr><td>Thermal</td><td>418.2</td></tr></table></ix:continuation>"
         b"</body></html>"
     )
@@ -827,6 +828,9 @@ def test_html_wave_a_colspan_ixbrl_block_tables_and_nested_table() -> None:
     md_ix = res_ix.markdown or ""
     assert md_ix.count("| --- |") == 1
     assert "| Thermal | 418.2 |" in md_ix
+    assert res_ix.plain_reading_order.count("UNIQUE_CONT_PHRASE") == 1
+    assert res_ix.primary_article.count("UNIQUE_CONT_PHRASE") == 1
+    assert md_ix.count("UNIQUE_CONT_PHRASE") == 1
 
     nested_2x2 = (
         b"<html><body><table><tr><td>Price(s) and volume(s)</td>"
@@ -847,7 +851,11 @@ def test_html_wave_b_katex_article_precision_and_aria_hidden_chrome() -> None:
         b"<html><body><article><h1>Bounds</h1>"
         b"<p>If <span class='katex'><span class='katex-mathml'><math><mrow><mi>D</mi><mo>=</mo><mi>C</mi><mi>R</mi></mrow>"
         b"<annotation encoding='application/x-tex'>D=CR</annotation></math></span>"
-        b"<span class='katex-html' aria-hidden='true'>D=CR</span></span> holds.</p>"
+        b"<span class='katex-html' aria-hidden='true'>D=CR</span></span> "
+        b"and <span class='katex'><span class='katex-mathml'><math><mfrac><mrow><mi>C</mi><mo>\xe2\x88\x92</mo><mi>W</mi></mrow><mi>K</mi></mfrac></math></span>"
+        b"<span class='katex-html' aria-hidden='true'>(C-W)/K</span></span> "
+        b"in <span class='katex'><span class='katex-mathml'><math><mrow><msup><mi>GB</mi><mn>2</mn></msup><mo>/s</mo></mrow></math></span>"
+        b"<span class='katex-html' aria-hidden='true'>GB2/s</span></span> holds.</p>"
         b"<div class='copy-md-group'><button>Copy page</button></div>"
         b"<div class='copy-md-dropdown' aria-hidden='true'>Copy as Markdown</div>"
         b"<textarea class='vp-raw-markdown' aria-hidden='true'>RAW_DUP_TEXT</textarea>"
@@ -865,7 +873,9 @@ def test_html_wave_b_katex_article_precision_and_aria_hidden_chrome() -> None:
     res_k = extract_html(katex_html, options=HtmlOptions(include_markdown=True))
     assert isinstance(res_k, HtmlDocument)
     pa = res_k.primary_article
-    assert "If D=CR holds." in pa
+    assert "If D=CR" in pa
+    assert "(C\u2212W)/K" in pa
+    assert "GB^2/s" in pa
     assert "D=CRD=CR" not in pa
     assert "Copy page" not in pa
     assert "Copy as Markdown" not in pa

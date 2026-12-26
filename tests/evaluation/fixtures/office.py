@@ -1061,13 +1061,16 @@ def docx_wave_c_numbering_ptab_defs_hf() -> bytes:
         '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
         '<w:num w:numId="2"><w:abstractNumId w:val="0"/>'
         '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="10"/></w:lvlOverride></w:num>'
+        '<w:num w:numId="6"><w:abstractNumId w:val="0"/>'
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>'
         "</w:numbering>"
     ).encode()
     doc_xml = (
         f'<?xml version="1.0"?><w:document xmlns:w="{_W_NS}" xmlns:r="{_R_NS}"><w:body>'
-        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Definitions</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="6"/></w:numPr></w:pPr><w:r><w:t>Definitions</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:pStyle w:val="Heading5"/></w:pPr><w:r><w:t>Subject to sub-clause (a), options apply;</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:pStyle w:val="Heading6"/></w:pPr><w:r><w:t>the holder qualifies or</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Eligibility</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Override item</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:ind w:left="3600" w:hanging="2880"/></w:pPr>'
         '<w:r><w:t>"Key Feature of the</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>a key feature under</w:t></w:r></w:p>'
@@ -1114,8 +1117,14 @@ def pptx_wave_d_visual_order_groups() -> bytes:
         "<p:sp><p:spPr><a:xfrm><a:off x='0' y='100000'/></a:xfrm></p:spPr>"
         "<p:txBody><a:p><a:r><a:t>Grouped Left</a:t></a:r></a:p></p:txBody></p:sp>"
         "</p:grpSp>"
-        "<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4800000'/></a:xfrm></p:spPr>"
-        "<p:txBody><a:p><a:r><a:t>Takeaway Body</a:t></a:r></a:p></p:txBody></p:sp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4200000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Card A Header</a:t></a:r></a:p></p:txBody></p:sp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4600000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Card A Body</a:t></a:r></a:p></p:txBody></p:sp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='4500000' y='4200000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Card B Header</a:t></a:r></a:p></p:txBody></p:sp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='4500000' y='4600000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Card B Body</a:t></a:r></a:p></p:txBody></p:sp>"
         "</p:spTree></p:cSld></p:sld>"
     )
     pres = (

@@ -671,6 +671,87 @@ def _render_nested_table_inline(
         _buf_append_text(buf, " ")
 
 
+def _render_math_fraction(
+    node: lxml_html.HtmlElement,
+    buf: _LineBuf,
+    ctx: _RenderContext,
+    render_child: Callable[[lxml_html.HtmlElement, _LineBuf, _RenderContext], None],
+) -> None:
+    children = [
+        c for c in node if isinstance(c.tag, str) and _local_tag(c.tag) != "#comment"
+    ]
+    if len(children) != 2:
+        for ch in children:
+            render_child(ch, buf, ctx)
+        return
+    num_buf, den_buf = _LineBuf(), _LineBuf()
+    render_child(children[0], num_buf, ctx)
+    render_child(children[1], den_buf, ctx)
+    _buf_break_line(num_buf)
+    _buf_break_line(den_buf)
+    num = " ".join(seg for seg, synth in num_buf.segments if not synth).strip()
+    den = " ".join(seg for seg, synth in den_buf.segments if not synth).strip()
+    if num and den:
+        num_s = (
+            f"({num})" if len(num) > 1 and any(op in num for op in "+-\u2212 ") else num
+        )
+        den_s = (
+            f"({den})" if len(den) > 1 and any(op in den for op in "+-\u2212 ") else den
+        )
+        _buf_append_text(buf, f"{num_s}/{den_s}")
+
+
+def _render_math_script(
+    node: lxml_html.HtmlElement,
+    op: str,
+    buf: _LineBuf,
+    ctx: _RenderContext,
+    render_child: Callable[[lxml_html.HtmlElement, _LineBuf, _RenderContext], None],
+) -> None:
+    children = [
+        c for c in node if isinstance(c.tag, str) and _local_tag(c.tag) != "#comment"
+    ]
+    if len(children) != 2:
+        for ch in children:
+            render_child(ch, buf, ctx)
+        return
+    base_buf, exp_buf = _LineBuf(), _LineBuf()
+    render_child(children[0], base_buf, ctx)
+    render_child(children[1], exp_buf, ctx)
+    _buf_break_line(base_buf)
+    _buf_break_line(exp_buf)
+    base = " ".join(seg for seg, synth in base_buf.segments if not synth).strip()
+    exp = " ".join(seg for seg, synth in exp_buf.segments if not synth).strip()
+    if base and exp:
+        _buf_append_text(buf, f"{base}{op}{exp}")
+    elif base:
+        _buf_append_text(buf, base)
+
+
+def _render_math_node(
+    tag: str,
+    node: lxml_html.HtmlElement,
+    buf: _LineBuf,
+    ctx: _RenderContext,
+    render_child: Callable[[lxml_html.HtmlElement, _LineBuf, _RenderContext], None],
+) -> None:
+    if tag == "mfrac":
+        _render_math_fraction(node, buf, ctx, render_child)
+    else:
+        _render_math_script(node, "^", buf, ctx, render_child)
+
+
+def _is_duplicate_continuation(
+    tag: str, attrs: dict[str, str], ctx: _RenderContext
+) -> bool:
+    if tag != "ix:continuation" or not (cid := attrs.get("id", "")):
+        return False
+    if cid in ctx.emitted_conts:
+        return True
+    ctx.emitted_conts.add(cid)
+    return False
+
+
 def _render_element(
     node: lxml_html.HtmlElement, buf: _LineBuf, ctx: _RenderContext
 ) -> None:
@@ -683,9 +764,14 @@ def _render_element(
     el_ctx = _resolve_render_ctx(node, tag, attrs, buf, ctx)
     if el_ctx is None:
         return
+    if _is_duplicate_continuation(tag, attrs, el_ctx):
+        _append_visible_tail(buf, node, ctx)
+        return
     if "__cf_email__" in attrs.get("class", "") or "data-cfemail" in attrs:
         if not el_ctx.vis.is_hidden:
             _handle_cfemail(node, attrs, buf, el_ctx)
+    elif tag in ("mfrac", "msup") and not el_ctx.vis.is_hidden:
+        _render_math_node(tag, node, buf, el_ctx, _render_element)
     elif tag == "a" and el_ctx.include_md_links and not el_ctx.vis.is_hidden:
         _render_md_anchor(node, attrs, buf, el_ctx)
     elif tag == "table" and el_ctx.in_table_cell:

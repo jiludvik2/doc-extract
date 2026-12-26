@@ -242,6 +242,7 @@ class _NumberingState:
     abstract_nums: dict[str, dict[int, _LevelDef]] = field(default_factory=dict)
     nums: dict[str, _NumDef] = field(default_factory=dict)
     counters: dict[tuple[str, int], int] = field(default_factory=dict)
+    initialized_nums: set[tuple[str, int]] = field(default_factory=set)
     has_numbering_xml: bool = False
 
 
@@ -872,7 +873,7 @@ def _parse_numbering_xml(
 def _build_numbering_state(xml_by_fold: dict[str, bytes]) -> _NumberingState:
     styles = _parse_styles_map(xml_by_fold)
     has_num, abstract_nums, nums = _parse_numbering_xml(xml_by_fold)
-    return _NumberingState(styles, abstract_nums, nums, {}, has_num)
+    return _NumberingState(styles, abstract_nums, nums, {}, set(), has_num)
 
 
 def _resolve_style_chain(
@@ -915,20 +916,31 @@ def _resolve_level_def(
 def _advance_counter(
     num_id: str, ilvl: int, nstate: _NumberingState, lvl_def: _LevelDef, start_val: int
 ) -> str:
-    key = (num_id, ilvl)
-    cur = nstate.counters.get(key)
-    val = start_val if cur is None else cur + 1
+    num_def = nstate.nums.get(num_id)
+    scope = num_def.abstract_id if (num_def and num_def.abstract_id) else num_id
+    has_override = bool(
+        num_def is not None
+        and num_def.level_overrides.get(ilvl, (None, None))[0] is not None
+    )
+    key = (scope, ilvl)
+    init_key = (num_id, ilvl)
+    if has_override and init_key not in nstate.initialized_nums:
+        val = start_val
+    else:
+        cur = nstate.counters.get(key)
+        val = start_val if cur is None else cur + 1
+    nstate.initialized_nums.add(init_key)
     nstate.counters[key] = val
     for deep in range(ilvl + 1, 9):
         deep_def, _ = _resolve_level_def(num_id, deep, nstate)
         if deep_def is not None and deep_def.lvl_restart == 0:
             continue
-        nstate.counters.pop((num_id, deep), None)
+        nstate.counters.pop((scope, deep), None)
 
     def _sub(match: re.Match[str]) -> str:
         ref_lvl = int(match.group(1)) - 1
         r_def, r_start = _resolve_level_def(num_id, ref_lvl, nstate)
-        r_val = nstate.counters.get((num_id, ref_lvl), r_start)
+        r_val = nstate.counters.get((scope, ref_lvl), r_start)
         r_fmt = r_def.num_fmt if r_def is not None else lvl_def.num_fmt
         return _format_counter(r_val, r_fmt)
 

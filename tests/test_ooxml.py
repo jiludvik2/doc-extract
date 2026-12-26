@@ -529,13 +529,16 @@ def test_docx_wave_c_numbering_ptab_defs_and_hf_dedup() -> None:
         '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
         '<w:num w:numId="2"><w:abstractNumId w:val="0"/>'
         '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="10"/></w:lvlOverride></w:num>'
+        '<w:num w:numId="6"><w:abstractNumId w:val="0"/>'
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>'
         "</w:numbering>"
     ).encode()
     doc_xml = (
         f'<?xml version="1.0"?><w:document xmlns:w="{w_ns}" xmlns:r="{r_ns}"><w:body>'
-        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Definitions</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="6"/></w:numPr></w:pPr><w:r><w:t>Definitions</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:pStyle w:val="Heading5"/></w:pPr><w:r><w:t>Subject to sub-clause (a), options apply;</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:pStyle w:val="Heading6"/></w:pPr><w:r><w:t>the holder qualifies or</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Eligibility</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Override item</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:ind w:left="3600" w:hanging="2880"/></w:pPr>'
         '<w:r><w:t>"Key Feature of the</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>a key feature under</w:t></w:r></w:p>'
@@ -573,6 +576,7 @@ def test_docx_wave_c_numbering_ptab_defs_and_hf_dedup() -> None:
     assert "1. Definitions" in pl
     assert "1.1 Subject to sub-clause (a), options apply;" in pl
     assert "(a) the holder qualifies or" in pl
+    assert "2. Eligibility" in pl
     assert "10. Override item" in pl
     assert "# 1. Definitions" in md
     assert "##### " not in md and "###### " not in md
@@ -944,8 +948,14 @@ def test_pptx_wave_d_visual_reading_order_and_group_transforms() -> None:
         b"<p:sp><p:spPr><a:xfrm><a:off x='0' y='100000'/></a:xfrm></p:spPr>"
         b"<p:txBody><a:p><a:r><a:t>Grouped Left</a:t></a:r></a:p></p:txBody></p:sp>"
         b"</p:grpSp>"
-        b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4800000'/></a:xfrm></p:spPr>"
-        b"<p:txBody><a:p><a:r><a:t>Takeaway Body</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4200000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Card A Header</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4600000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Card A Body</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='4500000' y='4200000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Card B Header</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='4500000' y='4600000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Card B Body</a:t></a:r></a:p></p:txBody></p:sp>"
         b"</p:spTree></p:cSld></p:sld>"
     )
     deck_bytes = build_zip_bytes(
@@ -971,6 +981,40 @@ def test_pptx_wave_d_visual_reading_order_and_group_transforms() -> None:
         "Title Line",
         "Grouped Left",
         "Grouped Right",
-        "Takeaway Body",
+        "Card A Header",
+        "Card A Body",
+        "Card B Header",
+        "Card B Body",
         "Footer Note",
     )
+
+    deck_4_3 = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            (
+                "ppt/presentation.xml",
+                b'<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                b'<p:sldSz cx="9144000" cy="5143500"/>'
+                b'<p:sldIdLst><p:sldId id="256" r:id="r1"/></p:sldIdLst></p:presentation>',
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                b'<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                b'<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                b'<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                b'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree>'
+                b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4500000'/></a:xfrm></p:spPr>"
+                b"<p:txBody><a:p><a:r><a:t>Short Footer</a:t></a:r></a:p></p:txBody></p:sp>"
+                b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='2000000'/></a:xfrm></p:spPr>"
+                b"<p:txBody><a:p><a:r><a:t>Short Body</a:t></a:r></a:p></p:txBody></p:sp>"
+                b"</p:spTree></p:cSld></p:sld>",
+            ),
+        ]
+    )
+    res_4_3 = extract_pptx(deck_4_3)
+    assert isinstance(res_4_3, PptxDeck)
+    assert res_4_3.slides[0].body_blocks == ("Short Body", "Short Footer")

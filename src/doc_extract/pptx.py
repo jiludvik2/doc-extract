@@ -207,12 +207,16 @@ class PptxDeck:
     gaps: tuple[PptxGap, ...]
 
 
+_SLIDE_CY_DEFAULT = 6_858_000
+
+
 @dataclass(slots=True)
 class _PptxPackageState:
     xml_by_fold: dict[str, bytes] = field(default_factory=dict)
     embeddings: list[PptxEmbedding] = field(default_factory=list)
     has_underline_fill: bool = False
     connector_or_diagram_count: int = 0
+    slide_cy: int = _SLIDE_CY_DEFAULT
 
 
 _Xfrm: TypeAlias = tuple[float, float, float, float]
@@ -230,6 +234,7 @@ class _SlideAccum:
         default_factory=list
     )
     has_positioned_shape: bool = False
+    active_group_idx: int | None = None
 
 
 def _map_security_error(
@@ -583,7 +588,12 @@ def _compose_group_xfrm(parent: _Xfrm, grp_el: etree._Element) -> _Xfrm:
 
 
 def _shape_visual_key(
-    sp_el: etree._Element, xfrm: _Xfrm, xml_index: int
+    sp_el: etree._Element,
+    xfrm: _Xfrm,
+    xml_index: int,
+    *,
+    group_idx: int | None = None,
+    slide_cy: int = _SLIDE_CY_DEFAULT,
 ) -> tuple[int, int, int, int, bool]:
     sp_pr = next((c for c in sp_el if _split_tag(c.tag)[1] == "spPr"), None)
     xfrm_el = (
@@ -596,17 +606,30 @@ def _shape_visual_key(
         px, py, psx, psy = xfrm
         gx = round(px + psx * off[0])
         gy = round(py + psy * off[1])
-        return (1, gy // _Y_BAND_EMU, gx, xml_index, True)
+        if gy >= int(slide_cy * 0.85):
+            return (2, gy // _Y_BAND_EMU, gx, xml_index, True)
+        if gy < int(slide_cy * 0.14):
+            return (0, gy // _Y_BAND_EMU, gx, xml_index, True)
+        if group_idx is not None:
+            return (1, group_idx, gy // _Y_BAND_EMU, gx, True)
+        return (1, xml_index, 0, 0, True)
     ph_type = ""
     for el in sp_el.iter():
         if _split_tag(el.tag)[1] == "ph":
             ph_type = el.attrib.get("type", "")
             break
-    if ph_type in ("title", "ctrTitle", "subTitle"):
-        return (0, 0, 0, xml_index, False)
-    if ph_type in ("ftr", "dt"):
-        return (2, 0, 0, xml_index, False)
-    return (1, 0, 0, xml_index, False)
+    prio = (
+        0
+        if ph_type in ("title", "ctrTitle", "subTitle")
+        else (2 if ph_type in ("ftr", "dt") else 1)
+    )
+    return (
+        prio,
+        xml_index if prio == 1 else 0,
+        0,
+        0 if prio == 1 else xml_index,
+        False,
+    )
 
 
 def _walk_mc_branch(
@@ -643,9 +666,15 @@ def _walk_sp_tree(
         _walk_mc_branch(node, state, acc, is_slide=is_slide, xfrm=xfrm)
         return
     if local in ("spTree", "grpSp"):
+        prev_grp = acc.active_group_idx
+        if local == "grpSp" and acc.active_group_idx is None:
+            acc.active_group_idx = len(acc.positioned_blocks)
         child_xfrm = _compose_group_xfrm(xfrm, node) if local == "grpSp" else xfrm
-        for child in node:
-            _walk_sp_tree(child, state, acc, is_slide=is_slide, xfrm=child_xfrm)
+        try:
+            for child in node:
+                _walk_sp_tree(child, state, acc, is_slide=is_slide, xfrm=child_xfrm)
+        finally:
+            acc.active_group_idx = prev_grp
     elif local == "sp":
         _process_shape(node, state, acc, is_slide=is_slide, xfrm=xfrm)
     elif local == "graphicFrame":
@@ -684,7 +713,11 @@ def _process_shape(
         return
     if is_slide:
         prio, y_band, x_emu, xml_idx, is_pos = _shape_visual_key(
-            sp_el, xfrm, len(acc.positioned_blocks)
+            sp_el,
+            xfrm,
+            len(acc.positioned_blocks),
+            group_idx=acc.active_group_idx,
+            slide_cy=state.slide_cy,
         )
         if is_pos:
             acc.has_positioned_shape = True
@@ -1099,6 +1132,18 @@ def _build_pptx_metadata(
     return PptxMetadata(declared=declared, computed_notices=tuple(notices))
 
 
+def _parse_slide_cy(pres_root: etree._Element) -> int:
+    sld_sz = next((c for c in pres_root if _split_tag(c.tag)[1] == "sldSz"), None)
+    if sld_sz is not None and (cy_raw := sld_sz.attrib.get("cy")):
+        try:
+            cy_val = int(cy_raw)
+        except ValueError:
+            return _SLIDE_CY_DEFAULT
+        if cy_val > 0:
+            return cy_val
+    return _SLIDE_CY_DEFAULT
+
+
 def _assemble_pptx_deck(
     state: _PptxPackageState,
     opts: PptxOptions,
@@ -1111,6 +1156,7 @@ def _assemble_pptx_deck(
     pres_root = _parse_part_xml(pres_raw, "ppt/presentation.xml")
     if isinstance(pres_root, PptxFailure):
         return pres_root
+    state.slide_cy = _parse_slide_cy(pres_root)
 
     pres_rels = _parse_rels(state, "ppt/presentation.xml")
     masters = _extract_masters(pres_root, pres_rels, state)

@@ -494,6 +494,100 @@ def test_docx_endnotes_tracked_moves_and_media_notices() -> None:
     assert bad_res.error_code == "corrupt_or_empty_document"
 
 
+def test_docx_wave_c_numbering_ptab_defs_and_hf_dedup() -> None:
+    ct = (
+        b'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        b'<Default Extension="xml" ContentType="application/xml"/></Types>'
+    )
+    w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    r_ns = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    rels = (
+        b'<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        b'<Relationship Id="rH1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="h1.xml"/>'
+        b'<Relationship Id="rH2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="h2.xml"/>'
+        b'<Relationship Id="rF1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/footer" Target="f1.xml"/>'
+        b"</Relationships>"
+    )
+    styles = (
+        f'<?xml version="1.0"?><w:styles xmlns:w="{w_ns}">'
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:pPr>'
+        '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading5"><w:basedOn w:val="Heading1"/><w:pPr>'
+        '<w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="4"/></w:pPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading6"><w:pPr>'
+        '<w:numPr><w:ilvl w:val="2"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="5"/></w:pPr></w:style>'
+        "</w:styles>"
+    ).encode()
+    numbering = (
+        f'<?xml version="1.0"?><w:numbering xmlns:w="{w_ns}">'
+        '<w:abstractNum w:abstractNumId="0">'
+        '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>'
+        '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>'
+        '<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="(%3)"/></w:lvl>'
+        "</w:abstractNum>"
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="0"/>'
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="10"/></w:lvlOverride></w:num>'
+        '<w:num w:numId="6"><w:abstractNumId w:val="0"/>'
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>'
+        "</w:numbering>"
+    ).encode()
+    doc_xml = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{w_ns}" xmlns:r="{r_ns}"><w:body>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="6"/></w:numPr></w:pPr><w:r><w:t>Definitions</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading5"/></w:pPr><w:r><w:t>Subject to sub-clause (a), options apply;</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading6"/></w:pPr><w:r><w:t>the holder qualifies or</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Eligibility</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr><w:r><w:t>Inherited numId sub-item</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="-2000000000"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Negative ilvl guard</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Override item</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:ind w:left="3600" w:hanging="2880"/></w:pPr>'
+        '<w:r><w:t>"Key Feature of the</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>a key feature under</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:ind w:left="3600" w:hanging="2880"/></w:pPr>'
+        '<w:r><w:t>Scheme"</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>paragraph 40B(8);</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:ind w:left="720"/></w:pPr>'
+        '<w:r><w:t>"Schedule 3</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">a scheme meeting </w:t></w:r>'
+        '<w:r><w:t>Option"</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Parts 2 to 7;</w:t></w:r></w:p>'
+        '<w:sectPr><w:headerReference w:type="default" r:id="rH1"/>'
+        '<w:headerReference w:type="first" r:id="rH2"/>'
+        '<w:footerReference w:type="default" r:id="rF1"/></w:sectPr>'
+        "</w:body></w:document>"
+    ).encode()
+    hdr = f'<w:hdr xmlns:w="{w_ns}"><w:p><w:r><w:t>CONFIDENTIAL</w:t></w:r></w:p></w:hdr>'.encode()
+    ftr = f'<w:ftr xmlns:w="{w_ns}"><w:p><w:r><w:t>DOC_REF_5</w:t></w:r><w:r><w:ptab/></w:r><w:r><w:t>21</w:t></w:r></w:p></w:ftr>'.encode()
+    docx_bytes = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            ("word/document.xml", doc_xml),
+            ("word/_rels/document.xml.rels", rels),
+            ("word/styles.xml", styles),
+            ("word/numbering.xml", numbering),
+            ("word/h1.xml", hdr),
+            ("word/h2.xml", hdr),
+            ("word/f1.xml", ftr),
+        ]
+    )
+    parsed = extract_docx(docx_bytes, options=DocxOptions(include_markdown=True))
+    assert isinstance(parsed, DocxDocument)
+    pl = parsed.plain_reading_order
+    md = parsed.markdown or ""
+    assert pl.count("CONFIDENTIAL") == 1
+    assert md.count("CONFIDENTIAL") == 1
+    assert "DOC_REF_5 21" in pl and "DOC_REF_521" not in pl
+    assert "1. Definitions" in pl
+    assert "1.1 Subject to sub-clause (a), options apply;" in pl
+    assert "(a) the holder qualifies or" in pl
+    assert "2. Eligibility" in pl
+    assert "2.1 Inherited numId sub-item" in pl
+    assert "Negative ilvl guard" in pl
+    assert "10. Override item" in pl
+    assert "# 1. Definitions" in md
+    assert "##### " not in md and "###### " not in md
+    assert '"Key Feature of the Scheme"\ta key feature under paragraph 40B(8);' in pl
+    assert '"Schedule 3 Option"\ta scheme meeting Parts 2 to 7;' in pl
+
+
 def test_docx_security_and_wrong_format_failures() -> None:
     assert (
         isinstance(res44 := extract_docx(docx_xxe_doctype()), DocxFailure)
@@ -836,3 +930,128 @@ def test_pptx_security_and_wrong_formats() -> None:
     assert deck_lbl.slides[0].display_label == "9"
     assert deck_lbl.slides[0].tables == ((("ColA", "42"),),)
     assert "ColA\t42" in deck_lbl.plain_reading_order
+
+
+def test_pptx_wave_d_visual_reading_order_and_group_transforms() -> None:
+    ct = (
+        b'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        b'<Default Extension="xml" ContentType="application/xml"/></Types>'
+    )
+    slide_xml = (
+        b'<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+        b'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree>'
+        b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='800000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Title Line</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='6400000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Footer Note</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:grpSp><p:grpSpPr><a:xfrm><a:off x='500000' y='2400000'/><a:ext cx='4000000' cy='2000000'/>"
+        b"<a:chOff x='0' y='0'/><a:chExt cx='2000000' cy='1000000'/></a:xfrm></p:grpSpPr>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='1000000' y='100000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Grouped Right</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='0' y='100000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Grouped Left</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"</p:grpSp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4200000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Card A Header</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4600000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Card A Body</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='4500000' y='4200000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Card B Header</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='4500000' y='4600000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Card B Body</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"</p:spTree></p:cSld></p:sld>"
+    )
+    deck_bytes = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            (
+                "ppt/presentation.xml",
+                b'<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                b'<p:sldIdLst><p:sldId id="256" r:id="r1"/></p:sldIdLst></p:presentation>',
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                b'<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                b'<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+            ),
+            ("ppt/slides/slide1.xml", slide_xml),
+        ]
+    )
+    deck = extract_pptx(deck_bytes)
+    assert isinstance(deck, PptxDeck)
+    assert deck.slides[0].body_blocks == (
+        "Title Line",
+        "Grouped Left",
+        "Grouped Right",
+        "Card A Header",
+        "Card A Body",
+        "Card B Header",
+        "Card B Body",
+        "Footer Note",
+    )
+
+    deck_4_3 = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            (
+                "ppt/presentation.xml",
+                b'<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                b'<p:sldSz cx="9144000" cy="5143500"/>'
+                b'<p:sldIdLst><p:sldId id="256" r:id="r1"/></p:sldIdLst></p:presentation>',
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                b'<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                b'<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                b'<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                b'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree>'
+                b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4500000'/></a:xfrm></p:spPr>"
+                b"<p:txBody><a:p><a:r><a:t>Short Footer</a:t></a:r></a:p></p:txBody></p:sp>"
+                b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='2000000'/></a:xfrm></p:spPr>"
+                b"<p:txBody><a:p><a:r><a:t>Short Body</a:t></a:r></a:p></p:txBody></p:sp>"
+                b"</p:spTree></p:cSld></p:sld>",
+            ),
+        ]
+    )
+    res_4_3 = extract_pptx(deck_4_3)
+    assert isinstance(res_4_3, PptxDeck)
+    assert res_4_3.slides[0].body_blocks == ("Short Body", "Short Footer")
+
+    deck_nonfinite = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            (
+                "ppt/presentation.xml",
+                b'<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                + f'<p:sldSz cx="9144000" cy="{"9" * 400}"/>'.encode()
+                + b'<p:sldIdLst><p:sldId id="256" r:id="r1"/></p:sldIdLst></p:presentation>',
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                b'<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                b'<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                b'<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                b'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree>'
+                b"<p:sp><p:spPr><a:xfrm><a:off x='nan' y='100'/></a:xfrm></p:spPr>"
+                b"<p:txBody><a:p><a:r><a:t>NaN Shape</a:t></a:r></a:p></p:txBody></p:sp>"
+                b"<p:sp><p:spPr><a:xfrm><a:off x='inf' y='200'/></a:xfrm></p:spPr>"
+                b"<p:txBody><a:p><a:r><a:t>Inf Shape</a:t></a:r></a:p></p:txBody></p:sp>"
+                b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='1000000'/></a:xfrm></p:spPr>"
+                b"<p:txBody><a:p><a:r><a:t>Valid Shape</a:t></a:r></a:p></p:txBody></p:sp>"
+                b"</p:spTree></p:cSld></p:sld>",
+            ),
+        ]
+    )
+    res_nf = extract_pptx(deck_nonfinite)
+    assert isinstance(res_nf, PptxDeck)
+    assert res_nf.slides[0].body_blocks == ("NaN Shape", "Inf Shape", "Valid Shape")

@@ -792,3 +792,147 @@ def test_html_css_at_rule_eof_3d_transforms_and_inherited_tail_regressions() -> 
             "HIDDEN_AFTER_TR",
         ):
             assert leaked not in view, f"Unexpected leak {leaked!r} in {view!r}"
+
+
+def test_html_wave_a_colspan_ixbrl_block_tables_and_nested_table() -> None:
+    colspan_html = (
+        b"<html><body><table>"
+        b"<tr><th></th><th colspan='2'>Revenue</th><th colspan='2'>Profit</th></tr>"
+        b"<tr><th>Line</th><th>2025</th><th>2024</th><th>2025</th><th>2024</th></tr>"
+        b"<tr><td>Group</td><td>100</td><td>90</td><td>20</td><td>15</td></tr>"
+        b"</table></body></html>"
+    )
+    res_cs = extract_html(colspan_html, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_cs, HtmlDocument)
+    assert res_cs.tables[0][0] == ("", "Revenue", "", "Profit", "")
+    assert res_cs.tables[0][1] == ("Line", "2025", "2024", "2025", "2024")
+    assert "|  | Revenue |  | Profit |  |" in (res_cs.markdown or "")
+
+    huge_cs = b"<html><body><table><tr><td colspan='9999'>Wide</td><td>End</td></tr></table></body></html>"
+    res_huge = extract_html(huge_cs)
+    assert isinstance(res_huge, HtmlDocument)
+    assert len(res_huge.tables[0][0]) == 65
+
+    ix_cont_tbl = (
+        b'<html xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"><body>'
+        b'<ix:nonNumeric name="x:note" contextRef="c1" continuedAt="k1">Intro text</ix:nonNumeric>'
+        b'<ix:continuation id="k1"><ix:continuation id="k2">UNIQUE_CONT_PHRASE</ix:continuation>'
+        b"<table><tr><th>Segment</th><th>2024</th></tr>"
+        b"<tr><td>Thermal</td><td>418.2</td></tr></table></ix:continuation>"
+        b"</body></html>"
+    )
+    res_ix = extract_html(
+        ix_cont_tbl, options=HtmlOptions(include_markdown=True), declared_hint=".xhtml"
+    )
+    assert isinstance(res_ix, HtmlDocument)
+    md_ix = res_ix.markdown or ""
+    assert md_ix.count("| --- |") == 1
+    assert "| Thermal | 418.2 |" in md_ix
+    assert res_ix.plain_reading_order.count("UNIQUE_CONT_PHRASE") == 1
+    assert res_ix.primary_article.count("UNIQUE_CONT_PHRASE") == 1
+    assert md_ix.count("UNIQUE_CONT_PHRASE") == 1
+
+    nested_2x2 = (
+        b"<html><body><table><tr><td>Price(s) and volume(s)</td>"
+        b"<td><table><tr><th>Price(s)</th><th>Volume(s)</th></tr>"
+        b"<tr><td>855.519p</td><td>3,072</td></tr></table></td></tr></table></body></html>"
+    )
+    res_n = extract_html(nested_2x2, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_n, HtmlDocument)
+    assert res_n.tables[0][0][1] == "Price(s) | Volume(s); 855.519p | 3,072"
+    assert (
+        "| Price(s) and volume(s) | Price(s) \\| Volume(s); 855.519p \\| 3,072 |"
+        in (res_n.markdown or "")
+    )
+
+
+def test_html_wave_b_katex_article_precision_and_aria_hidden_chrome() -> None:
+    katex_html = (
+        b"<html><body><article><h1>Bounds</h1>"
+        b"<p>If <span class='katex'><span class='katex-mathml'><math><mrow><mi>D</mi><mo>=</mo><mi>C</mi><mi>R</mi></mrow>"
+        b"<annotation encoding='application/x-tex'>D=CR</annotation></math></span>"
+        b"<span class='katex-html' aria-hidden='true'>D=CR</span></span> "
+        b"and <span class='katex'><span class='katex-mathml'><math><mfrac><mrow><mi>C</mi><mo>\xe2\x88\x92</mo><mi>W</mi></mrow><mi>K</mi></mfrac></math></span>"
+        b"<span class='katex-html' aria-hidden='true'>(C-W)/K</span></span> "
+        b"in <span class='katex'><span class='katex-mathml'><math><mrow><msup><mi>GB</mi><mn>2</mn></msup><mo>/s</mo></mrow></math></span>"
+        b"<span class='katex-html' aria-hidden='true'>GB2/s</span></span> holds.</p>"
+        b"<div class='copy-md-group'><button>Copy page</button></div>"
+        b"<div class='copy-md-dropdown' aria-hidden='true'>Copy as Markdown</div>"
+        b"<textarea class='vp-raw-markdown' aria-hidden='true'>RAW_DUP_TEXT</textarea>"
+        b"<div class='modal fade' aria-hidden='true'>Cookie modal disclaimer</div>"
+        b"<p class='authors'><a href='/a'>Alice</a>, <a href='/b'>Bob</a>, <a href='/c'>Carol</a></p>"
+        b"<div id='staff'><h2>Instructors</h2><a href='/1'>D1</a> <a href='/2'>D2</a> <a href='/3'>D3</a></div>"
+        b"<ul><li>Section 8: "
+        + b"Detailed table of contents entry description. "
+        * 10
+        + b"<ul><li><a href='#8.1'>8.1</a></li><li><a href='#8.2'>8.2</a></li><li><a href='#8.3'>8.3</a></li></ul></li></ul>"
+        b"<aside class='quote no-group'><p>Quoted peer point.</p></aside>"
+        b"<aside class='sidebar'>Sidebar noise</aside>"
+        b"</article></body></html>"
+    )
+    res_k = extract_html(katex_html, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_k, HtmlDocument)
+    pa = res_k.primary_article
+    assert "If D=CR" in pa
+    assert "(C\u2212W)/K" in pa
+    assert "GB^2/s" in pa
+    assert "D=CRD=CR" not in pa
+    assert "Copy page" not in pa
+    assert "Copy as Markdown" not in pa
+    assert "RAW_DUP_TEXT" not in pa
+    assert "Cookie modal disclaimer" not in pa
+    assert "Alice" in pa and "Carol" in pa
+    assert "Instructors" in pa and "D1" in pa and "D3" in pa
+    assert "8.1" in pa and "8.3" in pa
+    assert "Quoted peer point." in pa
+    assert "Sidebar noise" not in pa
+
+    repo_html = (
+        b"<html><body><main id='js-repo-pjax-container'>"
+        b"<div>Go to file Latest commit Releases Packages</div>"
+        b"<article class='markdown-body'><h1>Project</h1><p>"
+        + (b"Substantive readme prose line. " * 20)
+        + b"</p></article></main></body></html>"
+    )
+    res_repo = extract_html(repo_html)
+    assert isinstance(res_repo, HtmlDocument)
+    assert "Substantive readme prose line." in res_repo.primary_article
+    assert "Go to file" not in res_repo.primary_article
+    assert "Releases" not in res_repo.primary_article
+
+    main_hdr_html = (
+        b"<html><body><main><div><header><h1>Market Report</h1>"
+        b"<time>Mar 26, 2021</time></header>"
+        b"<p>Shares rose 14.40% following strong trading.</p></div></main></body></html>"
+    )
+    res_mh = extract_html(main_hdr_html)
+    assert isinstance(res_mh, HtmlDocument)
+    assert "Market Report" in res_mh.primary_article
+    assert "Mar 26, 2021" in res_mh.primary_article
+    assert "Shares rose 14.40%" in res_mh.primary_article
+
+    multi_art_in_main = (
+        b"<html><body><main>"
+        b"<article><h2>v2.0 Release</h2><p>"
+        + (b"Release two point zero summary notes. " * 12)
+        + b"</p></article>"
+        b"<article><h2>v1.9 Release</h2><p>"
+        + (b"Release one point nine summary notes. " * 10)
+        + b"</p></article>"
+        b"</main></body></html>"
+    )
+    res_ma = extract_html(multi_art_in_main, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_ma, HtmlDocument)
+    assert "v2.0 Release" in res_ma.primary_article
+    assert "v1.9 Release" in res_ma.primary_article
+    assert "v1.9 Release" in (res_ma.primary_article_markdown or "")
+
+    prefixed_xhtml = (
+        b'<html xmlns:xhtml="http://www.w3.org/1999/xhtml"><body>'
+        b"<div><xhtml:table><xhtml:tr><xhtml:td>Cell1</xhtml:td>"
+        b"<xhtml:td>Cell2</xhtml:td></xhtml:tr></xhtml:table></div>"
+        b"</body></html>"
+    )
+    res_px = extract_html(prefixed_xhtml, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_px, HtmlDocument)
+    assert "| Cell1 | Cell2 |" in (res_px.markdown or "")

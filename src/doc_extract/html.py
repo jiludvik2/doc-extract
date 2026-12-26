@@ -2,37 +2,55 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import date
-from decimal import Decimal, DecimalException
 from os import PathLike
 from typing import Literal, TypeAlias, assert_never
 
 from lxml import etree, html as lxml_html
 
-from doc_extract._html_support import (
+from doc_extract._html.scan import (
+    _VOID_SKIP_TAGS,
+    HtmlGap as HtmlGap,
+    HtmlGapCode as HtmlGapCode,
+    HtmlIframeArtifact as HtmlIframeArtifact,
+    HtmlJsonScalar as HtmlJsonScalar,
+    HtmlJsonValue as HtmlJsonValue,
+    HtmlOptions as HtmlOptions,
+    HtmlSpan as HtmlSpan,
+    PassiveScriptKind as PassiveScriptKind,
+    PassiveScriptRecord as PassiveScriptRecord,
+    SpanBasis as SpanBasis,
+    StructuredFact as StructuredFact,
+    _add_gap,
+    _add_notice,
+    _attrs_dict,
+    _buf_append_table_row,
+    _buf_append_text,
+    _buf_break_line,
+    _collect_raw_text,
+    _decode_cfemail_hex,
+    _eval_visibility,
+    _find_matching,
+    _is_open_template,
+    _is_subtree_visible,
+    _LineBuf,
+    _local_tag,
+    _MetaScratch,
+    _node_visibility,
+    _record_iframe_element,
+    _scan_dom,
+    _ScanState,
+)
+from doc_extract._html.support import (
     InheritedVisibility,
-    StylesheetHideRules,
     check_binary_target,
     decode_html_bytes,
-    evaluate_element_visibility,
-    is_hard_hidden_decls,
-    parse_inline_declarations,
-    parse_stylesheet_rules,
     prepare_html_source,
 )
 from doc_extract._security.error import SecurityError, SecurityErrorCode
 from doc_extract._security.fs import open_regular_source
-
-SpanBasis: TypeAlias = Literal["utf8_bytes", "unicode_codepoints"]
-
-PassiveScriptKind: TypeAlias = Literal[
-    "json_ld", "next_data", "nuxt_data", "application_json"
-]
 
 HtmlFailureCode: TypeAlias = Literal[
     "unsafe_filesystem_path",
@@ -45,25 +63,6 @@ HtmlFailureCode: TypeAlias = Literal[
     "artifact_not_found",
     "sha256_mismatch",
 ]
-HtmlGapCode: TypeAlias = Literal[
-    "obfuscated_contact",
-    "excluded_inert_or_closed_template",
-    "passive_script_truncated",
-    "stripped_data_uri_assets",
-    "embedded_document_not_expanded",
-    "script_shell_only",
-    "empty_static",
-]
-HtmlJsonScalar: TypeAlias = str | int | float | bool | None
-HtmlJsonValue: TypeAlias = (
-    HtmlJsonScalar | dict[str, "HtmlJsonValue"] | list["HtmlJsonValue"]
-)
-
-_IX_NS = "http://www.xbrl.org/2013/inlineXBRL"
-_IX_NAMESPACES = frozenset({_IX_NS, "http://www.xbrl.org/2008/inlineXBRL"})
-_IX_LOCAL_TAGS = frozenset(
-    {"header", "hidden", "exclude", "nonfraction", "nonnumeric", "continuation"}
-)
 _CF_CHALLENGE_CUES = (
     "cloudflare",
     "ray id",
@@ -73,10 +72,12 @@ _CF_CHALLENGE_CUES = (
     "verify you are human",
     "ddos protection",
 )
-_RC_RE = re.compile(r"\$RC\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)")
-_DATA_URI_B64_RE = re.compile(r"data\s*:[^;\"'\s)]+;base64,", re.I)
 _PF_ID_RE = re.compile(r"^pf([0-9]+|[0-9a-fA-F]+)$")
 _COOKIE_TOKEN_RE = re.compile(r"\b(?:cookie|consent|gdpr|onetrust|cybotcookie)\b", re.I)
+_ARIA_HIDDEN_CHROME_RE = re.compile(
+    r"(?:^|[\s_-])(?:modal|dropdown|menu|tooltip|copy-md|keys)(?:$|[\s_-])", re.I
+)
+_UI_WIDGET_CHROME_RE = re.compile(r"\bcopy-md-group\b", re.I)
 _CODE_LANG_RE = re.compile(r"^[A-Za-z0-9_+#.-]{1,32}$")
 _BACKTICK_RUN_RE = re.compile(r"`+")
 
@@ -92,9 +93,6 @@ _BLOCK_TAGS = (
     | _MD_LEAF_BLOCKS
     | frozenset(_HEADING_LEVELS)
     | frozenset({"li", "table", "tr", "br", "hr", "pre", "td", "th"})
-)
-_VOID_SKIP_TAGS = frozenset(
-    {"head", "script", "style", "svg", "ix:header", "ix:hidden", "ix:exclude", "img"}
 )
 _CHROME_TAGS = frozenset({"nav", "footer", "aside", "dialog"})
 _CHROME_ROLES = frozenset(
@@ -118,24 +116,6 @@ class HtmlFailure:
     error_code: HtmlFailureCode
     reason: str
     detail: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class HtmlOptions:
-    """Extraction options, budgets, and policy controls for HTML/XHTML."""
-
-    escalation_policy: Literal["fail_on_unusable", "signal_external_needs"] = (
-        "signal_external_needs"
-    )
-    allow_empty_static: bool = False
-    dom_origin: Literal["static", "browser_rendered_dom"] = "static"
-    advisory_charset: str | None = None
-    span_basis: SpanBasis = "utf8_bytes"
-    passive_script_kinds: frozenset[PassiveScriptKind] = frozenset({"json_ld"})
-    max_input_bytes: int = 64 * 1024 * 1024
-    max_passive_script_bytes: int = 1 * 1024 * 1024
-    max_total_passive_script_bytes: int = 4 * 1024 * 1024
-    include_markdown: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,64 +149,6 @@ class HtmlPageRecord:
 
 
 @dataclass(frozen=True, slots=True)
-class StructuredFact:
-    """Inline XBRL fact extracted verbatim alongside its scaling and continuations."""
-
-    fact_kind: Literal["non_fraction", "non_numeric"]
-    concept: str
-    context_ref: str
-    unit_ref: str | None
-    raw_value: str
-    numeric_value: str | None
-    scale: int = 0
-    sign: Literal["+", "-"] = "+"
-    format_name: str | None = None
-    continuation_ids: tuple[str, ...] = ()
-    is_fixed_zero: bool = False
-    is_hidden: bool = False
-
-
-@dataclass(frozen=True, slots=True)
-class PassiveScriptRecord:
-    """Passively parsed ``<script>`` JSON payload (`OPD-4`)."""
-
-    kind: PassiveScriptKind
-    element_id: str | None
-    byte_length: int
-    parsed_json: HtmlJsonValue | None
-    raw_text: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class HtmlIframeArtifact:
-    """Detachable `<iframe srcdoc>` child document pointer resolved on Hop-2."""
-
-    locator: str
-    media_type: str
-    size_bytes: int
-    sha256: str
-
-
-@dataclass(frozen=True, slots=True)
-class HtmlGap:
-    """Explicit omission, truncation, or shell escalation gap."""
-
-    code: HtmlGapCode
-    message: str
-    location: str | None = None
-    count: int | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class HtmlSpan:
-    """Source-content span offset indexing ``HtmlDocument.plain_reading_order``."""
-
-    start: int
-    end: int
-    basis: SpanBasis
-
-
-@dataclass(frozen=True, slots=True)
 class HtmlDocument:
     """Extracted HTML/XHTML document projections, tables, iXBRL facts, and gaps."""
 
@@ -247,45 +169,8 @@ class HtmlDocument:
     primary_article_markdown: str | None = None
 
 
-@dataclass(slots=True)
-class _MetaScratch:
-    title: str | None = None
-    og_title: str | None = None
-    author: str | None = None
-    language: str | None = None
-    published_date: str | None = None
-    time_published_date: str | None = None
-    modified_date: str | None = None
-    extra: list[tuple[str, str]] = field(default_factory=list)
-    extra_seen: set[tuple[str, str]] = field(default_factory=set)
-
-
-@dataclass(slots=True)
-class _ScanState:
-    meta: _MetaScratch
-    promoted_ids: set[str] = field(default_factory=set)
-    placeholder_ids: set[str] = field(default_factory=set)
-    cont_map: dict[str, lxml_html.HtmlElement] = field(default_factory=dict)
-    referenced_conts: set[str] = field(default_factory=set)
-    structured_facts: list[StructuredFact] = field(default_factory=list)
-    passive_scripts: list[PassiveScriptRecord] = field(default_factory=list)
-    total_passive_bytes: int = 0
-    iframes: list[tuple[HtmlIframeArtifact, bytes]] = field(default_factory=list)
-    gaps: list[HtmlGap] = field(default_factory=list)
-    gap_keys: set[tuple[HtmlGapCode, str | None]] = field(default_factory=set)
-    ixbrl_nodes: list[tuple[lxml_html.HtmlElement, str, bool]] = field(
-        default_factory=list
-    )
-    b_templates: list[str] = field(default_factory=list)
-    data_uri_count: int = 0
-    has_active_script: bool = False
-    has_unhydrated_shell: bool = False
-    notices: list[str] = field(default_factory=list)
-    link_metrics: dict[lxml_html.HtmlElement, tuple[int, int, int]] = field(
-        default_factory=dict
-    )
-    css_rules: StylesheetHideRules = field(default_factory=StylesheetHideRules)
-    ix_hidden_nodes: set[lxml_html.HtmlElement] = field(default_factory=set)
+_MAX_COLSPAN = 64
+_MAX_TABLE_COLS = 256
 
 
 @dataclass(slots=True)
@@ -300,63 +185,7 @@ class _RenderContext:
     emitted_conts: set[str] = field(default_factory=set)
     include_md_links: bool = False
     vis: InheritedVisibility = field(default_factory=InheritedVisibility)
-
-
-@dataclass(slots=True)
-class _LineBuf:
-    segments: list[tuple[str, bool]] = field(default_factory=list)
-    line_parts: list[str] = field(default_factory=list)
-
-
-def _add_gap(
-    scan: _ScanState,
-    code: HtmlGapCode,
-    message: str,
-    *,
-    location: str | None = None,
-    count: int | None = None,
-) -> None:
-    key = (code, location)
-    if key not in scan.gap_keys:
-        scan.gap_keys.add(key)
-        scan.gaps.append(
-            HtmlGap(code=code, message=message, location=location, count=count)
-        )
-
-
-def _add_notice(scan: _ScanState, notice: str) -> None:
-    if notice not in scan.notices:
-        scan.notices.append(notice)
-
-
-def _buf_append_text(buf: _LineBuf, text: str | None) -> None:
-    if text:
-        buf.line_parts.append(text)
-
-
-def _buf_break_line(buf: _LineBuf) -> None:
-    if not buf.line_parts:
-        return
-    normalized = " ".join("".join(buf.line_parts).split())
-    buf.line_parts.clear()
-    if not normalized:
-        return
-    if buf.segments:
-        buf.segments.append(("\n", True))
-    buf.segments.append((normalized, False))
-
-
-def _buf_append_table_row(buf: _LineBuf, cells: list[str], *, sep: str = "\t") -> None:
-    _buf_break_line(buf)
-    cleaned = [c for c in (" ".join(cell.split()) for cell in cells) if c]
-    if not cleaned:
-        return
-    if buf.segments:
-        buf.segments.append(("\n", True))
-    for idx, cell in enumerate(cleaned):
-        if idx > 0:
-            buf.segments.append((sep, True))
-        buf.segments.append((cell, False))
+    md_block_nodes: set[lxml_html.HtmlElement] | None = None
 
 
 def _map_security_error(
@@ -406,508 +235,6 @@ def _build_spans(
             spans.append(HtmlSpan(start=cursor, end=end, basis=basis))
         cursor = end
     return "".join(parts), tuple(spans)
-
-
-_TAG_CACHE: dict[str, str] = {}
-
-
-def _local_tag(raw_tag: object) -> str:
-    if not isinstance(raw_tag, str):
-        return "#comment"
-    cached = _TAG_CACHE.get(raw_tag)
-    if cached is not None:
-        return cached
-    tag = raw_tag.strip()
-    if tag.startswith("{"):
-        ns, local = tag[1:].split("}", 1)
-        lower_local = local.lower()
-        res = f"ix:{lower_local}" if ns == _IX_NS else lower_local
-    elif ":" in tag:
-        lower = tag.lower()
-        res = lower if lower.startswith("ix:") else lower.split(":", 1)[1]
-    else:
-        res = tag.lower()
-    if len(_TAG_CACHE) < 4096:
-        _TAG_CACHE[raw_tag] = res
-    return res
-
-
-def _attrs_dict(el: lxml_html.HtmlElement) -> dict[str, str]:
-    raw_attrib = el.attrib
-    if not raw_attrib:
-        return {}
-    return {str(k).lower(): str(v) for k, v in raw_attrib.items()}
-
-
-def _find_matching(
-    root: lxml_html.HtmlElement, pred: Callable[[lxml_html.HtmlElement], bool]
-) -> list[lxml_html.HtmlElement]:
-    matches: list[lxml_html.HtmlElement] = []
-    stack: list[lxml_html.HtmlElement] = [root]
-    while stack:
-        node = stack.pop()
-        if isinstance(node.tag, str) and pred(node):
-            matches.append(node)
-        stack.extend(reversed(list(node)))
-    return matches
-
-
-def _collect_raw_text(
-    el: lxml_html.HtmlElement, *, skip_exclude: bool = False, skip_void: bool = False
-) -> str:
-    parts: list[str] = []
-    stack: list[tuple[lxml_html.HtmlElement, int]] = [(el, 0)]
-    while stack:
-        node, stage = stack.pop()
-        tag = _local_tag(node.tag)
-        if stage == 1:
-            if node is not el and node.tail:
-                parts.append(node.tail)
-            continue
-        if (
-            tag == "#comment"
-            or (skip_exclude and tag in ("ix:exclude", "ix:hidden"))
-            or (skip_void and tag in _VOID_SKIP_TAGS)
-        ):
-            if node is not el and node.tail:
-                parts.append(node.tail)
-            continue
-        if node is not el:
-            stack.append((node, 1))
-        stack.extend((child, 0) for child in reversed(list(node)))
-        if node.text:
-            parts.append(node.text)
-    return "".join(parts)
-
-
-def _coerce_json_value(value: object, depth: int = 0) -> tuple[HtmlJsonValue, bool]:
-    if depth > 64:
-        return None, True
-    result: HtmlJsonValue
-    if value is None or isinstance(value, (str, int, float, bool)):
-        result = value
-    elif isinstance(value, list):
-        out_list: list[HtmlJsonValue] = []
-        for item in value:
-            coerced, truncated = _coerce_json_value(item, depth + 1)
-            if truncated:
-                return None, True
-            out_list.append(coerced)
-        result = out_list
-    elif isinstance(value, dict):
-        out_dict: dict[str, HtmlJsonValue] = {}
-        for k, v in value.items():
-            coerced, truncated = _coerce_json_value(v, depth + 1)
-            if truncated:
-                return None, True
-            out_dict[str(k)] = coerced
-        result = out_dict
-    else:
-        result = str(value)
-    return result, False
-
-
-def _extract_json_ld_author(raw_author: HtmlJsonValue) -> str | None:
-    if isinstance(raw_author, str) and raw_author.strip():
-        return raw_author.strip()
-    if isinstance(raw_author, dict):
-        name = raw_author.get("name")
-        if isinstance(name, str) and name.strip():
-            return name.strip()
-    if isinstance(raw_author, list) and raw_author:
-        return _extract_json_ld_author(raw_author[0])
-    return None
-
-
-def _apply_json_ld_metadata(parsed: HtmlJsonValue, meta: _MetaScratch) -> None:
-    if isinstance(parsed, dict):
-        graph = parsed.get("@graph")
-        items: list[HtmlJsonValue] = (
-            list(graph) if isinstance(graph, list) else [parsed]
-        )
-    elif isinstance(parsed, list):
-        items = list(parsed)
-    else:
-        return
-    for item in items:
-        if not isinstance(item, dict):
-            continue
-        if not meta.author and (auth := _extract_json_ld_author(item.get("author"))):
-            meta.author = auth
-        for key, attr in (
-            ("datePublished", "published_date"),
-            ("dateModified", "modified_date"),
-            ("inLanguage", "language"),
-        ):
-            val = item.get(key)
-            if isinstance(val, str) and val.strip() and not getattr(meta, attr):
-                setattr(meta, attr, val.strip())
-        hl = item.get("headline") or item.get("name")
-        if isinstance(hl, str) and hl.strip() and not meta.og_title:
-            meta.og_title = hl.strip()
-
-
-def _classify_script_kind(attrs: dict[str, str]) -> PassiveScriptKind | None:
-    script_type = attrs.get("type", "").lower()
-    script_id = attrs.get("id", "")
-    if "ld+json" in script_type:
-        return "json_ld"
-    if script_id == "__NEXT_DATA__" and (not script_type or "json" in script_type):
-        return "next_data"
-    if (script_id in ("__NUXT_DATA__", "__NUXT__") or "data-nuxt-data" in attrs) and (
-        not script_type or "json" in script_type
-    ):
-        return "nuxt_data"
-    if "application/json" in script_type:
-        return "application_json"
-    return None
-
-
-def _parse_passive_json(raw_js: str) -> tuple[HtmlJsonValue | None, str | None]:
-    try:
-        coerced, truncated = _coerce_json_value(json.loads(raw_js))
-    except RecursionError:
-        return None, "Passive JSON script exceeded parser recursion limit"
-    except (json.JSONDecodeError, ValueError):
-        return None, None
-    if truncated:
-        return None, "Passive JSON script exceeded coercion nesting limit"
-    return coerced, None
-
-
-def _process_script_element(
-    el: lxml_html.HtmlElement,
-    attrs: dict[str, str],
-    opts: HtmlOptions,
-    scan: _ScanState,
-) -> None:
-    raw_js = _collect_raw_text(el)
-    kind = _classify_script_kind(attrs)
-    if kind is None:
-        for b_id, s_id in _RC_RE.findall(raw_js):
-            scan.placeholder_ids.add(b_id)
-            scan.promoted_ids.add(s_id)
-        if attrs.get("src") or raw_js.strip():
-            scan.has_active_script = True
-        return
-    if kind not in opts.passive_script_kinds or not raw_js.strip():
-        return
-    elem_id = attrs.get("id") or None
-    byte_len = len(raw_js.encode("utf-8"))
-    if (
-        byte_len > opts.max_passive_script_bytes
-        or scan.total_passive_bytes + byte_len > opts.max_total_passive_script_bytes
-    ):
-        _add_gap(
-            scan,
-            "passive_script_truncated",
-            "Passive JSON script omitted because byte budget was exceeded",
-            location=elem_id,
-            count=byte_len,
-        )
-        scan.passive_scripts.append(
-            PassiveScriptRecord(kind, elem_id, byte_len, None, None)
-        )
-        return
-    scan.total_passive_bytes += byte_len
-    parsed_json, trunc_msg = _parse_passive_json(raw_js)
-    if trunc_msg:
-        _add_gap(
-            scan,
-            "passive_script_truncated",
-            trunc_msg,
-            location=elem_id,
-            count=byte_len,
-        )
-    if kind == "json_ld" and parsed_json is not None:
-        _apply_json_ld_metadata(parsed_json, scan.meta)
-    scan.passive_scripts.append(
-        PassiveScriptRecord(kind, elem_id, byte_len, parsed_json, raw_js)
-    )
-
-
-def _record_meta_element(attrs: dict[str, str], meta: _MetaScratch) -> None:
-    key = (
-        (attrs.get("name") or attrs.get("property") or attrs.get("http-equiv") or "")
-        .strip()
-        .lower()
-    )
-    content = (attrs.get("content") or "").strip()
-    if not key or not content:
-        return
-    if key in ("author", "article:author") and not meta.author:
-        meta.author = content
-    elif (
-        key in ("datepublished", "article:published_time", "dc.date", "pubdate")
-        and not meta.published_date
-    ):
-        meta.published_date = content
-    elif (
-        key in ("datemodified", "article:modified_time", "last-modified")
-        and not meta.modified_date
-    ):
-        meta.modified_date = content
-    elif key in ("og:title", "twitter:title"):
-        if not meta.og_title:
-            meta.og_title = content
-        if (key, content) not in meta.extra_seen:
-            meta.extra_seen.add((key, content))
-            meta.extra.append((key, content))
-    elif key in ("language", "content-language", "dc.language") and not meta.language:
-        meta.language = content
-    elif (key, content) not in meta.extra_seen:
-        meta.extra_seen.add((key, content))
-        meta.extra.append((key, content))
-
-
-def _is_tracking_iframe(attrs: dict[str, str]) -> bool:
-    w = attrs.get("width", "").strip().rstrip("px")
-    h = attrs.get("height", "").strip().rstrip("px")
-    if w in ("0", "1") and h in ("0", "1"):
-        return True
-    decls = parse_inline_declarations(attrs.get("style", ""))
-    return is_hard_hidden_decls(decls) or decls.get("visibility") in (
-        "hidden",
-        "collapse",
-    )
-
-
-def _record_iframe_element(attrs: dict[str, str], scan: _ScanState) -> None:
-    if _is_tracking_iframe(attrs):
-        return
-    srcdoc = attrs.get("srcdoc")
-    if srcdoc is None or not srcdoc.strip():
-        return
-    idx = len(scan.iframes)
-    locator = "iframe_srcdoc" if idx == 0 else f"iframe_srcdoc[{idx}]"
-    payload = srcdoc.encode("utf-8")
-    artifact = HtmlIframeArtifact(
-        locator, "text/html", len(payload), hashlib.sha256(payload).hexdigest()
-    )
-    scan.iframes.append((artifact, payload))
-    _add_gap(
-        scan,
-        "embedded_document_not_expanded",
-        "Embedded iframe srcdoc detached for bounded Hop-2 extraction",
-        location=locator,
-    )
-
-
-def _format_scaled_decimal(
-    raw_text: str, scale: int, sign: Literal["+", "-"]
-) -> str | None:
-    cleaned = raw_text.replace(",", "").replace("\xa0", "").replace(" ", "").strip()
-    if not cleaned or abs(scale) > 1000:
-        return None
-    try:
-        scaled = Decimal(cleaned) * (Decimal(10) ** scale)
-    except DecimalException:
-        return None
-    if sign == "-" and scaled > 0:
-        scaled = -scaled
-    rendered = format(scaled, "f")
-    rendered = rendered.rstrip("0").rstrip(".") if "." in rendered else rendered
-    return "0" if rendered in ("", "-0") else rendered
-
-
-def _collect_continuation_text(
-    el: lxml_html.HtmlElement,
-    cont_map: dict[str, lxml_html.HtmlElement],
-) -> tuple[str, tuple[str, ...]]:
-    base = _collect_raw_text(el, skip_exclude=True)
-    parts = [base] if base else []
-    chain_ids: list[str] = []
-    seen: set[str] = set()
-    cid = _attrs_dict(el).get("continuedat", "")
-    while cid and cid in cont_map and cid not in seen:
-        seen.add(cid)
-        chain_ids.append(cid)
-        cont_el = cont_map[cid]
-        cont_txt = _collect_raw_text(cont_el, skip_exclude=True)
-        if cont_txt:
-            parts.append(cont_txt)
-        cid = _attrs_dict(cont_el).get("continuedat", "")
-    stitched = " ".join(" ".join(parts).split())
-    return stitched, tuple(chain_ids)
-
-
-def _build_structured_fact(
-    el: lxml_html.HtmlElement,
-    tag: str,
-    *,
-    is_hidden: bool,
-    cont_map: dict[str, lxml_html.HtmlElement],
-) -> StructuredFact:
-    attrs = _attrs_dict(el)
-    fact_kind: Literal["non_fraction", "non_numeric"] = (
-        "non_fraction" if tag == "ix:nonfraction" else "non_numeric"
-    )
-    raw_val, cont_ids = _collect_continuation_text(el, cont_map)
-    try:
-        scale = int(attrs.get("scale", "0"))
-    except ValueError:
-        scale = 0
-    sign: Literal["+", "-"] = "-" if attrs.get("sign") == "-" else "+"
-    fmt = attrs.get("format") or None
-    is_fixed_zero = fmt is not None and "fixed-zero" in fmt.lower()
-    numeric_value = (
-        ("0" if is_fixed_zero else _format_scaled_decimal(raw_val, scale, sign))
-        if fact_kind == "non_fraction"
-        else None
-    )
-    return StructuredFact(
-        fact_kind,
-        attrs.get("name", ""),
-        attrs.get("contextref", ""),
-        attrs.get("unitref") or None,
-        raw_val,
-        numeric_value,
-        scale,
-        sign,
-        fmt,
-        cont_ids,
-        is_fixed_zero,
-        is_hidden,
-    )
-
-
-def _record_time_element(
-    node: lxml_html.HtmlElement, attrs: dict[str, str], scan: _ScanState
-) -> None:
-    if scan.meta.time_published_date or not _is_subtree_visible(node, scan):
-        return
-    dt = (attrs.get("datetime") or "").strip()
-    if (
-        len(dt) >= 10
-        and dt[:10].isascii()
-        and (len(dt) == 10 or dt[10] in ("T", "t", " "))
-    ):
-        try:
-            date.fromisoformat(dt[:10])
-        except ValueError:
-            return
-        scan.meta.time_published_date = dt
-
-
-def _visit_scan_element(
-    node: lxml_html.HtmlElement,
-    tag_and_hidden: tuple[str, bool],
-    attrs: dict[str, str],
-    opts: HtmlOptions,
-    scan: _ScanState,
-) -> None:
-    tag, in_hidden = tag_and_hidden
-    if (
-        tag == "title"
-        and not scan.meta.title
-        and (txt := " ".join(_collect_raw_text(node).split()))
-    ):
-        scan.meta.title = txt
-    elif tag == "meta":
-        _record_meta_element(attrs, scan.meta)
-    elif tag == "style":
-        parse_stylesheet_rules(_collect_raw_text(node), scan.css_rules)
-    elif tag == "script":
-        _process_script_element(node, attrs, opts, scan)
-    elif tag == "iframe":
-        _record_iframe_element(attrs, scan)
-    elif tag == "time" and not in_hidden:
-        _record_time_element(node, attrs, scan)
-    elif tag == "template" and attrs.get("id", "").startswith("B:"):
-        scan.b_templates.append(attrs["id"])
-    elif tag == "ix:continuation" and attrs.get("id"):
-        scan.cont_map[attrs["id"]] = node
-    elif tag in ("ix:nonfraction", "ix:nonnumeric"):
-        scan.ixbrl_nodes.append((node, tag, in_hidden))
-
-
-def _record_data_uri_hits(
-    node: lxml_html.HtmlElement, tag: str, attrs: dict[str, str], scan: _ScanState
-) -> None:
-    if tag in ("img", "source"):
-        src = attrs.get("src", "")
-        if "base64," in src.lower() and _DATA_URI_B64_RE.search(src):
-            scan.data_uri_count += 1
-    elif tag == "style":
-        raw_css = _collect_raw_text(node)
-        if "base64," in raw_css.lower():
-            scan.data_uri_count += len(_DATA_URI_B64_RE.findall(raw_css))
-    elif (
-        (style := attrs.get("style", ""))
-        and "base64," in style.lower()
-        and _DATA_URI_B64_RE.search(style)
-    ):
-        scan.data_uri_count += 1
-
-
-def _resolve_continuation_refs(scan: _ScanState) -> None:
-    for seed in list(scan.referenced_conts):
-        cid = seed
-        while cid in scan.cont_map:
-            cid = _attrs_dict(scan.cont_map[cid]).get("continuedat", "")
-            if not cid or cid in scan.referenced_conts:
-                break
-            scan.referenced_conts.add(cid)
-
-
-def _scan_dom(root: lxml_html.HtmlElement, opts: HtmlOptions) -> _ScanState:
-    scan = _ScanState(meta=_MetaScratch(language=_attrs_dict(root).get("lang") or None))
-    stack: list[tuple[lxml_html.HtmlElement, bool, bool]] = [(root, False, False)]
-    while stack:
-        node, in_hidden, ix_default_ns = stack.pop()
-        tag = _local_tag(node.tag)
-        if tag == "#comment":
-            continue
-        attrs = _attrs_dict(node)
-        cur_ix_ns = (
-            attrs["xmlns"].strip() in _IX_NAMESPACES
-            if "xmlns" in attrs
-            else ix_default_ns
-        )
-        eff_tag = f"ix:{tag}" if cur_ix_ns and tag in _IX_LOCAL_TAGS else tag
-        if eff_tag in ("ix:hidden", "ix:header", "ix:exclude"):
-            scan.ix_hidden_nodes.add(node)
-        next_hidden = in_hidden or eff_tag in ("ix:hidden", "ix:header")
-
-        _visit_scan_element(node, (eff_tag, in_hidden), attrs, opts, scan)
-        _record_data_uri_hits(node, eff_tag, attrs, scan)
-        if not in_hidden and attrs.get("continuedat"):
-            scan.referenced_conts.add(attrs["continuedat"])
-        stack.extend((child, next_hidden, cur_ix_ns) for child in reversed(list(node)))
-
-    _resolve_continuation_refs(scan)
-    scan.structured_facts.extend(
-        _build_structured_fact(node, tag, is_hidden=is_hidden, cont_map=scan.cont_map)
-        for node, tag, is_hidden in scan.ixbrl_nodes
-    )
-    if scan.data_uri_count > 0:
-        _add_gap(
-            scan,
-            "stripped_data_uri_assets",
-            "Stripped embedded base64 data URI assets from HTML output",
-            count=scan.data_uri_count,
-        )
-    scan.has_unhydrated_shell = (
-        any(tid not in scan.placeholder_ids for tid in scan.b_templates)
-        and not scan.promoted_ids
-    )
-    return scan
-
-
-def _decode_cfemail_hex(hex_str: str) -> str | None:
-    s = hex_str.strip()
-    if len(s) < 6 or len(s) % 2 != 0:
-        return None
-    try:
-        key = int(s[:2], 16)
-        decoded = bytes(
-            int(s[i : i + 2], 16) ^ key for i in range(2, len(s), 2)
-        ).decode("utf-8", errors="strict")
-    except (ValueError, UnicodeDecodeError):
-        return None
-    if "@" not in decoded or any(ch.isspace() for ch in decoded):
-        return None
-    return decoded if "." in decoded.split("@", 1)[1] else None
 
 
 def _has_trailing_substantive_sibling(el: lxml_html.HtmlElement) -> bool:
@@ -966,18 +293,6 @@ def _cfemail_in_boilerplate(el: lxml_html.HtmlElement) -> bool:
     return in_boilerplate
 
 
-def _eval_visibility(
-    attrs: dict[str, str], scan: _ScanState, parent_vis: InheritedVisibility
-) -> tuple[bool, InheritedVisibility]:
-    nid = attrs.get("id", "")
-    return evaluate_element_visibility(
-        attrs,
-        scan.css_rules,
-        parent_vis,
-        is_promoted=bool(nid and nid in scan.promoted_ids),
-    )
-
-
 def _norm_text_len(text: str | None) -> int:
     return len(" ".join(text.split())) if text else 0
 
@@ -993,7 +308,7 @@ def _ensure_link_metrics(root: lxml_html.HtmlElement, scan: _ScanState) -> None:
             continue
         tag = _local_tag(node.tag)
         if tag == "#comment" or tag in ("ix:exclude", "ix:hidden"):
-            metrics[node] = (0, 0, 0)
+            metrics[node] = (0, 0, 0, False)
             continue
         if not visited:
             stack.append((node, True))
@@ -1002,11 +317,18 @@ def _ensure_link_metrics(root: lxml_html.HtmlElement, scan: _ScanState) -> None:
         total = _norm_text_len(node.text)
         a_cnt = 0
         a_chars = 0
+        has_content_desc = False
         for child in node:
             ctag = _local_tag(child.tag)
             if ctag not in ("#comment", "ix:exclude", "ix:hidden"):
-                ct, ca_cnt, ca_chars = metrics.get(child, (0, 0, 0))
+                ct, ca_cnt, ca_chars, c_desc = metrics.get(child, (0, 0, 0, False))
                 total += ct
+                has_content_desc = (
+                    has_content_desc
+                    or c_desc
+                    or ctag == "table"
+                    or ctag in _HEADING_LEVELS
+                )
                 if ctag == "a":
                     a_cnt += 1
                     a_chars += ct
@@ -1014,7 +336,7 @@ def _ensure_link_metrics(root: lxml_html.HtmlElement, scan: _ScanState) -> None:
                     a_cnt += ca_cnt
                     a_chars += ca_chars
             total += _norm_text_len(child.tail)
-        metrics[node] = (total, a_cnt, a_chars)
+        metrics[node] = (total, a_cnt, a_chars, has_content_desc)
 
 
 def _is_high_link_density_chrome(
@@ -1026,10 +348,53 @@ def _is_high_link_density_chrome(
     if metric is None:
         _ensure_link_metrics(node, ctx.scan)
         metric = ctx.scan.link_metrics[node]
-    total_chars, anchor_count, anchor_chars = metric
+    total_chars, anchor_count, anchor_chars, has_content_desc = metric
+    if has_content_desc:
+        return False
+    if tag in ("ul", "ol"):
+        parent = node.getparent()
+        if parent is not None and _local_tag(parent.tag) == "li":
+            return False
+    if tag == "p" and any(
+        _local_tag(a.tag) in ("article", "main") for a in node.iterancestors()
+    ):
+        txt = _collect_raw_text(node, skip_exclude=True, skip_void=True)
+        if ":" in txt or "," in txt:
+            return False
     return (
         0 < total_chars < 400 and anchor_count >= 3 and anchor_chars * 2 > total_chars
     )
+
+
+def _is_article_header_chrome(node: lxml_html.HtmlElement, role: str) -> bool:
+    if role == "banner":
+        return True
+    if any(_local_tag(a.tag) == "article" for a in node.iterancestors()):
+        return False
+    if not any(_local_tag(a.tag) == "main" for a in node.iterancestors()):
+        return True
+    has_heading = False
+    for el in node.iter():
+        if not isinstance(el.tag, str):
+            continue
+        ltag = _local_tag(el.tag)
+        if ltag == "nav":
+            return True
+        if ltag in _HEADING_LEVELS:
+            has_heading = True
+    return not has_heading
+
+
+def _is_aria_or_widget_chrome(
+    tag: str, role: str, cls: str, attrs: dict[str, str], ident: str
+) -> bool:
+    if attrs.get("aria-hidden", "").lower() == "true" and (
+        tag == "textarea"
+        or role in ("dialog", "menu", "tooltip")
+        or bool(ident.strip() and _ARIA_HIDDEN_CHROME_RE.search(ident))
+    ):
+        return True
+    return tag == "div" and bool(_UI_WIDGET_CHROME_RE.search(cls))
 
 
 def _is_article_chrome(
@@ -1037,11 +402,16 @@ def _is_article_chrome(
 ) -> bool:
     tag = _local_tag(node.tag)
     role = attrs.get("role", "").lower()
+    cls = attrs.get("class", "")
+    ident = f"{attrs.get('id', '')} {cls}"
+    if _is_aria_or_widget_chrome(tag, role, cls, attrs, ident):
+        return True
+    if tag == "aside" and "quote" in cls.lower().split() and role != "complementary":
+        return False
     if tag in _CHROME_TAGS or role in _CHROME_ROLES:
         return True
     if tag == "header":
-        return not any(_local_tag(a.tag) == "article" for a in node.iterancestors())
-    ident = f"{attrs.get('id', '')} {attrs.get('class', '')}"
+        return _is_article_header_chrome(node, role)
     if (
         ident.strip()
         and _COOKIE_TOKEN_RE.search(ident)
@@ -1086,13 +456,6 @@ def _handle_cfemail(
             "obfuscated_contact",
             "Substantive Cloudflare data-cfemail span retained without synthetic placeholder",
         )
-
-
-def _is_open_template(attrs: dict[str, str]) -> bool:
-    return (
-        attrs.get("shadowrootmode", "").lower() == "open"
-        or "data-se-open-shadow-root" in attrs
-    )
 
 
 def _render_cell_text(el: lxml_html.HtmlElement, ctx: _RenderContext) -> str:
@@ -1210,6 +573,10 @@ def _should_skip_element(
         return True
     if tag == "noscript" and _should_skip_noscript(node):
         return True
+    if attrs.get("aria-hidden", "").lower() == "true" and (
+        tag == "textarea" or "katex-html" in attrs.get("class", "").split()
+    ):
+        return True
     return (
         tag == "span"
         and attrs.get("class", "").startswith("_ ")
@@ -1277,6 +644,114 @@ def _resolve_render_ctx(
     return replace(ctx, vis=next_vis) if next_vis != ctx.vis else ctx
 
 
+def _render_nested_table_inline(
+    tbl_el: lxml_html.HtmlElement,
+    buf: _LineBuf,
+    ctx: _RenderContext,
+    render_cell: Callable[[lxml_html.HtmlElement, _RenderContext], str],
+) -> None:
+    row_texts: list[str] = []
+    for tr in _find_matching(tbl_el, lambda n: _local_tag(n.tag) == "tr"):
+        if _closest_ancestor(tr, ("table",)) is not tbl_el:
+            continue
+        hard_hidden, tr_vis = _node_visibility(tr, ctx.scan)
+        if hard_hidden:
+            continue
+        cell_ctx = replace(ctx, in_table_cell=True, vis=tr_vis)
+        cells = [
+            txt
+            for c in tr
+            if _local_tag(c.tag) in ("td", "th") and (txt := render_cell(c, cell_ctx))
+        ]
+        if cells:
+            row_texts.append(" | ".join(cells))
+    if row_texts:
+        _buf_append_text(buf, " ")
+        _buf_append_text(buf, "; ".join(row_texts))
+        _buf_append_text(buf, " ")
+
+
+def _render_math_fraction(
+    node: lxml_html.HtmlElement,
+    buf: _LineBuf,
+    ctx: _RenderContext,
+    render_child: Callable[[lxml_html.HtmlElement, _LineBuf, _RenderContext], None],
+) -> None:
+    children = [
+        c for c in node if isinstance(c.tag, str) and _local_tag(c.tag) != "#comment"
+    ]
+    if len(children) != 2:
+        for ch in children:
+            render_child(ch, buf, ctx)
+        return
+    num_buf, den_buf = _LineBuf(), _LineBuf()
+    render_child(children[0], num_buf, ctx)
+    render_child(children[1], den_buf, ctx)
+    _buf_break_line(num_buf)
+    _buf_break_line(den_buf)
+    num = " ".join(seg for seg, synth in num_buf.segments if not synth).strip()
+    den = " ".join(seg for seg, synth in den_buf.segments if not synth).strip()
+    if num and den:
+        num_s = (
+            f"({num})" if len(num) > 1 and any(op in num for op in "+-\u2212 ") else num
+        )
+        den_s = (
+            f"({den})" if len(den) > 1 and any(op in den for op in "+-\u2212 ") else den
+        )
+        _buf_append_text(buf, f"{num_s}/{den_s}")
+
+
+def _render_math_script(
+    node: lxml_html.HtmlElement,
+    op: str,
+    buf: _LineBuf,
+    ctx: _RenderContext,
+    render_child: Callable[[lxml_html.HtmlElement, _LineBuf, _RenderContext], None],
+) -> None:
+    children = [
+        c for c in node if isinstance(c.tag, str) and _local_tag(c.tag) != "#comment"
+    ]
+    if len(children) != 2:
+        for ch in children:
+            render_child(ch, buf, ctx)
+        return
+    base_buf, exp_buf = _LineBuf(), _LineBuf()
+    render_child(children[0], base_buf, ctx)
+    render_child(children[1], exp_buf, ctx)
+    _buf_break_line(base_buf)
+    _buf_break_line(exp_buf)
+    base = " ".join(seg for seg, synth in base_buf.segments if not synth).strip()
+    exp = " ".join(seg for seg, synth in exp_buf.segments if not synth).strip()
+    if base and exp:
+        _buf_append_text(buf, f"{base}{op}{exp}")
+    elif base:
+        _buf_append_text(buf, base)
+
+
+def _render_math_node(
+    tag: str,
+    node: lxml_html.HtmlElement,
+    buf: _LineBuf,
+    ctx: _RenderContext,
+    render_child: Callable[[lxml_html.HtmlElement, _LineBuf, _RenderContext], None],
+) -> None:
+    if tag == "mfrac":
+        _render_math_fraction(node, buf, ctx, render_child)
+    else:
+        _render_math_script(node, "^", buf, ctx, render_child)
+
+
+def _is_duplicate_continuation(
+    tag: str, attrs: dict[str, str], ctx: _RenderContext
+) -> bool:
+    if tag != "ix:continuation" or not (cid := attrs.get("id", "")):
+        return False
+    if cid in ctx.emitted_conts:
+        return True
+    ctx.emitted_conts.add(cid)
+    return False
+
+
 def _render_element(
     node: lxml_html.HtmlElement, buf: _LineBuf, ctx: _RenderContext
 ) -> None:
@@ -1289,43 +764,23 @@ def _render_element(
     el_ctx = _resolve_render_ctx(node, tag, attrs, buf, ctx)
     if el_ctx is None:
         return
+    if _is_duplicate_continuation(tag, attrs, el_ctx):
+        _append_visible_tail(buf, node, ctx)
+        return
     if "__cf_email__" in attrs.get("class", "") or "data-cfemail" in attrs:
         if not el_ctx.vis.is_hidden:
             _handle_cfemail(node, attrs, buf, el_ctx)
+    elif tag in ("mfrac", "msup") and not el_ctx.vis.is_hidden:
+        _render_math_node(tag, node, buf, el_ctx, _render_element)
     elif tag == "a" and el_ctx.include_md_links and not el_ctx.vis.is_hidden:
         _render_md_anchor(node, attrs, buf, el_ctx)
+    elif tag == "table" and el_ctx.in_table_cell:
+        _render_nested_table_inline(node, buf, el_ctx, _render_cell_text)
     elif tag == "tr" and not el_ctx.in_table_cell:
         _render_table_row(node, buf, el_ctx)
     else:
         _render_standard_element(node, tag, attrs, buf, el_ctx)
     _append_visible_tail(buf, node, ctx)
-
-
-def _node_visibility(
-    node: lxml_html.HtmlElement, scan: _ScanState
-) -> tuple[bool, InheritedVisibility]:
-    chain: list[lxml_html.HtmlElement] = []
-    cur: lxml_html.HtmlElement | None = node
-    while cur is not None:
-        chain.append(cur)
-        cur = cur.getparent()
-    vis = InheritedVisibility()
-    for el in reversed(chain):
-        tag = _local_tag(el.tag)
-        attrs = _attrs_dict(el)
-        if tag in _VOID_SKIP_TAGS or el in scan.ix_hidden_nodes:
-            return True, vis
-        if tag == "template" and not _is_open_template(attrs):
-            return True, vis
-        hard_hidden, vis = _eval_visibility(attrs, scan, vis)
-        if hard_hidden:
-            return True, vis
-    return False, vis
-
-
-def _is_subtree_visible(node: lxml_html.HtmlElement, scan: _ScanState) -> bool:
-    hard_hidden, vis = _node_visibility(node, scan)
-    return not hard_hidden and not vis.is_hidden
 
 
 def _closest_ancestor(
@@ -1334,6 +789,33 @@ def _closest_ancestor(
     return next(
         (a for a in node.iterancestors() if _local_tag(a.tag) in tag_names), None
     )
+
+
+def _parse_colspan(raw: str | None) -> int:
+    if not raw:
+        return 1
+    try:
+        val = int(raw.strip())
+    except ValueError:
+        return 1
+    return min(max(val, 1), _MAX_COLSPAN)
+
+
+def _extract_table_row_cells(
+    tr: lxml_html.HtmlElement, cell_ctx: _RenderContext
+) -> list[str]:
+    row_cells: list[str] = []
+    for c in tr:
+        if _local_tag(c.tag) not in ("td", "th"):
+            continue
+        remain = _MAX_TABLE_COLS - len(row_cells)
+        if remain <= 0:
+            break
+        eff_span = min(_parse_colspan(c.attrib.get("colspan")), remain)
+        row_cells.append(_render_cell_text(c, cell_ctx))
+        if eff_span > 1:
+            row_cells.extend([""] * (eff_span - 1))
+    return row_cells
 
 
 def _extract_tables(
@@ -1354,11 +836,7 @@ def _extract_tables(
             cell_ctx = _RenderContext(
                 scan=scan, in_table_cell=True, record_gaps=False, vis=tr_vis
             )
-            row_cells = [
-                _render_cell_text(c, cell_ctx)
-                for c in tr
-                if _local_tag(c.tag) in ("td", "th")
-            ]
+            row_cells = _extract_table_row_cells(tr, cell_ctx)
             if any(row_cells):
                 rows.append(tuple(row_cells))
         if rows:
@@ -1423,6 +901,42 @@ def _select_primary_article_root(
         reverse=True,
     )
     top = visible[0]
+    top_tag = _local_tag(top.tag)
+    top_role = _attrs_dict(top).get("role", "").lower()
+    if top_tag == "main" or top_role == "main":
+        inner_articles = [
+            el
+            for el in visible
+            if el is not top
+            and _is_article(el)
+            and any(a is top for a in el.iterancestors())
+            and not any(_is_article(a) for a in el.iterancestors())
+        ]
+        inner_articles.sort(key=lambda el: lengths[el], reverse=True)
+        if inner_articles:
+            art = inner_articles[0]
+            if (
+                lengths[art] >= 300
+                and lengths[art] * 2 >= lengths[top]
+                and not any(
+                    el is not art
+                    and (lengths[el] >= 100 or lengths[el] * 10 >= lengths[art])
+                    for el in inner_articles
+                )
+                and (
+                    any(
+                        isinstance(d.tag, str) and _local_tag(d.tag) == "h1"
+                        for d in art.iter()
+                    )
+                    or not any(
+                        isinstance(d.tag, str)
+                        and _local_tag(d.tag) == "h1"
+                        and not any(_is_article(a) for a in d.iterancestors())
+                        for d in top.iter()
+                    )
+                )
+            ):
+                return art
     parent = top.getparent()
     if parent is not None and parent is not root and _is_article(top):
         top_len = lengths[top]
@@ -1455,31 +969,95 @@ def _extract_pages(
     return tuple(pages)
 
 
+_ALL_MD_BLOCK_TAGS: frozenset[str] = (
+    frozenset(_HEADING_LEVELS)
+    | _MD_LEAF_BLOCKS
+    | _MD_CONTAINER_BLOCKS
+    | frozenset({"li", "pre", "table", "template"})
+)
+
+
 def _is_md_block_tag(tag: str) -> bool:
-    return (
-        tag in _HEADING_LEVELS
-        or tag in _MD_LEAF_BLOCKS
-        or tag in _MD_CONTAINER_BLOCKS
-        or tag in ("li", "pre", "table", "template")
-    )
+    return tag in _ALL_MD_BLOCK_TAGS
 
 
-def _is_md_block_node(node: lxml_html.HtmlElement) -> bool:
+def _mark_ancestors(
+    el: lxml_html.HtmlElement, block_nodes: set[lxml_html.HtmlElement]
+) -> None:
+    cur: lxml_html.HtmlElement | None = el
+    while cur is not None and cur not in block_nodes:
+        block_nodes.add(cur)
+        cur = cur.getparent()
+
+
+def _mark_continued_ancestors(
+    root: lxml_html.HtmlElement,
+    block_nodes: set[lxml_html.HtmlElement],
+    seen_cids: set[str],
+) -> None:
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        cid = el.attrib.get("continuedAt") or el.attrib.get("continuedat")
+        if cid and cid in seen_cids:
+            _mark_ancestors(el, block_nodes)
+
+
+def _mark_cont_block_nodes(
+    root: lxml_html.HtmlElement,
+    scan: _ScanState,
+    block_nodes: set[lxml_html.HtmlElement],
+) -> None:
+    rev_cont: dict[str, list[str]] = {}
+    queue: list[str] = []
+    for cid, cont_el in scan.cont_map.items():
+        if cont_el in block_nodes or _has_block_descendant(cont_el):
+            _mark_ancestors(cont_el, block_nodes)
+            queue.append(cid)
+        next_cid = _attrs_dict(cont_el).get("continuedat")
+        if next_cid:
+            rev_cont.setdefault(next_cid, []).append(cid)
+    seen_cids = set(queue)
+    while queue:
+        cur_cid = queue.pop()
+        for prev_cid in rev_cont.get(cur_cid, ()):
+            if prev_cid not in seen_cids:
+                seen_cids.add(prev_cid)
+                _mark_ancestors(scan.cont_map[prev_cid], block_nodes)
+                queue.append(prev_cid)
+    if seen_cids:
+        _mark_continued_ancestors(root, block_nodes, seen_cids)
+
+
+def _compute_md_block_nodes(
+    root: lxml_html.HtmlElement, scan: _ScanState
+) -> set[lxml_html.HtmlElement]:
+    block_nodes: set[lxml_html.HtmlElement] = set()
+    for el in root.iter():
+        tag = el.tag
+        if isinstance(tag, str) and _local_tag(tag) in _ALL_MD_BLOCK_TAGS:
+            _mark_ancestors(el, block_nodes)
+    if scan.cont_map:
+        _mark_cont_block_nodes(root, scan, block_nodes)
+    return block_nodes
+
+
+def _has_block_descendant(node: lxml_html.HtmlElement) -> bool:
+    for cur in node.iter():
+        if cur is node or not isinstance(cur.tag, str):
+            continue
+        if _local_tag(cur.tag) in _ALL_MD_BLOCK_TAGS:
+            return True
+    return False
+
+
+def _is_md_block_node(node: lxml_html.HtmlElement, ctx: _RenderContext) -> bool:
     tag = _local_tag(node.tag)
     if tag == "#comment":
         return False
-    if _is_md_block_tag(tag):
-        return True
-    return (
-        "-" in tag
-        and not tag.startswith("ix:")
-        and any(
-            d is not node
-            and isinstance(d.tag, str)
-            and _is_md_block_tag(_local_tag(d.tag))
-            for d in node.iter()
-        )
-    )
+    if ctx.md_block_nodes is not None:
+        return node in ctx.md_block_nodes
+    return _is_md_block_tag(tag)
 
 
 def _flush_inline_buf(buf: _LineBuf, lines: list[str]) -> None:
@@ -1518,10 +1096,39 @@ def _render_leaf_md(node: lxml_html.HtmlElement, ctx: _RenderContext) -> str:
     return " ".join(seg for seg, synth in buf.segments if not synth)
 
 
+def _append_md_cont_chain(
+    cont_id: str | None, lines: list[str], ctx: _RenderContext
+) -> None:
+    if not cont_id:
+        return
+    cont_ctx = replace(ctx, inside_cont=True)
+    while cont_id and cont_id in ctx.scan.cont_map and cont_id not in ctx.emitted_conts:
+        ctx.emitted_conts.add(cont_id)
+        cont_node = ctx.scan.cont_map[cont_id]
+        hard_hidden, next_vis = _eval_visibility(
+            _attrs_dict(cont_node), ctx.scan, cont_ctx.vis
+        )
+        if not hard_hidden:
+            node_ctx = (
+                replace(cont_ctx, vis=next_vis)
+                if next_vis != cont_ctx.vis
+                else cont_ctx
+            )
+            _append_md_container(cont_node, lines, node_ctx)
+        cont_id = _attrs_dict(cont_node).get("continuedat")
+
+
 def _append_md_container(
     node: lxml_html.HtmlElement, lines: list[str], ctx: _RenderContext
 ) -> None:
-    if not any(_is_md_block_node(c) for c in node):
+    cont_id = _attrs_dict(node).get("continuedat")
+    cont_is_block = (
+        bool(cont_id)
+        and cont_id in ctx.scan.cont_map
+        and ctx.md_block_nodes is not None
+        and ctx.scan.cont_map[cont_id] in ctx.md_block_nodes
+    )
+    if not any(_is_md_block_node(c, ctx) for c in node) and not cont_is_block:
         if txt := _render_leaf_md(node, ctx):
             lines.append(txt)
         return
@@ -1529,13 +1136,15 @@ def _append_md_container(
     if not ctx.vis.is_hidden:
         _buf_append_text(inline_buf, node.text)
     for child in node:
-        if _is_md_block_node(child):
+        if _is_md_block_node(child, ctx):
             _flush_inline_buf(inline_buf, lines)
             _append_md_node(child, lines, ctx)
             _append_visible_tail(inline_buf, child, ctx)
         else:
             _render_element(child, inline_buf, ctx)
     _flush_inline_buf(inline_buf, lines)
+    if cont_id and not ctx.vis.is_hidden:
+        _append_md_cont_chain(cont_id, lines, ctx)
 
 
 def _pre_code_lang(node: lxml_html.HtmlElement) -> str:
@@ -1696,6 +1305,10 @@ def _append_md_node(
     attrs = _attrs_dict(node)
     if _should_skip_element(node, tag, attrs, ctx):
         return
+    if tag == "ix:continuation" and (cid := attrs.get("id", "")):
+        if cid in ctx.emitted_conts:
+            return
+        ctx.emitted_conts.add(cid)
     hard_hidden, next_vis = _eval_visibility(attrs, ctx.scan, ctx.vis)
     if hard_hidden:
         return
@@ -1708,7 +1321,11 @@ def _append_md_node(
 
 
 def _format_markdown(
-    root: lxml_html.HtmlElement, scan: _ScanState, *, in_article_only: bool = False
+    root: lxml_html.HtmlElement,
+    scan: _ScanState,
+    *,
+    in_article_only: bool = False,
+    md_block_nodes: set[lxml_html.HtmlElement] | None = None,
 ) -> str:
     lines: list[str] = []
     ctx = _RenderContext(
@@ -1716,6 +1333,11 @@ def _format_markdown(
         in_article_only=in_article_only,
         record_gaps=False,
         include_md_links=True,
+        md_block_nodes=(
+            md_block_nodes
+            if md_block_nodes is not None
+            else _compute_md_block_nodes(root, scan)
+        ),
     )
     _append_md_node(root, lines, ctx)
     return "\n\n".join(lines)
@@ -1891,9 +1513,18 @@ def extract_html(
     if not plain.strip():
         return _empty_static_document(scan, metadata, resolved_encoding, opts)
 
-    markdown = _format_markdown(root, scan) if opts.include_markdown else None
+    md_block_nodes = (
+        _compute_md_block_nodes(root, scan) if opts.include_markdown else None
+    )
+    markdown = (
+        _format_markdown(root, scan, md_block_nodes=md_block_nodes)
+        if opts.include_markdown
+        else None
+    )
     primary_article_markdown = (
-        _format_markdown(art_root, scan, in_article_only=True)
+        _format_markdown(
+            art_root, scan, in_article_only=True, md_block_nodes=md_block_nodes
+        )
         if opts.include_markdown
         else None
     )

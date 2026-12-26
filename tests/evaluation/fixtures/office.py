@@ -1027,6 +1027,135 @@ def pptx_adversarial_fallback_and_comments() -> bytes:
     )
 
 
+def docx_wave_c_numbering_ptab_defs_hf() -> bytes:
+    """Wave C regression: styles.xml/numbering.xml counters, H5/H6 clause demotion, ptab, wrapped defs, and HF dedup."""
+    ct = (
+        b'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        b'<Default Extension="xml" ContentType="application/xml"/></Types>'
+    )
+    rels = (
+        f'<?xml version="1.0"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rH1" Type="{_OFFICE_DOC_REL}/header" Target="h1.xml"/>'
+        f'<Relationship Id="rH2" Type="{_OFFICE_DOC_REL}/header" Target="h2.xml"/>'
+        f'<Relationship Id="rF1" Type="{_OFFICE_DOC_REL}/footer" Target="f1.xml"/>'
+        f"</Relationships>"
+    ).encode()
+    styles = (
+        f'<?xml version="1.0"?><w:styles xmlns:w="{_W_NS}">'
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:pPr>'
+        '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading5"><w:basedOn w:val="Heading1"/><w:pPr>'
+        '<w:numPr><w:ilvl w:val="1"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="4"/></w:pPr></w:style>'
+        '<w:style w:type="paragraph" w:styleId="Heading6"><w:pPr>'
+        '<w:numPr><w:ilvl w:val="2"/><w:numId w:val="1"/></w:numPr><w:outlineLvl w:val="5"/></w:pPr></w:style>'
+        "</w:styles>"
+    ).encode()
+    numbering = (
+        f'<?xml version="1.0"?><w:numbering xmlns:w="{_W_NS}">'
+        '<w:abstractNum w:abstractNumId="0">'
+        '<w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl>'
+        '<w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/></w:lvl>'
+        '<w:lvl w:ilvl="2"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="(%3)"/></w:lvl>'
+        "</w:abstractNum>"
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="0"/>'
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="10"/></w:lvlOverride></w:num>'
+        '<w:num w:numId="6"><w:abstractNumId w:val="0"/>'
+        '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="1"/></w:lvlOverride></w:num>'
+        "</w:numbering>"
+    ).encode()
+    doc_xml = (
+        f'<?xml version="1.0"?><w:document xmlns:w="{_W_NS}" xmlns:r="{_R_NS}"><w:body>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="0"/><w:numId w:val="6"/></w:numPr></w:pPr><w:r><w:t>Definitions</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading5"/></w:pPr><w:r><w:t>Subject to sub-clause (a), options apply;</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading6"/></w:pPr><w:r><w:t>the holder qualifies or</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Eligibility</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Override item</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:ind w:left="3600" w:hanging="2880"/></w:pPr>'
+        '<w:r><w:t>"Key Feature of the</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>a key feature under</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:ind w:left="3600" w:hanging="2880"/></w:pPr>'
+        '<w:r><w:t>Scheme"</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>paragraph 40B(8);</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:ind w:left="720"/></w:pPr>'
+        '<w:r><w:t>"Schedule 3</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t xml:space="preserve">a scheme meeting </w:t></w:r>'
+        '<w:r><w:t>Option"</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Parts 2 to 7;</w:t></w:r></w:p>'
+        '<w:sectPr><w:headerReference w:type="default" r:id="rH1"/>'
+        '<w:headerReference w:type="first" r:id="rH2"/>'
+        '<w:footerReference w:type="default" r:id="rF1"/></w:sectPr>'
+        "</w:body></w:document>"
+    ).encode()
+    hdr = f'<w:hdr xmlns:w="{_W_NS}"><w:p><w:r><w:t>CONFIDENTIAL</w:t></w:r></w:p></w:hdr>'.encode()
+    ftr = f'<w:ftr xmlns:w="{_W_NS}"><w:p><w:r><w:t>DOC_REF_5</w:t></w:r><w:r><w:ptab/></w:r><w:r><w:t>21</w:t></w:r></w:p></w:ftr>'.encode()
+    return build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            ("word/document.xml", doc_xml),
+            ("word/_rels/document.xml.rels", rels),
+            ("word/styles.xml", styles),
+            ("word/numbering.xml", numbering),
+            ("word/h1.xml", hdr),
+            ("word/h2.xml", hdr),
+            ("word/f1.xml", ftr),
+        ]
+    )
+
+
+def pptx_wave_d_visual_order_groups() -> bytes:
+    """Wave D regression: out-of-order footer shape and DrawingML grpSp transform propagation."""
+    slide_xml = (
+        f'<?xml version="1.0" encoding="UTF-8"?>'
+        f'<p:sld xmlns:p="{_P_NS}" xmlns:a="{_A_NS}" xmlns:r="{_R_NS}">'
+        "<p:cSld><p:spTree>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='500000' y='800000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Title Line</a:t></a:r></a:p></p:txBody></p:sp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='500000' y='6400000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Footer Note</a:t></a:r></a:p></p:txBody></p:sp>"
+        "<p:grpSp><p:grpSpPr><a:xfrm><a:off x='500000' y='2400000'/><a:ext cx='4000000' cy='2000000'/>"
+        "<a:chOff x='0' y='0'/><a:chExt cx='2000000' cy='1000000'/></a:xfrm></p:grpSpPr>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='1000000' y='100000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Grouped Right</a:t></a:r></a:p></p:txBody></p:sp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='0' y='100000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Grouped Left</a:t></a:r></a:p></p:txBody></p:sp>"
+        "</p:grpSp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4200000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Card A Header</a:t></a:r></a:p></p:txBody></p:sp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4600000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Card A Body</a:t></a:r></a:p></p:txBody></p:sp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='4500000' y='4200000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Card B Header</a:t></a:r></a:p></p:txBody></p:sp>"
+        "<p:sp><p:spPr><a:xfrm><a:off x='4500000' y='4600000'/></a:xfrm></p:spPr>"
+        "<p:txBody><a:p><a:r><a:t>Card B Body</a:t></a:r></a:p></p:txBody></p:sp>"
+        "</p:spTree></p:cSld></p:sld>"
+    )
+    pres = (
+        f'<?xml version="1.0" encoding="UTF-8"?><p:presentation xmlns:p="{_P_NS}" xmlns:r="{_R_NS}">'
+        '<p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst></p:presentation>'
+    )
+    pres_rels = (
+        f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rId1" Type="{_OFFICE_DOC_REL}/slide" Target="slides/slide1.xml"/>'
+        "</Relationships>"
+    )
+    ct = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>'
+        '<Override PartName="/ppt/slides/slide1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>'
+        "</Types>"
+    )
+    return build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct.encode("utf-8")),
+            ("_rels/.rels", _root_rels("ppt/presentation.xml")),
+            ("ppt/presentation.xml", pres.encode("utf-8")),
+            ("ppt/_rels/presentation.xml.rels", pres_rels.encode("utf-8")),
+            ("ppt/slides/slide1.xml", slide_xml.encode("utf-8")),
+        ]
+    )
+
+
 OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "docx_two_sections_inverted_headers": docx_two_sections_inverted_headers,
     "docx_tracked_revisions": docx_tracked_revisions,
@@ -1052,4 +1181,6 @@ OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "docx_adversarial_revisions_fallback_and_tables": docx_adversarial_revisions_fallback_and_tables,
     "xlsx_adversarial_leading_equals_formula": xlsx_adversarial_leading_equals_formula,
     "pptx_adversarial_fallback_and_comments": pptx_adversarial_fallback_and_comments,
+    "docx_wave_c_numbering_ptab_defs_hf": docx_wave_c_numbering_ptab_defs_hf,
+    "pptx_wave_d_visual_order_groups": pptx_wave_d_visual_order_groups,
 }

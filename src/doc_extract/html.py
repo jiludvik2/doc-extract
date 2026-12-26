@@ -964,13 +964,38 @@ def _extract_pages(
     return tuple(pages)
 
 
+_ALL_MD_BLOCK_TAGS: frozenset[str] = (
+    frozenset(_HEADING_LEVELS)
+    | _MD_LEAF_BLOCKS
+    | _MD_CONTAINER_BLOCKS
+    | frozenset({"li", "pre", "table", "template"})
+)
+
+
 def _is_md_block_tag(tag: str) -> bool:
-    return (
-        tag in _HEADING_LEVELS
-        or tag in _MD_LEAF_BLOCKS
-        or tag in _MD_CONTAINER_BLOCKS
-        or tag in ("li", "pre", "table", "template")
-    )
+    return tag in _ALL_MD_BLOCK_TAGS
+
+
+def _mark_ancestors(
+    el: lxml_html.HtmlElement, block_nodes: set[lxml_html.HtmlElement]
+) -> None:
+    cur: lxml_html.HtmlElement | None = el
+    while cur is not None and cur not in block_nodes:
+        block_nodes.add(cur)
+        cur = cur.getparent()
+
+
+def _mark_continued_ancestors(
+    root: lxml_html.HtmlElement,
+    block_nodes: set[lxml_html.HtmlElement],
+    seen_cids: set[str],
+) -> None:
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        cid = el.attrib.get("continuedAt") or el.attrib.get("continuedat")
+        if cid and cid in seen_cids:
+            _mark_ancestors(el, block_nodes)
 
 
 def _mark_cont_block_nodes(
@@ -982,7 +1007,7 @@ def _mark_cont_block_nodes(
     queue: list[str] = []
     for cid, cont_el in scan.cont_map.items():
         if cont_el in block_nodes or _has_block_descendant(cont_el):
-            block_nodes.add(cont_el)
+            _mark_ancestors(cont_el, block_nodes)
             queue.append(cid)
         next_cid = _attrs_dict(cont_el).get("continuedat")
         if next_cid:
@@ -993,63 +1018,35 @@ def _mark_cont_block_nodes(
         for prev_cid in rev_cont.get(cur_cid, ()):
             if prev_cid not in seen_cids:
                 seen_cids.add(prev_cid)
-                block_nodes.add(scan.cont_map[prev_cid])
+                _mark_ancestors(scan.cont_map[prev_cid], block_nodes)
                 queue.append(prev_cid)
     if seen_cids:
-        _propagate_cont_blocks(root, block_nodes, seen_cids)
+        _mark_continued_ancestors(root, block_nodes, seen_cids)
 
 
 def _compute_md_block_nodes(
     root: lxml_html.HtmlElement, scan: _ScanState
 ) -> set[lxml_html.HtmlElement]:
     block_nodes: set[lxml_html.HtmlElement] = set()
-    stack: list[tuple[lxml_html.HtmlElement, bool]] = [(root, False)]
-    while stack:
-        node, visited = stack.pop()
-        tag = _local_tag(node.tag)
-        if tag == "#comment":
+    for el in root.iter():
+        tag = el.tag
+        if not isinstance(tag, str):
             continue
-        if not visited:
-            stack.append((node, True))
-            stack.extend((child, False) for child in reversed(list(node)))
-            continue
-        if _is_md_block_tag(tag) or any(child in block_nodes for child in node):
-            block_nodes.add(node)
+        local = tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
+        if local in _ALL_MD_BLOCK_TAGS:
+            _mark_ancestors(el, block_nodes)
     if scan.cont_map:
         _mark_cont_block_nodes(root, scan, block_nodes)
     return block_nodes
 
 
 def _has_block_descendant(node: lxml_html.HtmlElement) -> bool:
-    stack = list(node)
-    while stack:
-        cur = stack.pop()
-        tag = _local_tag(cur.tag)
-        if tag == "#comment":
+    for cur in node.iter():
+        if cur is node or not isinstance(cur.tag, str):
             continue
-        if _is_md_block_tag(tag):
+        if _local_tag(cur.tag) in _ALL_MD_BLOCK_TAGS:
             return True
-        stack.extend(cur)
     return False
-
-
-def _propagate_cont_blocks(
-    root: lxml_html.HtmlElement,
-    block_nodes: set[lxml_html.HtmlElement],
-    cont_block_ids: set[str],
-) -> None:
-    stack: list[tuple[lxml_html.HtmlElement, bool]] = [(root, False)]
-    while stack:
-        node, visited = stack.pop()
-        if not visited:
-            stack.append((node, True))
-            stack.extend((child, False) for child in reversed(list(node)))
-            continue
-        cid = _attrs_dict(node).get("continuedat")
-        if (cid and cid in cont_block_ids) or any(
-            child in block_nodes for child in node
-        ):
-            block_nodes.add(node)
 
 
 def _is_md_block_node(node: lxml_html.HtmlElement, ctx: _RenderContext) -> bool:
@@ -1322,7 +1319,11 @@ def _append_md_node(
 
 
 def _format_markdown(
-    root: lxml_html.HtmlElement, scan: _ScanState, *, in_article_only: bool = False
+    root: lxml_html.HtmlElement,
+    scan: _ScanState,
+    *,
+    in_article_only: bool = False,
+    md_block_nodes: set[lxml_html.HtmlElement] | None = None,
 ) -> str:
     lines: list[str] = []
     ctx = _RenderContext(
@@ -1330,7 +1331,11 @@ def _format_markdown(
         in_article_only=in_article_only,
         record_gaps=False,
         include_md_links=True,
-        md_block_nodes=_compute_md_block_nodes(root, scan),
+        md_block_nodes=(
+            md_block_nodes
+            if md_block_nodes is not None
+            else _compute_md_block_nodes(root, scan)
+        ),
     )
     _append_md_node(root, lines, ctx)
     return "\n\n".join(lines)
@@ -1506,9 +1511,18 @@ def extract_html(
     if not plain.strip():
         return _empty_static_document(scan, metadata, resolved_encoding, opts)
 
-    markdown = _format_markdown(root, scan) if opts.include_markdown else None
+    md_block_nodes = (
+        _compute_md_block_nodes(root, scan) if opts.include_markdown else None
+    )
+    markdown = (
+        _format_markdown(root, scan, md_block_nodes=md_block_nodes)
+        if opts.include_markdown
+        else None
+    )
     primary_article_markdown = (
-        _format_markdown(art_root, scan, in_article_only=True)
+        _format_markdown(
+            art_root, scan, in_article_only=True, md_block_nodes=md_block_nodes
+        )
         if opts.include_markdown
         else None
     )

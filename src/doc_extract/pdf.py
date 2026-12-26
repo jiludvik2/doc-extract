@@ -23,6 +23,7 @@ import pypdfium2
 from doc_extract._pdf import (
     geom as _pdf_geom,
     layout as _pdf_layout,
+    outlines as _pdf_outlines,
     rasters as _pdf_rasters,
     streams as _pdf_streams,
     tables as _pdf_tables,
@@ -30,6 +31,9 @@ from doc_extract._pdf import (
 )
 from doc_extract._security.error import SecurityError, SecurityErrorCode
 from doc_extract._security.fs import open_regular_source
+
+PdfBox: TypeAlias = tuple[float, float, float, float]
+PdfOutlineEntry = _pdf_outlines.PdfOutlineEntry
 
 _PageRules = _pdf_tables.PageRules
 _TextFrag = _pdf_layout.TextFrag
@@ -61,8 +65,11 @@ _page_contents_bytes = _pdf_streams.page_contents_bytes
 _page_has_unmapped_identity_font = _pdf_triage.page_has_unmapped_identity_font
 _page_strikeout_boxes = _pdf_rasters.page_strikeout_boxes
 _reconstruct_tables = _pdf_tables.reconstruct_tables
+_reconstruct_tables_with_boxes = _pdf_tables.reconstruct_tables_with_boxes
 _resource_xobjects = _pdf_rasters.resource_xobjects
 _rotate_box_upright = _pdf_geom.rotate_box_upright
+_to_upright_page_box = _pdf_geom.to_upright_page_box
+_union_bounds = _pdf_rasters.union_bounds
 _safe_resolve = _pdf_streams.safe_resolve
 _scan_stream_for_images = _pdf_rasters.scan_stream_for_images
 _snap_cardinal_angle = _pdf_geom.snap_cardinal_angle
@@ -138,6 +145,9 @@ class PdfOptions:
     max_form_xobject_depth: int = 16
     max_filter_chain_depth: int = 4
     include_markdown: bool = False
+    page_numbers: tuple[int, ...] | None = None
+    max_outline_entries: int = 2_000
+    max_outline_depth: int = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -177,6 +187,7 @@ class PdfGap:
     message: str
     location: str | None = None
     count: int | None = None
+    bbox: PdfBox | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +221,7 @@ class PdfTable:
     page_numbers: tuple[int, ...]
     rows: tuple[tuple[str, ...], ...]
     unit_qualifiers: tuple[str, ...] = ()
+    bbox: PdfBox | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +239,7 @@ class PdfDocument:
     text_spans: tuple[PdfSpan, ...]
     attachments: tuple[PdfAttachment, ...]
     gaps: tuple[PdfGap, ...]
+    outlines: tuple[PdfOutlineEntry, ...] = ()
 
 
 @dataclass(slots=True)
@@ -236,6 +249,7 @@ class _TableCandidate:
     at_bottom: bool
     rows: list[tuple[str, ...]]
     unit_qualifiers: tuple[str, ...]
+    bbox: PdfBox | None = None
 
 
 @dataclass(slots=True)
@@ -245,6 +259,7 @@ class _TableAcc:
     rows: list[tuple[str, ...]]
     qualifiers: list[str]
     at_bottom: bool
+    bbox: PdfBox | None = None
 
 
 @dataclass(slots=True)
@@ -260,6 +275,9 @@ class _PdfScanState:
     unmapped_font_pages: set[int] = field(default_factory=set)
     gaps: list[PdfGap] = field(default_factory=list)
     gap_keys: set[tuple[PdfGapCode, str | None, str]] = field(default_factory=set)
+    raw_gap_boxes: dict[tuple[PdfGapCode, str | None, str], _Box] = field(
+        default_factory=dict
+    )
 
 
 def _add_gap(
@@ -274,6 +292,84 @@ def _add_gap(
     if key not in scan.gap_keys:
         scan.gap_keys.add(key)
         scan.gaps.append(PdfGap(code, message, location, count))
+
+
+def _record_raw_gap_bbox(
+    scan: _PdfScanState,
+    code: PdfGapCode,
+    location: str | None,
+    raw_bbox: _Box | None,
+    *,
+    message: str = "",
+) -> None:
+    if raw_bbox is None:
+        return
+    key = (code, location, message if code == "suppression_summary" else "")
+    scan.raw_gap_boxes.setdefault(key, raw_bbox)
+
+
+def _finalize_page_gap_boxes(
+    scan: _PdfScanState,
+    pno: int,
+    eff_rot: int,
+    ucbox: _Box,
+    text_bbox: _Box | None,
+) -> None:
+    loc = f"page:{pno}"
+    for idx, gap in enumerate(scan.gaps):
+        if gap.location != loc or gap.bbox is not None:
+            continue
+        if gap.code == "broken_text_encoding":
+            u_box = text_bbox if text_bbox is not None else ucbox
+            scan.gaps[idx] = PdfGap(
+                gap.code,
+                gap.message,
+                gap.location,
+                gap.count,
+                _to_upright_page_box(u_box, ucbox),
+            )
+            continue
+        key = (
+            gap.code,
+            gap.location,
+            gap.message if gap.code == "suppression_summary" else "",
+        )
+        raw_box = scan.raw_gap_boxes.get(key)
+        if raw_box is not None:
+            scan.gaps[idx] = PdfGap(
+                gap.code,
+                gap.message,
+                gap.location,
+                gap.count,
+                _to_upright_page_box(_rotate_box_upright(raw_box, eff_rot), ucbox),
+            )
+
+
+def _validate_requested_pages(
+    page_numbers: tuple[int, ...] | None,
+) -> tuple[int, ...] | None:
+    if page_numbers is None:
+        return None
+    if not page_numbers:
+        raise ValueError("page_numbers must not be empty")
+    for p in page_numbers:
+        if type(p) is not int or p < 1:
+            raise ValueError(
+                f"page_numbers entries must be positive integers, got {p!r}"
+            )
+    return tuple(sorted(set(page_numbers)))
+
+
+def _resolve_selected_pages(
+    requested: tuple[int, ...] | None, total_pages: int
+) -> tuple[int, ...]:
+    if requested is None:
+        return tuple(range(1, total_pages + 1))
+    if requested[-1] > total_pages:
+        raise ValueError(
+            f"Requested page {requested[-1]} exceeds total page count {total_pages}"
+        )
+    return requested
 
 
 def _map_security_error(
@@ -429,10 +525,14 @@ def _collect_attachments(
 
 
 def _scan_pdf_pages(
-    reader: pypdf.PdfReader, opts: PdfOptions, scan: _PdfScanState
+    reader: pypdf.PdfReader,
+    opts: PdfOptions,
+    scan: _PdfScanState,
+    selected_pages: tuple[int, ...],
 ) -> None:
     budget = _FormScanBudget(opts.max_form_xobject_bytes, opts.max_form_xobject_depth)
-    for pno, page in enumerate(reader.pages, start=1):
+    for pno in selected_pages:
+        page = reader.pages[pno - 1]
         mbox = (0.0, 0.0, 612.0, 792.0)
         try:
             mbox = _normalize_box(page.mediabox)
@@ -468,6 +568,9 @@ def _scan_pdf_pages(
                     spec.message,
                     location=f"page:{pno}",
                     count=spec.count,
+                )
+                _record_raw_gap_bbox(
+                    scan, spec.code, f"page:{pno}", spec.bbox, message=spec.message
                 )
             scan.raster_ratio_by_page[pno], scan.image_dom_by_page[pno] = cov, is_dom
         else:
@@ -721,6 +824,7 @@ def _extract_clipped_or_struck_rows(
             location=loc,
             count=struck or len(strikes),
         )
+        _record_raw_gap_bbox(scan, "strikeout_annotation", loc, _union_bounds(strikes))
     if has_crop_diff or (cbox != mbox and clipped > 0):
         _add_gap(
             scan,
@@ -802,12 +906,12 @@ def _layout_page_lines(
     pno: int,
     *,
     ortho_lines: list[str] | None = None,
-    x_bounds: tuple[float, float] = (0.0, 0.0),
+    ucbox: _Box = (0.0, 0.0, 0.0, 0.0),
     rules: _PageRules | None = None,
 ) -> tuple[list[list[str]], list[_TableCandidate], str]:
     if not rows and not ortho_lines:
         return [], [], ""
-    page_x0, page_width = x_bounds[0], x_bounds[1] - x_bounds[0]
+    page_x0, page_width = ucbox[0], ucbox[2] - ucbox[0]
     margin_tags: list[str] = []
     if rows:
         rows = _merge_tight_inline_frags(rows)
@@ -818,12 +922,16 @@ def _layout_page_lines(
         )
         rows = _coalesce_wrapped_kv_rows(rows)
         rows = _merge_list_markers(rows)
-        lines_cells = _reconstruct_tables(
+        lines_cells, raw_boxes = _reconstruct_tables_with_boxes(
             rows, rules if rules is not None else _PageRules(), page_width=page_width
         )
+        line_boxes: list[PdfBox | None] = [
+            _to_upright_page_box(b, ucbox) if b is not None else None for b in raw_boxes
+        ]
     else:
         lines_cells = []
-    tables = _extract_page_tables(lines_cells, pno)
+        line_boxes = []
+    tables = _extract_page_tables(lines_cells, line_boxes, pno)
     for tag in margin_tags:
         lines_cells.append([tag])
     if ortho_lines:
@@ -851,7 +959,9 @@ def _extract_unit_qualifiers(context_lines: list[str]) -> tuple[str, ...]:
 
 
 def _extract_page_tables(
-    lines_cells: list[list[str]], pno: int
+    lines_cells: list[list[str]],
+    line_boxes: list[PdfBox | None],
+    pno: int,
 ) -> list[_TableCandidate]:
     tables: list[_TableCandidate] = []
     idx, preceding_plain = 0, []
@@ -863,13 +973,23 @@ def _extract_page_tables(
             idx += 1
             continue
         start, tbl_rows = idx, []
+        tbl_boxes: list[_Box] = []
         while idx < n_lines and len(lines_cells[idx]) >= 2:
             tbl_rows.append(tuple(lines_cells[idx]))
+            if (b := line_boxes[idx]) is not None:
+                tbl_boxes.append(b)
             idx += 1
         if len(tbl_rows) >= 2 or (start <= 1 and pno > 1) or idx == n_lines:
             quals = _extract_unit_qualifiers(preceding_plain)
             tables.append(
-                _TableCandidate(pno, start == 0, idx == n_lines, tbl_rows, quals)
+                _TableCandidate(
+                    pno,
+                    start == 0,
+                    idx == n_lines,
+                    tbl_rows,
+                    quals,
+                    _union_bounds(tbl_boxes),
+                )
             )
     return tables
 
@@ -896,11 +1016,16 @@ def _merge_cross_page_tables(candidates: list[_TableCandidate]) -> tuple[PdfTabl
         tid = f"tbl-{len(accs) + 1}"
         accs.append(
             _TableAcc(
-                tid, [c.page_number], list(c.rows), list(c.unit_qualifiers), c.at_bottom
+                tid,
+                [c.page_number],
+                list(c.rows),
+                list(c.unit_qualifiers),
+                c.at_bottom,
+                c.bbox,
             )
         )
     return tuple(
-        PdfTable(a.table_id, tuple(a.pages), tuple(a.rows), tuple(a.qualifiers))
+        PdfTable(a.table_id, tuple(a.pages), tuple(a.rows), tuple(a.qualifiers), a.bbox)
         for a in accs
     )
 
@@ -1045,11 +1170,17 @@ def _is_vector_or_raster_scan_page(
     return len(cbytes) >= 1024 and b"BT" not in cbytes
 
 
+def _rows_bbox(rows: list[list[_TextFrag]]) -> _Box | None:
+    rects = [(f.x0, f.y0, f.x1, f.y1) for r in rows for f in r]
+    return _union_bounds(rects)
+
+
 def _extract_all_pages(
     raw: bytes,
     reader: pypdf.PdfReader,
     opts: PdfOptions,
     scan: _PdfScanState,
+    selected_pages: tuple[int, ...],
 ) -> (
     tuple[list[PageRecord], dict[int, list[list[str]]], list[_TableCandidate]]
     | PdfFailure
@@ -1067,8 +1198,9 @@ def _extract_all_pages(
     page_lines: dict[int, list[list[str]]] = {}
     table_cands: list[_TableCandidate] = []
     try:
-        for idx, pg in enumerate(pdfium_doc):
-            pno = idx + 1
+        for pno in selected_pages:
+            idx = pno - 1
+            pg = pdfium_doc[idx]
             cbox = scan.cropboxes_by_page.get(pno, (0.0, 0.0, 612.0, 792.0))
             try:
                 rows, ortho_lines, char_cnt, eff_rot = _extract_page_rows(pg, pno, scan)
@@ -1089,12 +1221,14 @@ def _extract_all_pages(
                     "Page contains vector/raster scan graphics without text",
                     location=f"page:{pno}",
                 )
+                _record_raw_gap_bbox(scan, "image_dominated", f"page:{pno}", cbox)
             ucbox = _rotate_box_upright(cbox, eff_rot)
+            _finalize_page_gap_boxes(scan, pno, eff_rot, ucbox, _rows_bbox(rows))
             lines_cells, cands, plain = _layout_page_lines(
                 rows,
                 pno,
                 ortho_lines=ortho_lines,
-                x_bounds=(ucbox[0], ucbox[2]),
+                ucbox=ucbox,
                 rules=page_rules,
             )
             page_lines[pno] = lines_cells
@@ -1126,10 +1260,14 @@ def extract_pdf(
     options: PdfOptions | None = None,
 ) -> PdfDocument | PdfFailure:
     """Validate and extract digital PDF pages, tables, attachments, and coverage gaps."""
+    requested = _validate_requested_pages(
+        options.page_numbers if options is not None else None
+    )
     loaded = _load_validated_source(source, options)
     if isinstance(loaded, PdfFailure):
         return loaded
     opts, raw, reader, owner_perms, decoded_bytes = loaded
+    selected_pages = _resolve_selected_pages(requested, len(reader.pages))
     scan = _PdfScanState(
         decoded_stream_bytes=decoded_bytes,
         owner_permissions=owner_perms,
@@ -1142,8 +1280,8 @@ def extract_pdf(
             "Embedded PDF file descriptor detached",
             location=att.locator,
         )
-    _scan_pdf_pages(reader, opts, scan)
-    extracted = _extract_all_pages(raw, reader, opts, scan)
+    _scan_pdf_pages(reader, opts, scan, selected_pages)
+    extracted = _extract_all_pages(raw, reader, opts, scan, selected_pages)
     if isinstance(extracted, PdfFailure):
         return extracted
     pages, page_lines, table_cands = extracted
@@ -1156,6 +1294,10 @@ def extract_pdf(
     plain, spans = _build_spans(segments, opts.span_basis)
     atts = tuple(att for att, _ in scan.attachments)
     meta = _build_pdf_metadata(reader, owner_perms=owner_perms)
+    outlines = _pdf_outlines.extract_outlines(
+        reader,
+        _pdf_outlines.OutlineLimits(opts.max_outline_entries, opts.max_outline_depth),
+    )
     return PdfDocument(
         outcome_or_err,
         meta,
@@ -1168,6 +1310,7 @@ def extract_pdf(
         spans,
         atts,
         tuple(scan.gaps),
+        outlines,
     )
 
 

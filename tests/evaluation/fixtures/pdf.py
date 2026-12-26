@@ -1034,6 +1034,187 @@ def pdf_sliced_inline_raster_letterhead() -> bytes:
     return build_pdf(objs)
 
 
+def pdf_subsection_gap_empty_column_table() -> bytes:
+    """Synthetic PDF: 5-col financial table bridged by 20pt sub-section header with empty col 2."""
+    stream = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 48 730 Tm (Description) Tj 1 0 0 1 250 730 Tm (Nominal) Tj "
+        b"1 0 0 1 320 730 Tm (Cost) Tj 1 0 0 1 390 730 Tm (Fair Value) Tj 1 0 0 1 470 730 Tm (% Assets) Tj "
+        b"1 0 0 1 48 712 Tm (Senior Secured Loans) Tj 1 0 0 1 250 712 Tm (369.3) Tj "
+        b"1 0 0 1 320 712 Tm (310.8) Tj 1 0 0 1 390 712 Tm (90.5) Tj 1 0 0 1 470 712 Tm (2.85%) Tj "
+        # 20pt gap above sub-section header (breaks <=16pt heuristic if not bridged)
+        b"1 0 0 1 48 683 Tm (Listed Stock) Tj "
+        b"1 0 0 1 48 669 Tm (US Technology) Tj "
+        b"1 0 0 1 320 669 Tm (105.9) Tj 1 0 0 1 390 669 Tm (102.9) Tj 1 0 0 1 470 669 Tm (3.23%) Tj "
+        b"1 0 0 1 48 655 Tm (UK Biotechnology) Tj "
+        b"1 0 0 1 320 655 Tm (125.1) Tj 1 0 0 1 390 655 Tm (33.8) Tj 1 0 0 1 470 655 Tm (1.07%) Tj "
+        b"1 0 0 1 48 641 Tm (Norway Financials) Tj "
+        b"1 0 0 1 320 641 Tm (20.4) Tj 1 0 0 1 390 641 Tm (16.1) Tj 1 0 0 1 470 641 Tm (0.51%) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
+def pdf_landscape_dual_table_total_gutter() -> bytes:
+    """Synthetic PDF: landscape dual-table spread with Total column close to left panel."""
+    rows_l = [
+        ("External sales", "724", "381", "133", "15", "1,253"),
+        ("Inter-segment", "12", "0", "0", "4", "16"),
+        ("Total revenue", "736", "381", "133", "19", "1,269"),
+        ("Operating profit", "210", "95", "40", "5", "350"),
+        ("Segment EBITDA", "280", "120", "55", "8", "463"),
+    ]
+    rows_r = [
+        ("Capital expenditure", "138", "43", "39", "8", "228"),
+        ("Current assets", "29", "113", "53", "2", "197"),
+        ("Non-current assets", "608", "139", "365", "47", "1,159"),
+        ("Total assets", "775", "295", "457", "57", "1,584"),
+        ("Total liabilities", "120", "88", "62", "14", "284"),
+    ]
+    # Left panel x: 40..405 (Total at 377..405, intra-gap to adj at 360->377 is 17pt).
+    # Right panel x: 428..795 (alpha labels start at 428, true gutter 405->428 is 23pt).
+    parts = [b"BT /F1 8 Tf "]
+    parts.append(
+        b"1 0 0 1 130 520 Tm (MineA) Tj 1 0 0 1 185 520 Tm (MineB) Tj "
+        b"1 0 0 1 240 520 Tm (MineC) Tj 1 0 0 1 295 520 Tm (Other) Tj 1 0 0 1 377 520 Tm (Total) Tj "
+        b"1 0 0 1 520 520 Tm (MineA) Tj 1 0 0 1 575 520 Tm (MineB) Tj "
+        b"1 0 0 1 630 520 Tm (MineC) Tj 1 0 0 1 685 520 Tm (Other) Tj 1 0 0 1 760 520 Tm (Total) Tj "
+    )
+    for i, (rl, rr) in enumerate(zip(rows_l, rows_r, strict=True)):
+        y = 500 - i * 16
+        parts.append(
+            f"1 0 0 1 40 {y} Tm ({rl[0]}) Tj "
+            f"1 0 0 1 130 {y} Tm ({rl[1]}) Tj 1 0 0 1 185 {y} Tm ({rl[2]}) Tj "
+            f"1 0 0 1 240 {y} Tm ({rl[3]}) Tj 1 0 0 1 295 {y} Tm ({rl[4]}) Tj "
+            f"1 0 0 1 377 {y} Tm ({rl[5]}) Tj "
+            f"1 0 0 1 428 {y} Tm ({rr[0]}) Tj "
+            f"1 0 0 1 520 {y} Tm ({rr[1]}) Tj 1 0 0 1 575 {y} Tm ({rr[2]}) Tj "
+            f"1 0 0 1 630 {y} Tm ({rr[3]}) Tj 1 0 0 1 685 {y} Tm ({rr[4]}) Tj "
+            f"1 0 0 1 760 {y} Tm ({rr[5]}) Tj ".encode("ascii")
+        )
+    parts.append(b"ET")
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 842 595]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(b"".join(parts)),
+        ]
+    )
+
+
+def pdf_sidebar_next_to_year_table() -> bytes:
+    """Synthetic PDF: ragged-right left sidebar beside a 7-year wide numeric returns table."""
+    parts = [b"BT /F1 8 Tf "]
+    sidebar = [
+        (700, "NAV PERFORMANCE"),
+        (672, "Global Fund NAV"),
+        (644, "per Share"),
+        (630, "Monthly performance in %"),
+        (616, "net of fees and expenses"),
+    ]
+    for y, txt in sidebar:
+        parts.append(f"1 0 0 1 25 {y} Tm ({txt}) Tj ".encode("ascii"))
+    parts.append(
+        b"1 0 0 1 146 714 Tm (USD) Tj 1 0 0 1 200 714 Tm (Jan) Tj 1 0 0 1 250 714 Tm (Feb) Tj "
+        b"1 0 0 1 300 714 Tm (Mar) Tj 1 0 0 1 350 714 Tm (Apr) Tj 1 0 0 1 400 714 Tm (May) Tj "
+        b"1 0 0 1 450 714 Tm (Jun) Tj 1 0 0 1 510 714 Tm (YTD) Tj "
+    )
+    for idx in range(7):
+        y = 700 - idx * 14
+        yr = 2014 + idx
+        parts.append(
+            f"1 0 0 1 146 {y} Tm ({yr}) Tj 1 0 0 1 200 {y} Tm (1.{idx}) Tj "
+            f"1 0 0 1 250 {y} Tm (2.{idx}) Tj 1 0 0 1 300 {y} Tm (0.{idx}) Tj "
+            f"1 0 0 1 350 {y} Tm (-0.{idx}) Tj 1 0 0 1 400 {y} Tm (1.5) Tj "
+            f"1 0 0 1 450 {y} Tm (0.9) Tj 1 0 0 1 510 {y} Tm (5.{idx}) Tj ".encode(
+                "ascii"
+            )
+        )
+    parts.append(b"1 0 0 1 25 580 Tm (Footer disclaimer spanning full width) Tj ")
+    parts.append(b"1 0 0 1 550 580 Tm (4) Tj ET")
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(b"".join(parts)),
+        ]
+    )
+
+
+def pdf_ebrd_kv_wave3_and_justified_prose() -> bytes:
+    """Synthetic PDF: Wave-3 KV edge cases (offset value, paragraph break, justified key, Dealer:) plus prose."""
+    stream = (
+        b"BT /F1 8 Tf "
+        # Full-width justified prose above table (gap ~5.5pt around split_x=296 must NOT split)
+        b"1 0 0 1 72 752 Tm (Solely for the purposes of the manufacturer product approval) Tj "
+        b"1 0 0 1 290 752 Tm (process and target market assessment completed here.) Tj "
+        b"1 0 0 1 72 738 Tm (distribution of the Notes to eligible counterparties and) Tj "
+        b"1 0 0 1 278 738 Tm (professional clients is appropriate in all channels.) Tj "
+        # Item (a) with 15pt intra-cell right-column paragraph break
+        b"1 0 0 1 117 704 Tm ((a)) Tj 1 0 0 1 151 704 Tm (Fixed Rate:) Tj "
+        b"1 0 0 1 296 704 Tm (25.00 per cent. per annum payable annually.) Tj "
+        b"1 0 0 1 296 683 Tm (For the avoidance of doubt, paid in USD.) Tj "
+        # Item (e)/(f) vertical baseline offset (value 4pt below (e), 4.5pt above (f))
+        b"1 0 0 1 117 654 Tm ((e)) Tj 1 0 0 1 151 654 Tm (Fixed Day Count Fraction:) Tj "
+        b"1 0 0 1 296 643 Tm (Actual/Actual (ICMA)) Tj "
+        b"1 0 0 1 117 636 Tm ((f)) Tj 1 0 0 1 151 636 Tm (Business Day Convention:) Tj "
+        b"1 0 0 1 296 623 Tm (Modified Following Business Day Convention) Tj "
+        # Item 27 justified split inside key ('names'   'and') and key wrapping below value ('Dealer:')
+        b"1 0 0 1 83 590 Tm (27) Tj 1 0 0 1 118 590 Tm (If Syndicated, names) Tj "
+        b"1 0 0 1 251 590 Tm (and) Tj 1 0 0 1 296 590 Tm (BNP Paribas) Tj "
+        b"1 0 0 1 118 577 Tm (addresses of Managers or) Tj 1 0 0 1 296 577 Tm (16 rue des Italiens) Tj "
+        b"1 0 0 1 118 564 Tm (address of the) Tj 1 0 0 1 296 567 Tm (75009 Paris) Tj "
+        b"1 0 0 1 118 552 Tm (Dealer:) Tj "
+        # Standard anchor rows establishing split_x=296
+        b"1 0 0 1 83 520 Tm (28) Tj 1 0 0 1 118 520 Tm (Syndication Agreement:) Tj 1 0 0 1 296 520 Tm (Not Applicable) Tj "
+        b"1 0 0 1 83 502 Tm (29) Tj 1 0 0 1 118 502 Tm (Stabilising Manager:) Tj 1 0 0 1 296 502 Tm (Not Applicable) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
+def pdf_justified_bullet_margin_tails() -> bytes:
+    """Synthetic PDF: justified bullet lines flushing short lowercase prepositions to right margin."""
+    stream = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 310 700 Tm (-) Tj 1 0 0 1 329 700 Tm (Rehabilitation) Tj 1 0 0 1 495 700 Tm (of) Tj "
+        b"1 0 0 1 329 686 Tm (transmission infrastructure) Tj 1 0 0 1 495 686 Tm (to) Tj "
+        b"1 0 0 1 310 670 Tm (-) Tj 1 0 0 1 329 670 Tm (Modernisation) Tj 1 0 0 1 495 670 Tm (of) Tj "
+        b"1 0 0 1 329 656 Tm (municipal water systems) Tj 1 0 0 1 495 656 Tm (to) Tj "
+        b"1 0 0 1 329 642 Tm (improve drinking water quality and access) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
 PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_two_column_summary": pdf_two_column_summary,
     "pdf_split_table_multipage": pdf_split_table_multipage,
@@ -1067,4 +1248,9 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_rotated_270_horizontal_table_and_ortho_tabs": pdf_rotated_270_horizontal_table_and_ortho_tabs,
     "pdf_broken_tounicode_cmap_mojibake": pdf_broken_tounicode_cmap_mojibake,
     "pdf_sliced_inline_raster_letterhead": pdf_sliced_inline_raster_letterhead,
+    "pdf_subsection_gap_empty_column_table": pdf_subsection_gap_empty_column_table,
+    "pdf_landscape_dual_table_total_gutter": pdf_landscape_dual_table_total_gutter,
+    "pdf_sidebar_next_to_year_table": pdf_sidebar_next_to_year_table,
+    "pdf_ebrd_kv_wave3_and_justified_prose": pdf_ebrd_kv_wave3_and_justified_prose,
+    "pdf_justified_bullet_margin_tails": pdf_justified_bullet_margin_tails,
 }

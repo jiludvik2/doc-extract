@@ -163,9 +163,11 @@ def _is_sidebar_table_band(band: list[list[TextFrag]], mid: float) -> bool:
     if wide_right * 2 < len(right):
         return False
     right_ys = sorted(_row_mid_y(r) for r in right)
-    # Require genuine vertical stagger (normal table labels share baselines with data rows).
     aligned = sum(1 for r in left if _has_near_value(right_ys, _row_mid_y(r), 1.5))
-    return aligned * 10 < len(left) * 3
+    year_leads = sum(1 for r in right if _YEAR_RE.match(r[0].text.strip()))
+    return aligned * 10 < len(left) * 3 or (
+        wide_right >= 6 and year_leads * 10 >= wide_right * 7
+    )
 
 
 def _has_near_value(sorted_vals: list[float], target: float, tol: float) -> bool:
@@ -177,15 +179,59 @@ def _has_near_value(sorted_vals: list[float], target: float, tol: float) -> bool
 def _gutter_candidates(rows: list[list[TextFrag]]) -> list[float]:
     buckets: Counter[int] = Counter()
     bucket_sums: dict[int, float] = {}
+    spans: list[tuple[float, float]] = []
     for row in rows:
         exp = expand_row_sub_frags(row)
-        for idx in range(len(exp) - 1):
-            if exp[idx + 1].x0 - exp[idx].x1 >= 10.0:
-                mid = (exp[idx].x1 + exp[idx + 1].x0) * 0.5
+        if len(exp) < 2:
+            continue
+        for idx, frag in enumerate(exp):
+            spans.append((frag.x0, frag.x1))
+            if idx + 1 < len(exp) and exp[idx + 1].x0 - frag.x1 >= 10.0:
+                mid = (frag.x1 + exp[idx + 1].x0) * 0.5
                 key = round(mid / 3.0)
                 buckets[key] += 1
                 bucket_sums[key] = bucket_sums.get(key, 0.0) + mid
-    return [bucket_sums[k] / c for k, c in buckets.most_common(12)]
+    cands = [bucket_sums[k] / c for k, c in buckets.most_common(24)]
+    if spans:
+        spans.sort()
+        hi = spans[0][1]
+        for x0, x1 in spans[1:]:
+            if x0 - hi >= 10.0:
+                cands.append((hi + x0) * 0.5)
+            hi = max(hi, x1)
+    return cands
+
+
+def _sidebar_edge_candidates(
+    all_frags: list[TextFrag], min_x: float, span: float
+) -> list[float]:
+    lo, hi = min_x + span * 0.14, min_x + span * 0.34
+    counts: Counter[int] = Counter()
+    sums: dict[int, float] = {}
+    for f in all_frags:
+        if lo <= f.x0 <= hi:
+            key = round(f.x0 / 2.0)
+            counts[key] += 1
+            sums[key] = sums.get(key, 0.0) + f.x0
+    return [sums[k] / c - 2.0 for k, c in counts.most_common(4) if c >= 4]
+
+
+def _dual_split_rank(
+    rows: list[list[TextFrag]], mid: float, frac: float
+) -> tuple[int, int, float]:
+    sc = _score_band_kind(rows, mid, kind="dual")
+    if sc <= 0:
+        return (0, 0, 0.0)
+    alpha_leads = 0
+    for row in rows:
+        if any(
+            f.x0 < mid - 0.5 and f.x1 > mid + 0.5 for f in expand_row_sub_frags(row)
+        ):
+            continue
+        rf = [f for f in row if (f.x0 + f.x1) * 0.5 > mid]
+        if rf and _is_alpha_label_frag(rf[0].text):
+            alpha_leads += 1
+    return (sc, alpha_leads, -abs(frac - 0.5))
 
 
 def _find_spread_gutter(
@@ -200,18 +246,23 @@ def _find_spread_gutter(
     span = max(f.x1 for f in all_frags) - min_x
     if span < 350.0:
         return None
-    best: tuple[int, float, str] | None = None
-    for mid in _gutter_candidates(rows):
+    best_dual: tuple[tuple[int, int, float], float] | None = None
+    best_side: tuple[int, float] | None = None
+    for mid in _gutter_candidates(rows) + _sidebar_edge_candidates(
+        all_frags, min_x, span
+    ):
         frac = (mid - min_x) / span
         if page_width >= 720.0 and 0.38 <= frac <= 0.62:
-            sc = _score_band_kind(rows, mid, kind="dual")
-            if sc > 0 and (best is None or sc > best[0]):
-                best = (sc, mid, "dual")
+            rank = _dual_split_rank(rows, mid, frac)
+            if rank[0] > 0 and (best_dual is None or rank > best_dual[0]):
+                best_dual = (rank, mid)
         if 0.14 <= frac <= 0.34:
             sc = _score_band_kind(rows, mid, kind="sidebar")
-            if sc > 0 and (best is None or sc > best[0]):
-                best = (sc, mid, "sidebar")
-    return None if best is None else (best[1], best[2])
+            if sc > 0 and (best_side is None or sc > best_side[0]):
+                best_side = (sc, mid)
+    if best_dual is not None and (best_side is None or best_dual[0][0] >= best_side[0]):
+        return (best_dual[1], "dual")
+    return None if best_side is None else (best_side[1], "sidebar")
 
 
 def _score_band_kind(rows: list[list[TextFrag]], mid: float, *, kind: str) -> int:
@@ -486,7 +537,20 @@ def _detect_boxed_grids(rules: PageRules) -> list[_BoxGrid]:
     ]
 
 
-def _assign_boxed_table(rows: list[list[TextFrag]], grid: _BoxGrid) -> list[list[str]]:
+Box = tuple[float, float, float, float]
+
+
+def _union_opt_box(a: Box | None, b: Box | None) -> Box | None:
+    if a is None:
+        return b
+    if b is None:
+        return a
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+
+
+def _assign_boxed_table(
+    rows: list[list[TextFrag]], grid: _BoxGrid
+) -> tuple[list[list[str]], list[Box | None]]:
     k = len(grid.x_walls) - 1
     n_bands = len(grid.y_walls) - 1
     asc_y = [-y for y in grid.y_walls]
@@ -501,7 +565,8 @@ def _assign_boxed_table(rows: list[list[TextFrag]], grid: _BoxGrid) -> list[list
             ):
                 bands[b_idx].append(row)
     out: list[list[str]] = []
-    for band_rows in bands:
+    out_boxes: list[Box | None] = []
+    for b_idx, band_rows in enumerate(bands):
         if not band_rows:
             continue
         cells: list[list[str]] = [[] for _ in range(k)]
@@ -514,7 +579,15 @@ def _assign_boxed_table(rows: list[list[TextFrag]], grid: _BoxGrid) -> list[list
         joined = [" ".join(c) for c in cells]
         if any(joined):
             out.append(joined)
-    return out
+            out_boxes.append(
+                (
+                    grid.x_walls[0],
+                    grid.y_walls[b_idx + 1],
+                    grid.x_walls[-1],
+                    grid.y_walls[b_idx],
+                )
+            )
+    return out, out_boxes
 
 
 def _x_projection_intervals(frags: list[TextFrag]) -> list[tuple[float, float]]:
@@ -799,42 +872,59 @@ def _is_text_continuation_row(prev: list[str], cur: list[str]) -> bool:
     )
 
 
+def _fold_label_above_data(
+    grid_rows: list[list[str]],
+    row_ys: list[tuple[float, float]],
+    boxes: list[Box | None],
+    idx: int,
+) -> tuple[list[str], tuple[float, float], Box | None, int]:
+    cur, cur_y, cur_b = grid_rows[idx], row_ys[idx], boxes[idx]
+    nxt = list(grid_rows[idx + 1])
+    nxt[0] = cur[0]
+    nxt_y = (row_ys[idx + 1][0], cur_y[1])
+    nxt_b = _union_opt_box(cur_b, boxes[idx + 1])
+    next_idx = idx + 2
+    if (
+        next_idx < len(grid_rows)
+        and _is_row_label_only(grid_rows[next_idx])
+        and grid_rows[next_idx][0][0].islower()
+        and nxt_y[0] - row_ys[next_idx][1] <= 16.0
+    ):
+        nxt[0] = f"{nxt[0]} {grid_rows[next_idx][0]}"
+        nxt_y = (row_ys[next_idx][0], nxt_y[1])
+        nxt_b = _union_opt_box(nxt_b, boxes[next_idx])
+        next_idx += 1
+    return nxt, nxt_y, nxt_b, next_idx
+
+
 def _bind_wrapped_table_rows(
-    grid_rows: list[list[str]], row_ys: list[tuple[float, float]]
-) -> list[list[str]]:
+    grid_rows: list[list[str]],
+    row_ys: list[tuple[float, float]],
+    row_boxes: list[Box | None] | None = None,
+) -> tuple[list[list[str]], list[Box | None]]:
+    boxes: list[Box | None] = (
+        list(row_boxes) if row_boxes is not None else [None] * len(grid_rows)
+    )
     if len(grid_rows) < 2:
-        return grid_rows
+        return grid_rows, boxes
     out: list[list[str]] = []
     out_ys: list[tuple[float, float]] = []
+    out_boxes: list[Box | None] = []
     i = 0
     n = len(grid_rows)
     while i < n:
-        cur = list(grid_rows[i])
-        cur_y = row_ys[i]
-        # Case 1: Col-0-only label tightly above an empty-Col-0 data row (e.g. middle-aligned label).
+        cur, cur_y, cur_b = list(grid_rows[i]), row_ys[i], boxes[i]
         if (
             i + 1 < n
             and _is_row_label_only(cur)
             and _is_empty_label_data_row(grid_rows[i + 1])
             and cur_y[0] - row_ys[i + 1][1] <= 18.0
         ):
-            nxt = list(grid_rows[i + 1])
-            nxt[0] = cur[0]
-            nxt_y = (row_ys[i + 1][0], cur_y[1])
-            i += 2
-            if (
-                i < n
-                and _is_row_label_only(grid_rows[i])
-                and grid_rows[i][0][0].islower()
-                and nxt_y[0] - row_ys[i][1] <= 16.0
-            ):
-                nxt[0] = f"{nxt[0]} {grid_rows[i][0]}"
-                nxt_y = (row_ys[i][0], nxt_y[1])
-                i += 1
+            nxt, nxt_y, nxt_b, i = _fold_label_above_data(grid_rows, row_ys, boxes, i)
             out.append(nxt)
             out_ys.append(nxt_y)
+            out_boxes.append(nxt_b)
             continue
-        # Case 2: Col-0-only wrapped prefix above a full row whose Col 0 continues the phrase.
         if (
             i + 1 < n
             and _is_row_label_only(cur)
@@ -847,9 +937,9 @@ def _bind_wrapped_table_rows(
             nxt[0] = f"{cur[0]} {nxt[0]}"
             out.append(nxt)
             out_ys.append((row_ys[i + 1][0], cur_y[1]))
+            out_boxes.append(_union_opt_box(cur_b, boxes[i + 1]))
             i += 2
             continue
-        # Case 3: Trailing text-only continuation row below a data row (e.g. wrapped description cell).
         if (
             out
             and any(out[-1][1:])
@@ -860,12 +950,14 @@ def _bind_wrapped_table_rows(
                 if val:
                     out[-1][c_idx] = f"{out[-1][c_idx]} {val}"
             out_ys[-1] = (cur_y[0], out_ys[-1][1])
+            out_boxes[-1] = _union_opt_box(out_boxes[-1], cur_b)
             i += 1
             continue
         out.append(cur)
         out_ys.append(cur_y)
+        out_boxes.append(cur_b)
         i += 1
-    return out
+    return out, out_boxes
 
 
 _CAPTION_SUBTITLE_RE: Final = re.compile(
@@ -942,7 +1034,7 @@ def _reconstruct_unboxed_run(
     vlines_x: list[float],
     *,
     floor_idx: int = 0,
-) -> tuple[int, list[list[str]]] | None:
+) -> tuple[int, list[list[str]], list[Box | None]] | None:
     expanded = [expand_row_sub_frags(r) for r in rows[run_start:run_end]]
     body_rows = [er for er in expanded if _is_body_table_row(er)]
     colon_rows = sum(1 for er in expanded if er and er[0].text.rstrip().endswith(":"))
@@ -970,8 +1062,12 @@ def _reconstruct_unboxed_run(
     ]
     if sum(1 for gr in grid_rows if sum(1 for c in gr if c) >= 2) < 2:
         return None
+    row_boxes: list[Box | None] = [_row_bounds(r) for r in full_slice]
     row_ys = [(_row_bounds(r)[1], _row_bounds(r)[3]) for r in full_slice]
-    return hdr_start, _bind_wrapped_table_rows(_trim_empty_cols(grid_rows), row_ys)
+    bound_rows, bound_boxes = _bind_wrapped_table_rows(
+        _trim_empty_cols(grid_rows), row_ys, row_boxes
+    )
+    return hdr_start, bound_rows, bound_boxes
 
 
 _YEAR_RE: Final = re.compile(r"^(?:19|20)\d{2}[*†‡]?$")
@@ -996,8 +1092,8 @@ def _is_subtable_header_break(row: list[TextFrag]) -> bool:
 
 def _collect_boxed_matches(
     rows: list[list[TextFrag]], boxed_grids: list[_BoxGrid]
-) -> tuple[dict[int, list[list[str]]], set[int]]:
-    boxed_by_start: dict[int, list[list[str]]] = {}
+) -> tuple[dict[int, tuple[list[list[str]], list[Box | None]]], set[int]]:
+    boxed_by_start: dict[int, tuple[list[list[str]], list[Box | None]]] = {}
     consumed: set[int] = set()
     for grid in boxed_grids:
         y_bot, y_top = grid.y_walls[-1] - 2.0, grid.y_walls[0] + 2.0
@@ -1011,11 +1107,36 @@ def _collect_boxed_matches(
             and _row_bounds(r)[2] <= x_hi
         ]
         if len(matched_idx) >= 2:
-            boxed = _assign_boxed_table([rows[i] for i in matched_idx], grid)
+            boxed, b_boxes = _assign_boxed_table([rows[i] for i in matched_idx], grid)
             if len(boxed) >= 2:
                 consumed.update(matched_idx)
-                boxed_by_start[matched_idx[0]] = boxed
+                boxed_by_start[matched_idx[0]] = (boxed, b_boxes)
     return boxed_by_start, consumed
+
+
+def _is_short_subsection_header(row: list[TextFrag]) -> bool:
+    if len(expand_row_sub_frags(row)) >= 2:
+        return False
+    txt = row[0].text
+    return len(txt.split()) <= 8 and ":" not in txt
+
+
+def _subsection_bridges_to_data(
+    rows: list[list[TextFrag]], idx: int, consumed: set[int]
+) -> bool:
+    nxt = idx + 1
+    n = len(rows)
+    for _ in range(2):
+        if nxt >= n or nxt in consumed:
+            return False
+        if _row_bounds(rows[nxt - 1])[1] - _row_bounds(rows[nxt])[3] > 16.0:
+            return False
+        if len(expand_row_sub_frags(rows[nxt])) >= 2:
+            return True
+        if not _is_short_subsection_header(rows[nxt]):
+            return False
+        nxt += 1
+    return False
 
 
 def _scan_table_run_end(
@@ -1026,18 +1147,15 @@ def _scan_table_run_end(
     while idx < n and idx not in consumed:
         prev_y0 = _row_bounds(rows[idx - 1])[1]
         cur_y1 = _row_bounds(rows[idx])[3]
-        if prev_y0 - cur_y1 > 28.0 or (
-            idx - start >= 4 and _is_subtable_header_break(rows[idx])
-        ):
+        gap = prev_y0 - cur_y1
+        if gap > 28.0 or (idx - start >= 4 and _is_subtable_header_break(rows[idx])):
             break
         if len(expand_row_sub_frags(rows[idx])) >= 2:
             idx += 1
             continue
-        single_txt = rows[idx][0].text
-        if (
-            prev_y0 - cur_y1 <= 16.0
-            and len(single_txt.split()) <= 8
-            and ":" not in single_txt
+        if _is_short_subsection_header(rows[idx]) and (
+            gap <= 16.0
+            or (gap <= 24.0 and _subsection_bridges_to_data(rows, idx, consumed))
         ):
             idx += 1
             continue
@@ -1045,38 +1163,48 @@ def _scan_table_run_end(
     return idx
 
 
+def _append_plain_rows(
+    out: list[list[str]],
+    out_boxes: list[Box | None],
+    rows: list[list[TextFrag]],
+) -> None:
+    out.extend([f.text for f in r] for r in rows)
+    out_boxes.extend(_row_bounds(r) if r else None for r in rows)
+
+
 def _reconstruct_segment_tables(
     rows: list[list[TextFrag]],
     rules: PageRules,
     *,
     boxed_grids: list[_BoxGrid] | None = None,
-) -> list[list[str]]:
+) -> tuple[list[list[str]], list[Box | None]]:
     if not rows:
-        return []
+        return [], []
     grids = _detect_boxed_grids(rules) if boxed_grids is None else boxed_grids
     boxed_by_start, consumed = _collect_boxed_matches(rows, grids)
     vlines_x = sorted({round(v[0], 1) for v in rules.vlines})
     n, idx, floor_idx = len(rows), 0, 0
     out: list[list[str]] = []
+    out_boxes: list[Box | None] = []
     while idx < n:
         if idx in boxed_by_start:
-            out.extend(boxed_by_start[idx])
+            b_rows, b_boxes = boxed_by_start[idx]
+            out.extend(b_rows)
+            out_boxes.extend(b_boxes)
             while idx < n and idx in consumed:
                 idx += 1
             floor_idx = idx
             continue
         if idx in consumed:
-            idx += 1
-            floor_idx = idx
+            idx = floor_idx = idx + 1
             continue
-        exp = expand_row_sub_frags(rows[idx])
-        row_text = " ".join(f.text for f in rows[idx]).strip()
+        row = rows[idx]
         if (
-            (len(rows[idx]) < 2 and len(exp) < 3)
-            or _CAPTION_SUBTITLE_RE.match(row_text)
-            or (rows[idx] and rows[idx][0].text.rstrip().endswith(":"))
+            (len(row) < 2 and len(expand_row_sub_frags(row)) < 3)
+            or _CAPTION_SUBTITLE_RE.match(" ".join(f.text for f in row).strip())
+            or (row and row[0].text.rstrip().endswith(":"))
         ):
-            out.append([f.text for f in rows[idx]])
+            _append_plain_rows(out, out_boxes, [row])
             idx += 1
             continue
         run_limit = _scan_table_run_end(rows, idx, consumed)
@@ -1087,16 +1215,16 @@ def _reconstruct_segment_tables(
             rows, idx, run_end, vlines_x, floor_idx=floor_idx
         )
         if rebuilt is not None:
-            hdr_start, grid_rows = rebuilt
+            hdr_start, grid_rows, grid_boxes = rebuilt
             if hdr_start < idx:
-                del out[-(idx - hdr_start) :]
+                del out[-(idx - hdr_start) :], out_boxes[-(idx - hdr_start) :]
             out.extend(grid_rows)
-            idx = run_end
-            floor_idx = run_end
+            out_boxes.extend(grid_boxes)
+            idx = floor_idx = run_end
         else:
-            out.extend([f.text for f in r] for r in rows[idx:run_limit])
+            _append_plain_rows(out, out_boxes, rows[idx:run_limit])
             idx = run_limit
-    return out
+    return out, out_boxes
 
 
 def _rows_in_boxed_grid(
@@ -1117,6 +1245,30 @@ def _rows_in_boxed_grid(
     return False
 
 
+def reconstruct_tables_with_boxes(
+    rows: list[list[TextFrag]],
+    rules: PageRules = PageRules(),
+    *,
+    page_width: float = 0.0,
+) -> tuple[list[list[str]], list[Box | None]]:
+    """Split multi-panel spreads and reconstruct table rows alongside upright bboxes."""
+    if not rows:
+        return [], []
+    boxed_grids = _detect_boxed_grids(rules)
+    if boxed_grids and _rows_in_boxed_grid(rows, boxed_grids):
+        return _reconstruct_segment_tables(rows, rules, boxed_grids=boxed_grids)
+    panels = split_panel_spreads(rows, page_width=page_width)
+    out: list[list[str]] = []
+    out_boxes: list[Box | None] = []
+    for panel in panels:
+        p_rows, p_boxes = _reconstruct_segment_tables(
+            panel, rules, boxed_grids=boxed_grids
+        )
+        out.extend(p_rows)
+        out_boxes.extend(p_boxes)
+    return out, out_boxes
+
+
 def reconstruct_tables(
     rows: list[list[TextFrag]],
     rules: PageRules = PageRules(),
@@ -1124,13 +1276,4 @@ def reconstruct_tables(
     page_width: float = 0.0,
 ) -> list[list[str]]:
     """Split multi-panel spreads and reconstruct boxed and borderless table grids."""
-    if not rows:
-        return []
-    boxed_grids = _detect_boxed_grids(rules)
-    if boxed_grids and _rows_in_boxed_grid(rows, boxed_grids):
-        return _reconstruct_segment_tables(rows, rules, boxed_grids=boxed_grids)
-    panels = split_panel_spreads(rows, page_width=page_width)
-    out: list[list[str]] = []
-    for panel in panels:
-        out.extend(_reconstruct_segment_tables(panel, rules, boxed_grids=boxed_grids))
-    return out
+    return reconstruct_tables_with_boxes(rows, rules, page_width=page_width)[0]

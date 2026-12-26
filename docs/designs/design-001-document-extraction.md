@@ -429,6 +429,9 @@ class PdfFailure:
     detail: str | None = None
 
 
+PdfBox: TypeAlias = tuple[float, float, float, float]
+
+
 @dataclass(frozen=True, slots=True)
 class PdfOptions:
     escalation_policy: Literal["fail_on_unusable", "signal_external_needs"] = (
@@ -442,6 +445,9 @@ class PdfOptions:
     max_form_xobject_depth: int = 16
     max_filter_chain_depth: int = 4
     include_markdown: bool = False
+    page_numbers: tuple[int, ...] | None = None
+    max_outline_entries: int = 2_000
+    max_outline_depth: int = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -473,6 +479,14 @@ class PdfGap:
     message: str
     location: str | None = None
     count: int | None = None
+    bbox: PdfBox | None = None  # Upright CropBox-relative PDF page space (points)
+
+
+@dataclass(frozen=True, slots=True)
+class PdfOutlineEntry:
+    title: str
+    page_number: int | None  # 1-based physical page index when resolvable internally
+    level: int  # 0-based nesting depth in flat pre-order traversal
 
 
 @dataclass(frozen=True, slots=True)
@@ -500,6 +514,7 @@ class PdfTable:
     page_numbers: tuple[int, ...]  # Links logically split multi-page tables (SC-16)
     rows: tuple[tuple[str, ...], ...]
     unit_qualifiers: tuple[str, ...] = ()
+    bbox: PdfBox | None = None  # Upright CropBox-relative box on page_numbers[0]
 
 
 @dataclass(frozen=True, slots=True)
@@ -519,6 +534,7 @@ class PdfDocument:
     ]  # Local framing-free offsets indexing plain_reading_order
     attachments: tuple[PdfAttachment, ...]
     gaps: tuple[PdfGap, ...]
+    outlines: tuple[PdfOutlineEntry, ...] = ()
 
 
 def extract_pdf(
@@ -549,7 +565,7 @@ def extract_attachment(
      - If `>= 0.50` (or `digital_char_count == 0` and either `raster_coverage_ratio > 0.0` or `len(contents_bytes) >= 1024 and b"BT" not in contents_bytes` for zero-text vector/raster scans like `RW-01-11`): set `PageRecord.is_image_dominated = True` and append `PdfGap("image_dominated", ..., location=f"page:{p}")` (`TF-33`, `TF-76`, `TF-77`, `RW-01-11`, `RW-01-13`).
      - Else if any remaining non-spacer placement has `rendered_area_ratio >= 0.012` **or** the non-spacer clipped union coverage reaches `raster_coverage_ratio >= 0.012` (catching sliced multi-image letterheads whose individual tiles fall below `0.012`): append `PdfGap("inline_raster_omission", ..., location=f"page:{p}")` (`TF-34`, `TF-120`, `RW-02-06`, depth-3 signature rasters on `RW-02-01`/`RW-02-07`, avoiding false positives on `< 1.2%` letterhead logos).
   5. After `pypdfium2` text extraction (dropping `/StrikeOut` rects with `PdfGap("strikeout_annotation", ...)` and outside-`/CropBox` chars with `PdfGap("cropbox_clipping", ...)`, and checking raw extracted characters before whitespace normalization against unmapped `/Identity-H`/`/Identity-V` fonts lacking `/ToUnicode` plus Unicode `Cn`/`Mn`/`Cc`/`U+FFFD` corruption thresholds to emit `PdfGap("broken_text_encoding", ..., location=f"page:{p}")` per `ADR-004` without flagging valid non-Latin scripts), determine `yield_kind`: if **all** pages have `is_image_dominated` and non-repeating digital body chars `< 100` chars/page -> `"raster_dominated"` (`PdfFailure("raster_dominated", ...)` if `fail_on_unusable`, else `outcome = "needs_ocr"`); elif empty non-raster -> `"empty_static"`; elif `gaps` non-empty -> `"partial_with_gaps"` (`"partial"`, keeping full primary content on mixed digital+chart pages `TF-76`/`TF-77`/`RW-01-13` and `RW-01-02`/`08`); else `"usable"`.
-- **Plain reading order & Hop-2:** Gutter detection stitches multi-column reading order without `#`/`**` Markdown markers (`SC-15`, `TF-30`); adjacent continuation tables spanning `/CropBox` page breaks link into one `PdfTable` (`SC-16`); nearby currency/unit headers attach to `PdfTable.unit_qualifiers`; local span helper computes `PdfSpan` excluding `[Page N]\n` page banners (`TF-39`, `RW-03-01`); `extract_attachment` locates matching `/Filespec` (`locator`), enforces `max_decoded_stream_bytes` / filter allowlist, and verifies `expected_sha256` (`TF-38`). Zero page rendering, OCR, or `lxml`/`zipfile` imports.
+- **Plain reading order, provenance, selective extraction, & Hop-2:** Gutter detection stitches multi-column reading order without `#`/`**` Markdown markers (`SC-15`, `TF-30`); adjacent continuation tables spanning `/CropBox` page breaks link into one `PdfTable` (`SC-16`); nearby currency/unit headers attach to `PdfTable.unit_qualifiers`; `PdfTable.bbox` (on `page_numbers[0]`) and geometric `PdfGap.bbox` (`inline_raster_omission`, `image_dominated`, `suppression_summary`, `strikeout_annotation`, `broken_text_encoding`; `None` for `cropbox_clipping`, `embedded_document_not_expanded`, `empty_static`) report upright CropBox-relative PDF points `(x0, y0, x1, y1)` with bottom-left origin rounded to 2 decimals; `PdfDocument.outlines` performs bounded cycle-safe iterative DFS over `/Root/Outlines` (`max_outline_entries=2_000`, `max_outline_depth=16`), resolving internal `/Dest`, `/A /GoTo`, `/Dests`, and `/Names/Dests` to 1-based physical page numbers without executing external or JavaScript actions; `PdfOptions.page_numbers` selects 1-based physical pages (raising `ValueError` on empty tuple, `bool`, `< 1`, or `> total_pages`; deduplicated and sorted ascending), keeping full-document `SC-05` stream/budget preflight active while running per-page raster scans and PDFium text/layout extraction strictly on selected pages and preserving physical page numbers across `PageRecord.page_number`, `[Page N]` framing, `PdfTable.page_numbers`, and `PdfGap.location`; local span helper computes `PdfSpan` excluding `[Page N]\n` page banners (`TF-39`, `RW-03-01`); `extract_attachment` locates matching `/Filespec` (`locator`), enforces `max_decoded_stream_bytes` / filter allowlist, and verifies `expected_sha256` (`TF-38`). Zero page rendering, OCR, or `lxml`/`zipfile` imports.
 
 ### 6.2 `doc_extract.html` (`[html]`, `ADR-002`, `ADR-003`)
 

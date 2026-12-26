@@ -75,10 +75,10 @@ class FormScanCtx:
 
 def normalize_box(raw_box: object, fallback: Box = (0.0, 0.0, 612.0, 792.0)) -> Box:
     """Normalize a PDF rectangle array into ``(x0, y0, x1, y1)`` with ordered bounds."""
-    if not isinstance(raw_box, (list, tuple)) and not hasattr(raw_box, "__len__"):
+    if not isinstance(raw_box, (list, tuple)):
         return fallback
     try:
-        vals = [float(x) for x in raw_box]  # type: ignore[attr-defined]
+        vals = [float(x) for x in raw_box]
     except (ValueError, TypeError):
         return fallback
     if len(vals) < 4:

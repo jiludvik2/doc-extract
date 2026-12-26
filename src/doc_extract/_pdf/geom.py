@@ -26,6 +26,17 @@ def rotate_box_upright(box: Box, rotation: int) -> Box:
     return (-y1, x0, -y0, x1) if rot == 270 else box
 
 
+def to_upright_page_box(upright_box: Box, ucbox: Box) -> Box:
+    """Translate an upright bounding box into clamped CropBox-relative PDF points."""
+    max_w = max(ucbox[2] - ucbox[0], 0.0)
+    max_h = max(ucbox[3] - ucbox[1], 0.0)
+    x0 = min(max(upright_box[0] - ucbox[0], 0.0), max_w)
+    y0 = min(max(upright_box[1] - ucbox[1], 0.0), max_h)
+    x1 = min(max(upright_box[2] - ucbox[0], x0), max_w)
+    y1 = min(max(upright_box[3] - ucbox[1], y0), max_h)
+    return (round(x0, 2), round(y0, 2), round(x1, 2), round(y1, 2))
+
+
 def snap_cardinal_angle(raw_rad: float) -> int | None:
     """Snap a PDFium character angle in radians to {0, 90, 180, 270} within ±15°."""
     deg = math.degrees(raw_rad) % 360.0

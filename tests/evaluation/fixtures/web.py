@@ -492,6 +492,28 @@ def html_wave_b_katex_article_precision() -> bytes:
     )
 
 
+def html_precutover_deep_dom_and_base64_prestrip() -> bytes:
+    conts = b"".join(
+        f'<ix:continuation id="c{i}" continuedAt="c{i + 1}"><span></span></ix:continuation>'.encode()
+        for i in range(400)
+    )
+    return (
+        b'<!doctype html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL">'
+        b'<head><style>@font-face{src:url("data:font/woff2;base64,'
+        + (b"A" * 262_144)
+        + b'")}</style></head><body>'
+        + (b"<div>" * 240)
+        + b'<ix:nonNumeric name="x:t" contextRef="r1" continuedAt="c0">START</ix:nonNumeric>'
+        + b"<p>DEEP_ITERATIVE_DOM_SURVIVOR</p>"
+        + (b"</div>" * 240)
+        + conts
+        + b'<ix:continuation id="c400"><p>CONT_CHAIN_END</p></ix:continuation>'
+        + b'<img src="data:image/png;base64,'
+        + (b"B" * 262_144)
+        + b'"/><p>POST_BASE64_FACT 456,789</p></body></html>'
+    )
+
+
 WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_react_streaming_ssr": html_react_streaming_ssr,
     "html_unhydrated_ssr_shell": html_unhydrated_ssr_shell,
@@ -518,4 +540,5 @@ WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_adversarial_css_obfuscation_and_iso_cp1252": html_adversarial_css_obfuscation_and_iso_cp1252,
     "html_wave_a_colspan_ixbrl_nested_table": html_wave_a_colspan_ixbrl_nested_table,
     "html_wave_b_katex_article_precision": html_wave_b_katex_article_precision,
+    "html_precutover_deep_dom_and_base64_prestrip": html_precutover_deep_dom_and_base64_prestrip,
 }

@@ -6,6 +6,7 @@ import ctypes
 import hashlib
 import io
 import itertools
+import logging
 import mimetypes
 import re
 import zlib
@@ -467,9 +468,16 @@ def _count_pages_safe(reader: pypdf.PdfReader) -> int | PdfFailure:
     )
 
 
+def _silence_pypdf_logger() -> None:
+    logger = logging.getLogger("pypdf")
+    if not any(isinstance(h, logging.NullHandler) for h in logger.handlers):
+        logger.addHandler(logging.NullHandler())
+
+
 def _open_validated_pdf(
     raw: bytes, opts: PdfOptions
 ) -> tuple[pypdf.PdfReader, bool, int] | PdfFailure:
+    _silence_pypdf_logger()
     if isinstance(reader := _init_pdf_reader(raw), PdfFailure):
         return reader
     if isinstance(owner_perms := _decrypt_reader(reader), PdfFailure):

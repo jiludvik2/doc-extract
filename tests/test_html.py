@@ -936,3 +936,118 @@ def test_html_wave_b_katex_article_precision_and_aria_hidden_chrome() -> None:
     res_px = extract_html(prefixed_xhtml, options=HtmlOptions(include_markdown=True))
     assert isinstance(res_px, HtmlDocument)
     assert "| Cell1 | Cell2 |" in (res_px.markdown or "")
+
+
+def test_html_precutover_deep_nesting_and_oversized_base64_prestrip() -> None:
+    conts = b"".join(
+        f'<ix:continuation id="c{i}" continuedAt="c{i + 1}"><span></span></ix:continuation>'.encode()
+        for i in range(400)
+    )
+    deep = (
+        b'<!doctype html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"><body>'
+        + (b"<div>" * 240)
+        + b'<ix:nonNumeric name="x:t" contextRef="r1" continuedAt="c0">START</ix:nonNumeric>'
+        + b"<p>DEEP_SURVIVOR_TOKEN</p>"
+        + (b"</div>" * 240)
+        + conts
+        + b'<ix:continuation id="c400"><p>CONT_CHAIN_END</p></ix:continuation>'
+        + b"<pre>"
+        + (b"<span>" * 220)
+        + b"DEEP_PRE_LINE"
+        + (b"</span>" * 220)
+        + b"</pre></body></html>"
+    )
+    res_deep = extract_html(deep, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_deep, HtmlDocument)
+    assert "DEEP_SURVIVOR_TOKEN" in res_deep.plain_reading_order
+    assert "CONT_CHAIN_END" in res_deep.plain_reading_order
+    assert "DEEP_SURVIVOR_TOKEN" in (res_deep.markdown or "")
+    assert "CONT_CHAIN_END" in (res_deep.markdown or "")
+    assert "DEEP_PRE_LINE" in (res_deep.markdown or "")
+
+    huge_b64 = (
+        b'<!doctype html><html><head><style>@font-face{src:url("data:font/woff2;base64,'
+        + (b"A" * 11_000_000)
+        + b'")}</style></head><body><img src="data:image/png;base64,'
+        + (b"B" * 2_000_000)
+        + b'"/><p>POST_BASE64_BODY_FACT 123,456,789</p></body></html>'
+    )
+    res_b64 = extract_html(huge_b64, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_b64, HtmlDocument)
+    assert res_b64.outcome == "partial"
+    b64_gaps = [g for g in res_b64.gaps if g.code == "stripped_data_uri_assets"]
+    assert len(b64_gaps) == 1
+    assert b64_gaps[0].count == 2
+    assert "POST_BASE64_BODY_FACT 123,456,789" in res_b64.plain_reading_order
+    assert "POST_BASE64_BODY_FACT 123,456,789" in (res_b64.markdown or "")
+
+    pixel_b64 = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    prose_and_json = (
+        f"<!doctype html><html><head>"
+        f'<script id="__NEXT_DATA__" type="application/json">{{"blurDataURL":"{pixel_b64}"}}</script>'
+        f'<script>const ICON = "{pixel_b64}";</script>'
+        f'<!-- <img src="{pixel_b64}"> -->'
+        f"</head><body><article><p>Use <code>{pixel_b64}</code> for a 1x1 pixel.</p></article></body></html>"
+    ).encode()
+    res_pj = extract_html(
+        prose_and_json,
+        options=HtmlOptions(
+            include_markdown=True,
+            passive_script_kinds=frozenset({"next_data"}),
+        ),
+    )
+    assert isinstance(res_pj, HtmlDocument)
+    assert res_pj.outcome == "usable"
+    assert not any(g.code == "stripped_data_uri_assets" for g in res_pj.gaps)
+    assert pixel_b64 in res_pj.plain_reading_order
+    assert pixel_b64 in res_pj.primary_article
+    assert pixel_b64 in (res_pj.markdown or "")
+    next_scripts = [
+        s for s in res_pj.passive_scripts if s.element_id == "__NEXT_DATA__"
+    ]
+    assert len(next_scripts) == 1
+    assert next_scripts[0].parsed_json == {"blurDataURL": pixel_b64}
+
+    # ReDoS guard: large whitespace after href= alongside a data URI stays linear
+    import time
+
+    redos_html = (
+        b"<!doctype html><html><body><a href="
+        + (b" " * 30_000)
+        + b'"https://example.com">link</a>'
+        + b'<img src="data:image/png;base64,'
+        + (b"A" * 80)
+        + b'"><p>LINEAR_OK</p></body></html>'
+    )
+    t0 = time.perf_counter()
+    res_lin = extract_html(redos_html)
+    assert time.perf_counter() - t0 < 1.0
+    assert isinstance(res_lin, HtmlDocument)
+    assert "LINEAR_OK" in res_lin.plain_reading_order
+
+    # 76-char line-wrapped >10 MiB Base64 and multi-candidate srcset both strip cleanly
+    wrapped_chunk = (b"A" * 76 + b"\n") * 150_000
+    wrapped_html = (
+        b'<!doctype html><html><head><style>@font-face{src:url("data:font/woff2;base64,\n'
+        + wrapped_chunk
+        + b'")}</style></head><body><img srcset="data:image/png;base64,'
+        + (b"B" * 80)
+        + b" 1x, data:image/png;base64,"
+        + wrapped_chunk
+        + b' 2x"/><video poster="data:image/png;base64,'
+        + (b"C" * 80)
+        + b'" style="background:url(data:image/png;base64,'
+        + (b"D" * 80)
+        + b"),url(data:image/png;base64,"
+        + (b"E" * 80)
+        + b')"></video><p>WRAPPED_AND_SRCSET_SURVIVOR</p></body></html>'
+    )
+    res_wrap = extract_html(wrapped_html)
+    assert isinstance(res_wrap, HtmlDocument)
+    assert "WRAPPED_AND_SRCSET_SURVIVOR" in res_wrap.plain_reading_order
+    wrap_gaps = [g for g in res_wrap.gaps if g.code == "stripped_data_uri_assets"]
+    assert len(wrap_gaps) == 1
+    assert wrap_gaps[0].count == 6

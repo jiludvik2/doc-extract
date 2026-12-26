@@ -48,6 +48,52 @@ _PROLOG_LEAD_RE = re.compile(r"^\ufeff?\s*(?:<!--.*?-->\s*|<\?.*?\?>\s*)*", re.S
 _DOCTYPE_RE = re.compile(r"^<!doctype\b[^>\[]*(?:\[[^\]]*\][^>]*)?>", re.I | re.S)
 _HTML_DOCTYPE_RE = re.compile(r"^<!doctype\s+html(?:\s|>)", re.I)
 _ROOT_OPEN_TAG_RE = re.compile(r"^<([A-Za-z_][\w:.-]*)([^>]*)>", re.S)
+_B64_MARKER_BYTES_RE = re.compile(rb";base64,", re.I)
+_DATA_SCHEME_TAIL_BYTES_RE = re.compile(
+    rb"data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*$", re.I
+)
+_B64_QUOTED_PAYLOAD_BYTES_RE = re.compile(
+    rb"[\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/=\r\n]{63,}"
+)
+_B64_PLAIN_PAYLOAD_BYTES_RE = re.compile(rb"[A-Za-z0-9+/=]{64,}")
+_SRCSET_PROBE_BYTES_RE = re.compile(rb"srcset", re.I)
+_SRCSET_ATTR_BYTES_RE = re.compile(rb"\bsrcset\s*=\s*(?:\"[^\"]*\"|'[^']*')", re.I)
+_SRCSET_DATA_BYTES_RE = re.compile(
+    rb"(\bdata:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/=\r\n]{63,}",
+    re.I,
+)
+_ASCII_WS_BYTES = frozenset(b" \t\r\n\f\v")
+_ASCII_WORD_BYTES = frozenset(
+    b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+)
+_QUOTE_ENTITIES_BYTES = (
+    b"&quot;",
+    b"&apos;",
+    b"&#34;",
+    b"&#39;",
+    b"&#x22;",
+    b"&#x27;",
+)
+_B64_ATTR_NAMES_BYTES = (b"xlink:href", b"href", b"srcset", b"src", b"poster", b"data")
+
+_B64_MARKER_STR_RE = re.compile(r";base64,", re.I)
+_DATA_SCHEME_TAIL_STR_RE = re.compile(
+    r"data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*$", re.I
+)
+_B64_QUOTED_PAYLOAD_STR_RE = re.compile(r"[\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/=\r\n]{63,}")
+_B64_PLAIN_PAYLOAD_STR_RE = re.compile(r"[A-Za-z0-9+/=]{64,}")
+_SRCSET_PROBE_STR_RE = re.compile(r"srcset", re.I)
+_SRCSET_ATTR_STR_RE = re.compile(r"\bsrcset\s*=\s*(?:\"[^\"]*\"|'[^']*')", re.I)
+_SRCSET_DATA_STR_RE = re.compile(
+    r"(\bdata:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,)[\r\n]*[A-Za-z0-9+/=][A-Za-z0-9+/=\r\n]{63,}",
+    re.I,
+)
+_ASCII_WS_STR = frozenset(" \t\r\n\f\v")
+_ASCII_WORD_STR = frozenset(
+    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+)
+_QUOTE_ENTITIES_STR = ("&quot;", "&apos;", "&#34;", "&#39;", "&#x22;", "&#x27;")
+_B64_ATTR_NAMES_STR = ("xlink:href", "href", "srcset", "src", "poster", "data")
 
 _CSS_COMMENT_RE = re.compile(r"/\*[^*]*(?:\*(?!/)[^*]*)*\*/")
 _IMPORTANT_RE = re.compile(r"\s*!important\s*$", re.IGNORECASE)
@@ -270,6 +316,170 @@ def _skip_prolog_and_doctype(text: str) -> tuple[str, bool]:
     return (rest[trail.end() :] if trail else rest), (
         _HTML_DOCTYPE_RE.match(dt.group(0)) is not None
     )
+
+
+def _skip_ws_back_bytes(raw: bytes, pos: int, floor: int) -> int:
+    while pos > floor and raw[pos - 1] in _ASCII_WS_BYTES:
+        pos -= 1
+    return pos
+
+
+def _consume_quote_back_bytes(raw: bytes, pos: int, floor: int) -> tuple[int, bool]:
+    if pos > floor and raw[pos - 1] in (34, 39):
+        return pos - 1, True
+    tail = raw[max(floor, pos - 6) : pos].lower()
+    for ent in _QUOTE_ENTITIES_BYTES:
+        if tail.endswith(ent):
+            return pos - len(ent), True
+    return pos, False
+
+
+def _b64_anchor_mode_bytes(
+    raw: bytes, scheme_start: int, floor: int
+) -> Literal["none", "quoted", "unquoted"]:
+    pos, quoted = _consume_quote_back_bytes(
+        raw, _skip_ws_back_bytes(raw, scheme_start, floor), floor
+    )
+    pos = _skip_ws_back_bytes(raw, pos, floor)
+    if (
+        pos - floor >= 4
+        and raw[pos - 4 : pos].lower() == b"url("
+        and (pos - 4 <= floor or raw[pos - 5] not in _ASCII_WORD_BYTES)
+    ):
+        return "quoted"
+    if pos <= floor or raw[pos - 1] != 61:
+        return "none"
+    pos = _skip_ws_back_bytes(raw, pos - 1, floor)
+    attr_tail = raw[max(floor, pos - 12) : pos].lower()
+    for name in _B64_ATTR_NAMES_BYTES:
+        pre_idx = pos - len(name) - 1
+        if attr_tail.endswith(name) and (
+            pre_idx < floor
+            or (raw[pre_idx] not in _ASCII_WORD_BYTES and raw[pre_idx] != 58)
+        ):
+            return "quoted" if quoted else "unquoted"
+    return "none"
+
+
+def _skip_ws_back_str(text: str, pos: int, floor: int) -> int:
+    while pos > floor and text[pos - 1] in _ASCII_WS_STR:
+        pos -= 1
+    return pos
+
+
+def _consume_quote_back_str(text: str, pos: int, floor: int) -> tuple[int, bool]:
+    if pos > floor and text[pos - 1] in ('"', "'"):
+        return pos - 1, True
+    tail = text[max(floor, pos - 6) : pos].lower()
+    for ent in _QUOTE_ENTITIES_STR:
+        if tail.endswith(ent):
+            return pos - len(ent), True
+    return pos, False
+
+
+def _b64_anchor_mode_str(
+    text: str, scheme_start: int, floor: int
+) -> Literal["none", "quoted", "unquoted"]:
+    pos, quoted = _consume_quote_back_str(
+        text, _skip_ws_back_str(text, scheme_start, floor), floor
+    )
+    pos = _skip_ws_back_str(text, pos, floor)
+    if (
+        pos - floor >= 4
+        and text[pos - 4 : pos].lower() == "url("
+        and (pos - 4 <= floor or text[pos - 5] not in _ASCII_WORD_STR)
+    ):
+        return "quoted"
+    if pos <= floor or text[pos - 1] != "=":
+        return "none"
+    pos = _skip_ws_back_str(text, pos - 1, floor)
+    attr_tail = text[max(floor, pos - 12) : pos].lower()
+    for name in _B64_ATTR_NAMES_STR:
+        pre_idx = pos - len(name) - 1
+        if attr_tail.endswith(name) and (
+            pre_idx < floor
+            or (text[pre_idx] not in _ASCII_WORD_STR and text[pre_idx] != ":")
+        ):
+            return "quoted" if quoted else "unquoted"
+    return "none"
+
+
+def strip_inline_base64_bytes(raw: bytes) -> bytes:
+    """Strip inline Base64 data URIs before decoding/parsing to avoid libxml2 node limits."""
+    if (
+        raw.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff"))
+        or _B64_MARKER_BYTES_RE.search(raw) is None
+    ):
+        return raw
+    if _SRCSET_PROBE_BYTES_RE.search(raw) is not None:
+        raw = _SRCSET_ATTR_BYTES_RE.sub(
+            lambda m: _SRCSET_DATA_BYTES_RE.sub(rb"\1", m.group(0)), raw
+        )
+    chunks: list[bytes] = []
+    last_end = 0
+    scan_floor = 0
+    for m in _B64_MARKER_BYTES_RE.finditer(raw):
+        start = m.start()
+        if start < last_end:
+            continue
+        win_start = max(scan_floor, start - 128)
+        scheme_m = _DATA_SCHEME_TAIL_BYTES_RE.search(raw[win_start:start])
+        if scheme_m is not None:
+            mode = _b64_anchor_mode_bytes(raw, win_start + scheme_m.start(), scan_floor)
+            if mode != "none":
+                payload_re = (
+                    _B64_QUOTED_PAYLOAD_BYTES_RE
+                    if mode == "quoted"
+                    else _B64_PLAIN_PAYLOAD_BYTES_RE
+                )
+                pm = payload_re.match(raw, m.end())
+                if pm is not None:
+                    chunks.append(raw[last_end : m.end()])
+                    last_end = pm.end()
+                    scan_floor = pm.end()
+                    continue
+        scan_floor = m.end()
+    if not chunks:
+        return raw
+    chunks.append(raw[last_end:])
+    return b"".join(chunks)
+
+
+def strip_inline_base64_str(text: str) -> str:
+    if _B64_MARKER_STR_RE.search(text) is None:
+        return text
+    if _SRCSET_PROBE_STR_RE.search(text) is not None:
+        text = _SRCSET_ATTR_STR_RE.sub(
+            lambda m: _SRCSET_DATA_STR_RE.sub(r"\1", m.group(0)), text
+        )
+    chunks: list[str] = []
+    last_end = 0
+    scan_floor = 0
+    for m in _B64_MARKER_STR_RE.finditer(text):
+        start = m.start()
+        if start < last_end:
+            continue
+        win_start = max(scan_floor, start - 128)
+        scheme_m = _DATA_SCHEME_TAIL_STR_RE.search(text[win_start:start])
+        if scheme_m is not None:
+            mode = _b64_anchor_mode_str(text, win_start + scheme_m.start(), scan_floor)
+            if mode != "none":
+                payload_re = (
+                    _B64_QUOTED_PAYLOAD_STR_RE
+                    if mode == "quoted"
+                    else _B64_PLAIN_PAYLOAD_STR_RE
+                )
+                pm = payload_re.match(text, m.end())
+                if pm is not None:
+                    chunks.append(text[last_end : m.end()])
+                    last_end = pm.end()
+                    scan_floor = pm.end()
+                    continue
+        scan_floor = m.end()
+    if not chunks:
+        return text
+    chunks.append(text[last_end:])
+    return "".join(chunks)
 
 
 def prepare_html_source(text: str) -> str | tuple[HtmlDecodeErrorCode, str]:

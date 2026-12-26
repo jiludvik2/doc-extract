@@ -48,6 +48,8 @@ from doc_extract._html.support import (
     check_binary_target,
     decode_html_bytes,
     prepare_html_source,
+    strip_inline_base64_bytes,
+    strip_inline_base64_str,
 )
 from doc_extract._security.error import SecurityError, SecurityErrorCode
 from doc_extract._security.fs import open_regular_source
@@ -465,19 +467,26 @@ def _render_cell_text(el: lxml_html.HtmlElement, ctx: _RenderContext) -> str:
     return " ".join(seg for seg, synth in buf.segments if not synth)
 
 
-def _render_template_node(
+_RenderStackItem: TypeAlias = (
+    tuple[Literal["enter"], lxml_html.HtmlElement, _RenderContext]
+    | tuple[Literal["tail"], lxml_html.HtmlElement, _RenderContext]
+    | tuple[Literal["break"], _RenderContext, bool]
+    | tuple[Literal["cont"], str, _RenderContext]
+)
+
+
+def _push_open_template(
     node: lxml_html.HtmlElement,
     attrs: dict[str, str],
     buf: _LineBuf,
     ctx: _RenderContext,
+    stack: list[_RenderStackItem],
 ) -> None:
     if _is_open_template(attrs):
         if not ctx.vis.is_hidden:
             _buf_append_text(buf, node.text)
-        for child in node:
-            _render_element(child, buf, ctx)
-        if not ctx.vis.is_hidden:
-            _buf_break_line(buf)
+            stack.append(("break", ctx, True))
+        stack.extend(("enter", child, ctx) for child in reversed(list(node)))
         return
     tid = attrs.get("id", "")
     srm = attrs.get("shadowrootmode", "").lower()
@@ -526,13 +535,14 @@ def _append_continuations(
         cont_id = _attrs_dict(cont_node).get("continuedat")
 
 
-def _render_standard_element(
+def _push_standard_element(
     node: lxml_html.HtmlElement,
-    tag: str,
-    attrs: dict[str, str],
+    tag_and_cont: tuple[str, str | None],
     buf: _LineBuf,
     ctx: _RenderContext,
+    stack: list[_RenderStackItem],
 ) -> None:
+    tag, cid = tag_and_cont
     is_block = tag in _BLOCK_TAGS and not ctx.in_table_cell
     child_ctx = (
         replace(ctx, in_protected=True)
@@ -543,14 +553,13 @@ def _render_standard_element(
         _buf_break_line(buf)
     if not ctx.vis.is_hidden:
         _buf_append_text(buf, node.text)
-    for child in node:
-        _render_element(child, buf, child_ctx)
-    if not ctx.vis.is_hidden:
-        _append_continuations(attrs.get("continuedat"), buf, child_ctx)
         if is_block:
-            _buf_break_line(buf)
-        elif ctx.in_table_cell and tag in _BLOCK_TAGS:
-            _buf_append_text(buf, " ")
+            stack.append(("break", child_ctx, True))
+        elif child_ctx.in_table_cell and tag in _BLOCK_TAGS:
+            stack.append(("break", child_ctx, False))
+        if cid:
+            stack.append(("cont", cid, replace(child_ctx, inside_cont=True)))
+    stack.extend(("enter", child, child_ctx) for child in reversed(list(node)))
 
 
 def _should_skip_element(
@@ -752,20 +761,23 @@ def _is_duplicate_continuation(
     return False
 
 
-def _render_element(
-    node: lxml_html.HtmlElement, buf: _LineBuf, ctx: _RenderContext
+def _enter_render_node(
+    node: lxml_html.HtmlElement,
+    buf: _LineBuf,
+    ctx: _RenderContext,
+    stack: list[_RenderStackItem],
 ) -> None:
     tag = _local_tag(node.tag)
     attrs = _attrs_dict(node) if tag != "#comment" else {}
     if tag == "template":
-        _render_template_node(node, attrs, buf, ctx)
-        _append_visible_tail(buf, node, ctx)
+        stack.append(("tail", node, ctx))
+        _push_open_template(node, attrs, buf, ctx, stack)
         return
     el_ctx = _resolve_render_ctx(node, tag, attrs, buf, ctx)
     if el_ctx is None:
         return
+    stack.append(("tail", node, ctx))
     if _is_duplicate_continuation(tag, attrs, el_ctx):
-        _append_visible_tail(buf, node, ctx)
         return
     if "__cf_email__" in attrs.get("class", "") or "data-cfemail" in attrs:
         if not el_ctx.vis.is_hidden:
@@ -779,8 +791,45 @@ def _render_element(
     elif tag == "tr" and not el_ctx.in_table_cell:
         _render_table_row(node, buf, el_ctx)
     else:
-        _render_standard_element(node, tag, attrs, buf, el_ctx)
-    _append_visible_tail(buf, node, ctx)
+        _push_standard_element(
+            node, (tag, attrs.get("continuedat")), buf, el_ctx, stack
+        )
+
+
+def _step_cont_frame(
+    cid: str,
+    buf: _LineBuf,
+    ctx: _RenderContext,
+    stack: list[_RenderStackItem],
+) -> None:
+    if cid not in ctx.scan.cont_map or cid in ctx.emitted_conts:
+        return
+    ctx.emitted_conts.add(cid)
+    cont_node = ctx.scan.cont_map[cid]
+    _buf_append_text(buf, " ")
+    _buf_append_text(buf, cont_node.text)
+    if next_cid := _attrs_dict(cont_node).get("continuedat"):
+        stack.append(("cont", next_cid, ctx))
+    stack.extend(("enter", c_child, ctx) for c_child in reversed(list(cont_node)))
+
+
+def _render_element(
+    node: lxml_html.HtmlElement, buf: _LineBuf, ctx: _RenderContext
+) -> None:
+    stack: list[_RenderStackItem] = [("enter", node, ctx)]
+    while stack:
+        item = stack.pop()
+        if item[0] == "enter":
+            _enter_render_node(item[1], buf, item[2], stack)
+        elif item[0] == "tail":
+            _append_visible_tail(buf, item[1], item[2])
+        elif item[0] == "break":
+            if item[2]:
+                _buf_break_line(buf)
+            else:
+                _buf_append_text(buf, " ")
+        else:
+            _step_cont_frame(item[1], buf, item[2], stack)
 
 
 def _closest_ancestor(
@@ -1096,30 +1145,23 @@ def _render_leaf_md(node: lxml_html.HtmlElement, ctx: _RenderContext) -> str:
     return " ".join(seg for seg, synth in buf.segments if not synth)
 
 
-def _append_md_cont_chain(
-    cont_id: str | None, lines: list[str], ctx: _RenderContext
-) -> None:
-    if not cont_id:
-        return
-    cont_ctx = replace(ctx, inside_cont=True)
-    while cont_id and cont_id in ctx.scan.cont_map and cont_id not in ctx.emitted_conts:
-        ctx.emitted_conts.add(cont_id)
-        cont_node = ctx.scan.cont_map[cont_id]
-        hard_hidden, next_vis = _eval_visibility(
-            _attrs_dict(cont_node), ctx.scan, cont_ctx.vis
-        )
-        if not hard_hidden:
-            node_ctx = (
-                replace(cont_ctx, vis=next_vis)
-                if next_vis != cont_ctx.vis
-                else cont_ctx
-            )
-            _append_md_container(cont_node, lines, node_ctx)
-        cont_id = _attrs_dict(cont_node).get("continuedat")
+_MdStackItem: TypeAlias = (
+    tuple[Literal["node"], lxml_html.HtmlElement, _RenderContext]
+    | tuple[Literal["container"], lxml_html.HtmlElement, _RenderContext]
+    | tuple[Literal["inline"], lxml_html.HtmlElement, _RenderContext]
+    | tuple[Literal["tail"], lxml_html.HtmlElement, _RenderContext]
+    | tuple[Literal["flush"],]
+    | tuple[Literal["li_prefix"], int]
+    | tuple[Literal["md_cont"], str, _RenderContext]
+)
 
 
-def _append_md_container(
-    node: lxml_html.HtmlElement, lines: list[str], ctx: _RenderContext
+def _push_md_container(
+    node: lxml_html.HtmlElement,
+    lines: list[str],
+    inline_buf: _LineBuf,
+    ctx: _RenderContext,
+    stack: list[_MdStackItem],
 ) -> None:
     cont_id = _attrs_dict(node).get("continuedat")
     cont_is_block = (
@@ -1132,19 +1174,18 @@ def _append_md_container(
         if txt := _render_leaf_md(node, ctx):
             lines.append(txt)
         return
-    inline_buf = _LineBuf()
     if not ctx.vis.is_hidden:
         _buf_append_text(inline_buf, node.text)
-    for child in node:
-        if _is_md_block_node(child, ctx):
-            _flush_inline_buf(inline_buf, lines)
-            _append_md_node(child, lines, ctx)
-            _append_visible_tail(inline_buf, child, ctx)
-        else:
-            _render_element(child, inline_buf, ctx)
-    _flush_inline_buf(inline_buf, lines)
     if cont_id and not ctx.vis.is_hidden:
-        _append_md_cont_chain(cont_id, lines, ctx)
+        stack.append(("md_cont", cont_id, replace(ctx, inside_cont=True)))
+    stack.append(("flush",))
+    for child in reversed(list(node)):
+        if _is_md_block_node(child, ctx):
+            stack.append(("tail", child, ctx))
+            stack.append(("node", child, ctx))
+            stack.append(("flush",))
+        else:
+            stack.append(("inline", child, ctx))
 
 
 def _pre_code_lang(node: lxml_html.HtmlElement) -> str:
@@ -1208,33 +1249,40 @@ def _walk_pre_child(
 
 
 def _walk_pre_node(
-    el: lxml_html.HtmlElement,
+    root_el: lxml_html.HtmlElement,
     parts: list[str],
-    ctx: _RenderContext,
+    root_ctx: _RenderContext,
     *,
-    is_root: bool,
+    is_root: bool = True,
 ) -> None:
-    if _local_tag(el.tag) == "#comment":
-        if not is_root and el.tail and not ctx.vis.is_hidden:
-            parts.append(el.tail)
-        return
-    if not is_root and _walk_pre_child(el, parts, ctx):
-        return
-    _, next_vis = _eval_visibility(_attrs_dict(el), ctx.scan, ctx.vis)
-    el_ctx = replace(ctx, vis=next_vis) if next_vis != ctx.vis else ctx
-    if not next_vis.is_hidden:
-        parts.append(el.text or "")
-    for ch in el:
-        _walk_pre_node(ch, parts, el_ctx, is_root=False)
-    if not is_root and not ctx.vis.is_hidden:
-        parts.append(el.tail or "")
+    stack: list[tuple[bool, lxml_html.HtmlElement, _RenderContext, bool]] = [
+        (True, root_el, root_ctx, is_root)
+    ]
+    while stack:
+        entering, el, ctx, is_root = stack.pop()
+        if not entering:
+            if not is_root and not ctx.vis.is_hidden:
+                parts.append(el.tail or "")
+            continue
+        if _local_tag(el.tag) == "#comment":
+            if not is_root and el.tail and not ctx.vis.is_hidden:
+                parts.append(el.tail)
+            continue
+        if not is_root and _walk_pre_child(el, parts, ctx):
+            continue
+        _, next_vis = _eval_visibility(_attrs_dict(el), ctx.scan, ctx.vis)
+        el_ctx = replace(ctx, vis=next_vis) if next_vis != ctx.vis else ctx
+        if not next_vis.is_hidden:
+            parts.append(el.text or "")
+        stack.append((False, el, ctx, is_root))
+        stack.extend((True, ch, el_ctx, False) for ch in reversed(list(el)))
 
 
 def _append_md_pre(
     node: lxml_html.HtmlElement, lines: list[str], ctx: _RenderContext
 ) -> None:
     parts: list[str] = []
-    _walk_pre_node(node, parts, ctx, is_root=True)
+    _walk_pre_node(node, parts, ctx)
     raw_lines = "".join(parts).replace("\r\n", "\n").replace("\r", "\n").split("\n")
     while raw_lines and not raw_lines[0].strip():
         raw_lines.pop(0)
@@ -1250,20 +1298,6 @@ def _append_md_pre(
     lines.append(f"{fence}{_pre_code_lang(node)}\n{body}\n{fence}")
 
 
-def _append_md_li(
-    node: lxml_html.HtmlElement, lines: list[str], ctx: _RenderContext
-) -> None:
-    if any(isinstance(d.tag, str) and _local_tag(d.tag) == "pre" for d in node.iter()):
-        before = len(lines)
-        _append_md_container(node, lines, ctx)
-        if len(lines) > before and not lines[before].startswith(
-            ("```", "- ", "#", "| ")
-        ):
-            lines[before] = f"- {lines[before]}"
-    elif txt := _render_leaf_md(node, ctx):
-        lines.append(f"- {txt}")
-
-
 def _append_md_leaf(
     node: lxml_html.HtmlElement, tag: str, lines: list[str], ctx: _RenderContext
 ) -> None:
@@ -1275,29 +1309,38 @@ def _append_md_leaf(
 
 def _dispatch_md_tag(
     node: lxml_html.HtmlElement,
-    tag: str,
-    attrs: dict[str, str],
+    tag_and_attrs: tuple[str, dict[str, str]],
     lines: list[str],
     child_ctx: _RenderContext,
+    stack: list[_MdStackItem],
 ) -> None:
+    tag, attrs = tag_and_attrs
     if tag == "template":
         if _is_open_template(attrs):
-            for child in node:
-                _append_md_node(child, lines, child_ctx)
+            stack.extend(("node", child, child_ctx) for child in reversed(list(node)))
     elif tag == "table":
         _append_md_table(node, lines, child_ctx.scan)
     elif tag == "pre":
         _append_md_pre(node, lines, child_ctx)
     elif tag == "li":
-        _append_md_li(node, lines, child_ctx)
+        if any(
+            isinstance(d.tag, str) and _local_tag(d.tag) == "pre" for d in node.iter()
+        ):
+            stack.append(("li_prefix", len(lines)))
+            stack.append(("container", node, child_ctx))
+        elif txt := _render_leaf_md(node, child_ctx):
+            lines.append(f"- {txt}")
     elif tag in _HEADING_LEVELS or tag in _MD_LEAF_BLOCKS:
         _append_md_leaf(node, tag, lines, child_ctx)
     else:
-        _append_md_container(node, lines, child_ctx)
+        stack.append(("container", node, child_ctx))
 
 
-def _append_md_node(
-    node: lxml_html.HtmlElement, lines: list[str], ctx: _RenderContext
+def _dispatch_md_node(
+    node: lxml_html.HtmlElement,
+    lines: list[str],
+    ctx: _RenderContext,
+    stack: list[_MdStackItem],
 ) -> None:
     tag = _local_tag(node.tag)
     if tag == "#comment":
@@ -1305,10 +1348,8 @@ def _append_md_node(
     attrs = _attrs_dict(node)
     if _should_skip_element(node, tag, attrs, ctx):
         return
-    if tag == "ix:continuation" and (cid := attrs.get("id", "")):
-        if cid in ctx.emitted_conts:
-            return
-        ctx.emitted_conts.add(cid)
+    if _is_duplicate_continuation(tag, attrs, ctx):
+        return
     hard_hidden, next_vis = _eval_visibility(attrs, ctx.scan, ctx.vis)
     if hard_hidden:
         return
@@ -1317,7 +1358,20 @@ def _append_md_node(
         vis=next_vis,
         in_protected=ctx.in_protected or tag == "table" or tag in _HEADING_LEVELS,
     )
-    _dispatch_md_tag(node, tag, attrs, lines, child_ctx)
+    _dispatch_md_tag(node, (tag, attrs), lines, child_ctx, stack)
+
+
+def _step_md_cont(cid: str, ctx: _RenderContext, stack: list[_MdStackItem]) -> None:
+    if cid not in ctx.scan.cont_map or cid in ctx.emitted_conts:
+        return
+    ctx.emitted_conts.add(cid)
+    cont_node = ctx.scan.cont_map[cid]
+    if next_cid := _attrs_dict(cont_node).get("continuedat"):
+        stack.append(("md_cont", next_cid, ctx))
+    hard_hidden, next_vis = _eval_visibility(_attrs_dict(cont_node), ctx.scan, ctx.vis)
+    if not hard_hidden:
+        node_ctx = replace(ctx, vis=next_vis) if next_vis != ctx.vis else ctx
+        stack.append(("container", cont_node, node_ctx))
 
 
 def _format_markdown(
@@ -1328,6 +1382,7 @@ def _format_markdown(
     md_block_nodes: set[lxml_html.HtmlElement] | None = None,
 ) -> str:
     lines: list[str] = []
+    inline_buf = _LineBuf()
     ctx = _RenderContext(
         scan=scan,
         in_article_only=in_article_only,
@@ -1339,7 +1394,27 @@ def _format_markdown(
             else _compute_md_block_nodes(root, scan)
         ),
     )
-    _append_md_node(root, lines, ctx)
+    stack: list[_MdStackItem] = [("node", root, ctx)]
+    while stack:
+        item = stack.pop()
+        if item[0] == "node":
+            _dispatch_md_node(item[1], lines, item[2], stack)
+        elif item[0] == "container":
+            _push_md_container(item[1], lines, inline_buf, item[2], stack)
+        elif item[0] == "inline":
+            _render_element(item[1], inline_buf, item[2])
+        elif item[0] == "tail":
+            _append_visible_tail(inline_buf, item[1], item[2])
+        elif item[0] == "flush":
+            _flush_inline_buf(inline_buf, lines)
+        elif item[0] == "li_prefix":
+            before = item[1]
+            if len(lines) > before and not lines[before].startswith(
+                ("```", "- ", "#", "| ")
+            ):
+                lines[before] = f"- {lines[before]}"
+        else:
+            _step_md_cont(item[1], item[2], stack)
     return "\n\n".join(lines)
 
 
@@ -1454,10 +1529,13 @@ def _load_parsed_html(
         return _map_security_error(exc.code, exc.reason, exc.detail)
     if (binary_err := check_binary_target(raw)) is not None:
         return HtmlFailure(binary_err[0], binary_err[1])
+    raw = strip_inline_base64_bytes(raw)
     decoded = decode_html_bytes(raw, opts.advisory_charset, declared_hint)
     if len(decoded) == 2:
         return HtmlFailure(decoded[0], decoded[1])
     text, resolved_encoding, enc_notices = decoded
+    if resolved_encoding in ("utf-16", "utf-32") or "nul_bytes_stripped" in enc_notices:
+        text = strip_inline_base64_str(text)
     prepared = prepare_html_source(text)
     if isinstance(prepared, tuple):
         return HtmlFailure(prepared[0], prepared[1])

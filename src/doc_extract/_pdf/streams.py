@@ -30,6 +30,15 @@ NON_IMAGE_FILTERS = frozenset(
 IMAGE_EXTRA_FILTERS = frozenset(
     {"/DCTDecode", "/JPXDecode", "/JBIG2Decode", "/CCITTFaxDecode"}
 )
+_FILTER_ALIASES: dict[str, str] = {
+    "/Fl": "/FlateDecode",
+    "/AHx": "/ASCIIHexDecode",
+    "/A85": "/ASCII85Decode",
+    "/LZW": "/LZWDecode",
+    "/RL": "/RunLengthDecode",
+    "/DCT": "/DCTDecode",
+    "/CCF": "/CCITTFaxDecode",
+}
 
 PYPDF_READ_ERRORS = (
     pypdf.errors.PyPdfError,
@@ -64,7 +73,7 @@ class StreamLimits:
 
 @dataclass(slots=True)
 class PreflightState:
-    """Tracked decoded byte total and image-subtype streams deferred for ref checks."""
+    """Tracked decoded byte total and streams deferred for critical-ref checks."""
 
     decoded_bytes: int
     image_skipped_streams: dict[tuple[int, int], pypdf.generic.StreamObject]
@@ -95,13 +104,14 @@ def budget_error(msg: str, *, detail: str | None = None) -> StreamPreflightError
 
 
 def stream_filters(stream_obj: pypdf.generic.StreamObject) -> list[str]:
-    """Return ordered PDF ``/Filter`` names on a stream object."""
     flt = resolve_indirect(stream_obj.get("/Filter"))
     if flt is None:
         return []
     if isinstance(flt, pypdf.generic.ArrayObject):
-        return [str(resolve_indirect(item)) for item in flt]
-    return [str(flt)]
+        raw = [str(resolve_indirect(item)) for item in flt]
+    else:
+        raw = [str(flt)]
+    return [_FILTER_ALIASES.get(name, name) for name in raw]
 
 
 def _decode_flate_bounded(
@@ -304,6 +314,51 @@ def decode_stream_bounded(
     )
 
 
+def _resolve_xml_crypt_parms(
+    obj: pypdf.generic.StreamObject,
+) -> pypdf.generic.DictionaryObject | bool:
+    if "/DecodeParms" not in obj:
+        return True
+    try:
+        parms = resolve_indirect(obj.get("/DecodeParms"))
+        if isinstance(parms, pypdf.generic.ArrayObject):
+            if len(parms) != 1:
+                return False
+            parms = resolve_indirect(parms[0])
+    except PYPDF_READ_ERRORS:
+        return False
+    if isinstance(parms, pypdf.generic.NullObject):
+        return True
+    return parms if isinstance(parms, pypdf.generic.DictionaryObject) else False
+
+
+def _is_identity_xml_crypt(
+    obj: pypdf.generic.StreamObject,
+    obj_type: str,
+    subtype: str,
+    flts: list[str],
+    *,
+    force_non_image: bool,
+) -> bool:
+    if (
+        force_non_image
+        or subtype != "/XML"
+        or obj_type not in ("", "/Metadata")
+        or flts != ["/Crypt"]
+    ):
+        return False
+    parms = _resolve_xml_crypt_parms(obj)
+    if isinstance(parms, bool):
+        return parms
+    if "/Name" not in parms:
+        return True
+    try:
+        name = resolve_indirect(parms.get("/Name"))
+    except PYPDF_READ_ERRORS:
+        return False
+    return isinstance(name, pypdf.generic.NullObject) or str(name) == "/Identity"
+
+
 def _validate_single_stream(
     obj: pypdf.generic.StreamObject,
     remaining: int,
@@ -318,6 +373,11 @@ def _validate_single_stream(
         )
     obj_type = str(resolve_indirect(obj.get("/Type")) or "")
     subtype = str(resolve_indirect(obj.get("/Subtype")) or "")
+    is_xml_crypt = _is_identity_xml_crypt(
+        obj, obj_type, subtype, flts, force_non_image=force_non_image
+    )
+    if is_xml_crypt:
+        flts = []
     is_image_candidate = (
         not force_non_image
         and subtype == "/Image"
@@ -335,9 +395,9 @@ def _validate_single_stream(
     if is_image_candidate:
         return 0, True
     decoded = decode_stream_bounded(obj, flts, remaining)
-    return (
-        decoded if isinstance(decoded, StreamPreflightError) else (len(decoded), False)
-    )
+    if isinstance(decoded, StreamPreflightError):
+        return decoded
+    return len(decoded), is_xml_crypt
 
 
 def check_filters_and_budget(
@@ -448,7 +508,7 @@ def collect_critical_stream_refs(reader: pypdf.PdfReader) -> set[tuple[int, int]
 def verify_critical_stream_refs(
     reader: pypdf.PdfReader, pre: PreflightState, limits: StreamLimits
 ) -> int | StreamPreflightError:
-    """Force-decode any page-content or attachment stream spoofed as ``/Subtype /Image``."""
+    """Force-validate any page-content or attachment stream spoofed as image or XML/Crypt."""
     decoded_total = pre.decoded_bytes
     for ref_key in collect_critical_stream_refs(reader):
         if (spoofed := pre.image_skipped_streams.get(ref_key)) is None:

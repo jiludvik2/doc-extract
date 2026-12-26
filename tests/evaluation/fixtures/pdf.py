@@ -1215,6 +1215,33 @@ def pdf_justified_bullet_margin_tails() -> bytes:
     )
 
 
+def pdf_precutover_short_filter_aliases_and_xml_crypt() -> bytes:
+    fl_data = zlib.compress(_text_block([(72, 720, "Short alias Flate 987,654")]))
+    fl_stream = (
+        f"<</Length {len(fl_data)}/Filter/Fl>>\nstream\n".encode("ascii")
+        + fl_data
+        + b"\nendstream"
+    )
+    xmp = b"<x:xmpmeta/>"
+    xml_crypt = (
+        f"<</Type/Metadata/Subtype/XML/Filter/Crypt/DecodeParms<</Name/Identity>>/Length {len(xmp)}>>\nstream\n".encode(
+            "ascii"
+        )
+        + xmp
+        + b"\nendstream"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R/Metadata 6 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            fl_stream,
+            xml_crypt,
+        ]
+    )
+
+
 PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_two_column_summary": pdf_two_column_summary,
     "pdf_split_table_multipage": pdf_split_table_multipage,
@@ -1253,4 +1280,5 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_sidebar_next_to_year_table": pdf_sidebar_next_to_year_table,
     "pdf_ebrd_kv_wave3_and_justified_prose": pdf_ebrd_kv_wave3_and_justified_prose,
     "pdf_justified_bullet_margin_tails": pdf_justified_bullet_margin_tails,
+    "pdf_precutover_short_filter_aliases_and_xml_crypt": pdf_precutover_short_filter_aliases_and_xml_crypt,
 }

@@ -2221,3 +2221,184 @@ def test_wave3_review_regressions_guarded() -> None:
     ]
     merged_3 = merge_unaligned_prose_gaps(three_col)
     assert all(len(r) == 3 for r in merged_3)
+
+
+def test_pdf_precutover_short_filter_aliases_xml_crypt_and_vector_scan() -> None:
+    fl_data = zlib.compress(_text_block([(72, 720, "Short alias Flate text 987,654")]))
+    fl_stream = (
+        f"<</Length {len(fl_data)}/Filter/Fl>>\nstream\n".encode("ascii")
+        + fl_data
+        + b"\nendstream"
+    )
+    xmp_bytes = b"<x:xmpmeta/>"
+    xml_crypt_stream = (
+        f"<</Type/Metadata/Subtype/XML/Filter/Crypt/DecodeParms<</Name/Identity>>/Length {len(xmp_bytes)}>>\nstream\n".encode(
+            "ascii"
+        )
+        + xmp_bytes
+        + b"\nendstream"
+    )
+    pdf_ok = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R/Metadata 6 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            fl_stream,
+            xml_crypt_stream,
+        ]
+    )
+    res_ok = extract_pdf(pdf_ok)
+    assert isinstance(res_ok, PdfDocument)
+    assert res_ok.outcome == "usable"
+    assert "Short alias Flate text 987,654" in res_ok.plain_reading_order
+
+    bad_crypt_stream = (
+        f"<</Type/Metadata/Subtype/XML/Filter/Crypt/DecodeParms<</Name/StdCF>>/Length {len(xmp_bytes)}>>\nstream\n".encode(
+            "ascii"
+        )
+        + xmp_bytes
+        + b"\nendstream"
+    )
+    pdf_bad_crypt = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R/Metadata 6 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            fl_stream,
+            bad_crypt_stream,
+        ]
+    )
+    res_bad = extract_pdf(pdf_bad_crypt)
+    assert isinstance(res_bad, PdfFailure)
+    assert res_bad.error_code == "disallowed_pdf_filter"
+
+    non_xml_crypt = (
+        f"<</Filter/Crypt/DecodeParms<</Name/Identity>>/Length {len(xmp_bytes)}>>\nstream\n".encode(
+            "ascii"
+        )
+        + xmp_bytes
+        + b"\nendstream"
+    )
+    pdf_non_xml = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            non_xml_crypt,
+        ]
+    )
+    res_non_xml = extract_pdf(pdf_non_xml)
+    assert isinstance(res_non_xml, PdfFailure)
+    assert res_non_xml.error_code == "disallowed_pdf_filter"
+
+    img_data = zlib.compress(b"\x80", level=9)
+    heavy_vectors = (
+        _text_block([(72, 740, "Vector heavy page 12,345")])
+        + b"\n"
+        + (b"10.5 20.25 m 30.75 40.5 l 50.1 60.2 l S\n" * 4000)
+        + b"q 300 0 0 200 72 400 cm /Im1 Do Q\n"
+    )
+    pdf_vec = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>/XObject<</Im1 6 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(heavy_vectors),
+            _image_xobject(img_data, filter_name="FlateDecode"),
+        ]
+    )
+    res_vec = extract_pdf(pdf_vec)
+    assert isinstance(res_vec, PdfDocument)
+    assert "Vector heavy page 12,345" in res_vec.plain_reading_order
+    assert any(g.code == "inline_raster_omission" for g in res_vec.gaps)
+
+    # Spoofed /Contents with /Subtype /XML /Filter /Crypt must fail closed
+    spoof_xml_crypt = (
+        f"<</Subtype/XML/Filter/Crypt/DecodeParms<</Name/Identity>>/Length {len(xmp_bytes)}>>\nstream\n".encode(
+            "ascii"
+        )
+        + xmp_bytes
+        + b"\nendstream"
+    )
+    pdf_spoof_xml = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            spoof_xml_crypt,
+        ]
+    )
+    res_spoof_xml = extract_pdf(pdf_spoof_xml)
+    assert isinstance(res_spoof_xml, PdfFailure)
+    assert res_spoof_xml.error_code == "disallowed_pdf_filter"
+
+    # Dangling indirect /DecodeParms on /Subtype /XML /Filter /Crypt must fail closed
+    dangling_crypt = (
+        f"<</Type/Metadata/Subtype/XML/Filter/Crypt/DecodeParms 99 0 R/Length {len(xmp_bytes)}>>\nstream\n".encode(
+            "ascii"
+        )
+        + xmp_bytes
+        + b"\nendstream"
+    )
+    pdf_dangling = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R/Metadata 6 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            fl_stream,
+            dangling_crypt,
+        ]
+    )
+    res_dangling = extract_pdf(pdf_dangling)
+    assert isinstance(res_dangling, PdfFailure)
+    assert res_dangling.error_code == "disallowed_pdf_filter"
+
+    # Long % comment between cm operands and /Q font resource name must not corrupt CTM
+    long_comment_stream = (
+        b"BT /Q 12 Tf 72 740 Td (Comment gap matrix 55,000) Tj ET\n"
+        b"q 300.5%" + (b"x" * 180) + b"\n 0 0 200 72 400 cm /Im1 Do Q\n"
+    )
+    pdf_cm_gap = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</Q 4 0 R>>/XObject<</Im1 6 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(long_comment_stream),
+            _image_xobject(img_data, filter_name="FlateDecode"),
+        ]
+    )
+    res_cm_gap = extract_pdf(pdf_cm_gap)
+    assert isinstance(res_cm_gap, PdfDocument)
+    assert "Comment gap matrix 55,000" in res_cm_gap.plain_reading_order
+    assert any(g.code == "inline_raster_omission" for g in res_cm_gap.gaps)
+
+    # Punctuated PDF Name tokens ending in Q/q (/GS-Q gs, /ABCDEF+Q) must not pop/push CTM
+    gs_q_stream = (
+        _text_block([(72, 740, "Punctuated name report 77,888")])
+        + b"\nq 300 0 0 200 72 400 cm /GS-Q gs /ABCDEF+Q 10 Tf /Im1 Do Q\n"
+    )
+    pdf_gs_q = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R/ABCDEF+Q 4 0 R>>/XObject<</Im1 6 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(gs_q_stream),
+            _image_xobject(img_data, filter_name="FlateDecode"),
+        ]
+    )
+    res_gs_q = extract_pdf(pdf_gs_q)
+    assert isinstance(res_gs_q, PdfDocument)
+    assert "Punctuated name report 77,888" in res_gs_q.plain_reading_order
+    assert any(g.code == "inline_raster_omission" for g in res_gs_q.gaps)
+    assert res_gs_q.pages[0].raster_coverage_ratio > 0.10
+    import logging
+
+    assert logging.getLogger("pypdf").propagate is True

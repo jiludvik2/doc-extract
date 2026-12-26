@@ -557,31 +557,84 @@ _SKIP_PROP_TAGS = frozenset(
     {"pPr", "rPr", "tblPr", "trPr", "tcPr", "sectPr", "tblGrid"}
 )
 _TABLE_WRAPPER_TAGS = frozenset({"ins", "moveTo", "sdt", "sdtContent"})
+_MAX_GRID_SPAN = 64
+_MAX_TABLE_COLS = 128
+_DOCX_BAD_GLYPH_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ue000-\uf8ff]")
+_DOCX_PUA_BULLETS = {
+    "\uf0b7": "\u2022",
+    "\uf0a7": "\u2022",
+    "\uf076": "\u2022",
+    "\uf0d8": "\u2022",
+    "\uf0fc": "\u2713",
+}
+
+
+def _clean_docx_glyphs(text: str) -> str:
+    if _DOCX_BAD_GLYPH_RE.search(text) is None:
+        return text
+    return _DOCX_BAD_GLYPH_RE.sub(lambda m: _DOCX_PUA_BULLETS.get(m.group(0), ""), text)
+
+
+def _is_superscript_run(r_el: etree._Element) -> bool:
+    for child in r_el:
+        ns, local = _split_tag(child.tag)
+        if ns in _W_NS_SET and local == "rPr":
+            for prop in child:
+                p_ns, p_local = _split_tag(prop.tag)
+                if p_ns in _W_NS_SET and p_local == "vertAlign":
+                    return _get_w_attr(prop, "val") == "superscript"
+            return False
+    return False
+
+
+def _needs_sup_space(parts: list[str], child: etree._Element, chunk: str) -> bool:
+    ns, local = _split_tag(child.tag)
+    return (
+        ns in _W_NS_SET
+        and local == "r"
+        and bool(parts)
+        and parts[-1][-1:].isdigit()
+        and chunk[:1].isdigit()
+        and _is_superscript_run(child)
+    )
+
+
+def _leaf_w_inline(
+    el: etree._Element, local: str, state: _DocxPackageState
+) -> str | None:
+    if (
+        _record_suppressed_revision(local, state)
+        or local in _SKIP_PROP_TAGS
+        or local.endswith(("PrChange", "GridChange"))
+    ):
+        return ""
+    if local in _INLINE_TOKEN_MAP:
+        return _INLINE_TOKEN_MAP[local]
+    if local == "t":
+        return _clean_docx_glyphs(el.text or "")
+    return None
 
 
 def _collect_inline_text(el: etree._Element, state: _DocxPackageState) -> str:
     ns, local = _split_tag(el.tag)
     if ns == _MC_NS and local == "AlternateContent":
         branch = _select_mc_branch(el)
-        return (
-            "".join(_collect_inline_text(c, state) for c in branch)
-            if branch is not None
-            else ""
-        )
-    if ns in _W_NS_SET:
-        if (
-            _record_suppressed_revision(local, state)
-            or local in _SKIP_PROP_TAGS
-            or local.endswith(("PrChange", "GridChange"))
-        ):
+        if branch is None:
             return ""
-        if local in _INLINE_TOKEN_MAP:
-            return _INLINE_TOKEN_MAP[local]
-        if local == "t":
-            return el.text or ""
+        el = branch
+    elif ns in _W_NS_SET:
+        if (leaf := _leaf_w_inline(el, local, state)) is not None:
+            return leaf
         if local == "tbl":
             return _render_nested_table_inline(el, state)
-    return "".join(_collect_inline_text(c, state) for c in el)
+    parts: list[str] = []
+    for child in el:
+        if not (chunk := _collect_inline_text(child, state)):
+            continue
+        if _needs_sup_space(parts, child, chunk):
+            parts.append(" ")
+        parts.append(chunk)
+    return "".join(parts)
 
 
 def _iter_table_children(
@@ -623,13 +676,24 @@ def _render_nested_table_inline(
     return "; ".join(row_texts)
 
 
+def _format_cell_paragraph(
+    p_el: etree._Element, txt: str, numbering: _NumberingState | None
+) -> str:
+    _, is_list_item, label, _ = _extract_paragraph_meta(p_el, txt, numbering)
+    if label:
+        return f"{label} {txt}" if txt else label
+    if is_list_item and txt:
+        return f"- {txt}"
+    return txt
+
+
 def _extract_cell_text(tc_el: etree._Element, state: _DocxPackageState) -> str:
     segments: list[str] = []
     for child in tc_el:
         ns, local = _split_tag(child.tag)
         if ns in _W_NS_SET and local == "p":
-            txt = " ".join(_collect_inline_text(child, state).split())
-            if txt:
+            raw_txt = " ".join(_collect_inline_text(child, state).split())
+            if txt := _format_cell_paragraph(child, raw_txt, state.numbering):
                 segments.append(txt)
         elif ns in _W_NS_SET and local == "tbl":
             nested = _render_nested_table_inline(child, state)
@@ -649,18 +713,61 @@ def _extract_cell_text(tc_el: etree._Element, state: _DocxPackageState) -> str:
     return " ".join(segments)
 
 
+def _read_tr_grid_offsets(tr_el: etree._Element) -> tuple[int, int]:
+    before, after = 0, 0
+    for child in tr_el:
+        ns, local = _split_tag(child.tag)
+        if ns in _W_NS_SET and local == "trPr":
+            for prop in child:
+                p_ns, p_local = _split_tag(prop.tag)
+                if p_ns not in _W_NS_SET:
+                    continue
+                if p_local == "gridBefore":
+                    val = _parse_int_attr(prop, "val", 0) or 0
+                    before = min(max(val, 0), _MAX_GRID_SPAN)
+                elif p_local == "gridAfter":
+                    val = _parse_int_attr(prop, "val", 0) or 0
+                    after = min(max(val, 0), _MAX_GRID_SPAN)
+            break
+    return before, after
+
+
+def _read_tc_grid_span(tc_el: etree._Element) -> int:
+    for child in tc_el:
+        ns, local = _split_tag(child.tag)
+        if ns in _W_NS_SET and local == "tcPr":
+            for prop in child:
+                p_ns, p_local = _split_tag(prop.tag)
+                if p_ns in _W_NS_SET and p_local == "gridSpan":
+                    val = _parse_int_attr(prop, "val", 1) or 1
+                    return min(max(val, 1), _MAX_GRID_SPAN)
+            break
+    return 1
+
+
 def _extract_table(
     tbl_el: etree._Element, state: _DocxPackageState
 ) -> tuple[tuple[str, ...], ...]:
-    rows: list[tuple[str, ...]] = []
+    raw_rows: list[list[str]] = []
     for tr in _iter_table_children(tbl_el, "tr", state):
-        cells = [
-            _extract_cell_text(tc, state)
-            for tc in _iter_table_children(tr, "tc", state)
-        ]
+        before, after = _read_tr_grid_offsets(tr)
+        cells: list[str] = [""] * min(before, _MAX_TABLE_COLS)
+        for tc in _iter_table_children(tr, "tc", state):
+            remain = _MAX_TABLE_COLS - len(cells)
+            if remain <= 0:
+                break
+            span = min(_read_tc_grid_span(tc), remain)
+            cells.append(_extract_cell_text(tc, state))
+            if span > 1:
+                cells.extend([""] * (span - 1))
+        if after > 0 and len(cells) < _MAX_TABLE_COLS:
+            cells.extend([""] * min(after, _MAX_TABLE_COLS - len(cells)))
         if cells:
-            rows.append(tuple(cells))
-    return tuple(rows)
+            raw_rows.append(cells)
+    if not raw_rows:
+        return ()
+    max_w = max(len(r) for r in raw_rows)
+    return tuple(tuple(r + [""] * (max_w - len(r))) for r in raw_rows)
 
 
 _ROMAN_VALS: tuple[tuple[int, str], ...] = (

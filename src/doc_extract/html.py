@@ -538,10 +538,16 @@ def _append_continuations(
 
 
 def _buf_ends_with_digit(buf: _LineBuf) -> bool:
+    tail = ""
     for part in reversed(buf.line_parts):
         if part:
-            return part[-1].isdigit()
-    return False
+            tail = part + tail
+            if len(tail) >= 2:
+                break
+    return bool(tail) and (
+        tail[-1].isdigit()
+        or (len(tail) >= 2 and tail[-1] == "%" and tail[-2].isdigit())
+    )
 
 
 def _first_nonempty_char(node: lxml_html.HtmlElement) -> str:

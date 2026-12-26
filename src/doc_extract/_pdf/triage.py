@@ -160,7 +160,7 @@ def _general_encoding_reason(stats: _UnicodeStats) -> str | None:
         return f"Extracted text contains {stats.cn} unassigned codepoints"
     if stats.cc >= 30 and stats.cc * 20 >= stats.total:
         return f"Extracted text contains {stats.cc} control characters"
-    if stats.ipa_ascii >= 4 or (stats.ipa_ascii >= 2 and stats.cc >= 6):
+    if stats.ipa_ascii >= 2 and stats.cc >= 4:
         return (
             f"Mixed-font shifted encoding ({stats.ipa_ascii} IPA-in-ASCII glyphs, "
             f"{stats.cc} control characters)"

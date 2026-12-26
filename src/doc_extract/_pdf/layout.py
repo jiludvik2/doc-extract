@@ -278,8 +278,10 @@ def _side_has_aligned_columns(side_rows: list[list[TextFrag]]) -> bool:
                 spans.extend(f.sub_frags)
             else:
                 spans.append((f.text, f.x0, f.x1))
-        if spans and spans[0][0].strip() in ("\u2022", "-", "\u2013", "\u00b7", "*"):
-            spans = spans[1:]
+        if spans:
+            lead = spans[0][0].strip()
+            if lead in _BULLET_MARKERS or _LIST_CLAUSE_RE.match(lead):
+                spans = spans[1:]
         if len(spans) >= 2:
             multi_n += 1
             multi_x0[round(spans[1][1] / 3.0)] += 1
@@ -346,12 +348,33 @@ def _widest_center_gap(
     return best
 
 
+def _right_half_is_independent_page(
+    left_rows: list[list[TextFrag]], right_rows: list[list[TextFrag]]
+) -> bool:
+    right_multi = sum(1 for r in right_rows if len(r) >= 2)
+    if right_multi >= 4:
+        return True
+    right_prose = sum(
+        1 for r in right_rows if len(" ".join(f.text for f in r).split()) >= 7
+    )
+    left_ys = sorted((r[0].y0 + r[0].y1) * 0.5 for r in left_rows)
+    unmatched_y = 0
+    for r in right_rows:
+        ry = (r[0].y0 + r[0].y1) * 0.5
+        lo = bisect.bisect_left(left_ys, ry - 3.0)
+        hi = bisect.bisect_right(left_ys, ry + 3.0)
+        if lo == hi:
+            unmatched_y += 1
+    return right_prose >= 4 or unmatched_y >= 4
+
+
 def detect_two_page_fold(
     rows: list[list[TextFrag]],
     *,
     page_x0: float,
     page_width: float,
     page_height: float,
+    hlines: tuple[tuple[float, float, float], ...] = (),
 ) -> float | None:
     """Return central fold X coordinate when a wide landscape sheet is a 2-page spread."""
     if (
@@ -389,7 +412,13 @@ def detect_two_page_fold(
                 and sum(1 for f in all_frags if f.x0 < body_best[1] < f.x1) <= 1
             ):
                 fold_mid = body_best[1]
-    if fold_mid is None:
+    if (
+        fold_mid is None
+        or sum(
+            1 for _, x0, x1 in hlines if x0 < fold_mid - 10.0 and x1 > fold_mid + 10.0
+        )
+        >= 2
+    ):
         return None
     left_rows = [
         lr for r in rows if (lr := [f for f in r if (f.x0 + f.x1) * 0.5 <= fold_mid])
@@ -400,7 +429,7 @@ def detect_two_page_fold(
     if len(left_rows) < 6 or len(right_rows) < 6:
         return None
     right_alpha = sum(1 for r in right_rows if _is_alpha_text(r[0].text))
-    if right_alpha < 5:
+    if right_alpha < 5 or not _right_half_is_independent_page(left_rows, right_rows):
         return None
     return fold_mid
 

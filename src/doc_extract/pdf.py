@@ -1109,9 +1109,13 @@ def _layout_two_page_spread(
     ucbox: _Box,
     eff_rules: _PageRules,
 ) -> tuple[list[list[str]], list[_TableCandidate], list[str]]:
-    top_span, left_rows, right_rows, bot_span = _split_rows_at_fold(
-        rows, fold_x, (ucbox[1] + ucbox[3]) * 0.5
+    all_frags = [f for r in rows for f in r]
+    mid_y = (
+        (min(f.y0 for f in all_frags) + max(f.y1 for f in all_frags)) * 0.5
+        if all_frags
+        else (ucbox[1] + ucbox[3]) * 0.5
     )
+    top_span, left_rows, right_rows, bot_span = _split_rows_at_fold(rows, fold_x, mid_y)
     lines_cells = [[" ".join(f.text for f in r)] for r in top_span]
     tables: list[_TableCandidate] = []
     margin_tags: list[str] = []
@@ -1183,6 +1187,7 @@ def _layout_page_lines(
             page_x0=page_x0,
             page_width=page_width,
             page_height=ucbox[3] - ucbox[1],
+            hlines=eff_rules.hlines,
         )
         if fold_x is not None:
             lines_cells, tables, margin_tags = _layout_two_page_spread(
@@ -1241,24 +1246,27 @@ def _is_running_footer_row(row: tuple[str, ...]) -> bool:
     )
 
 
+def _boxes_vgap(upper: _Box | None, lower: _Box | None) -> float:
+    if upper is None or lower is None:
+        return 0.0
+    return max(0.0, lower[1] - upper[3], upper[1] - lower[3])
+
+
 def _is_peelable_edge_row(
-    row: tuple[str, ...], neighbor: tuple[str, ...] | None
+    row: tuple[str, ...],
+    row_box: _Box | None,
+    nbr_box: _Box | None,
+    *,
+    is_top: bool,
 ) -> bool:
     if not _is_running_footer_row(row):
         return False
     non_empty = [c.strip() for c in row if c.strip()]
-    if len(non_empty) >= 3 or neighbor is None:
-        return True
     if any(c.lower().startswith("page ") for c in non_empty):
         return True
-    nbr_non_empty = [c.strip() for c in neighbor if c.strip()]
-    return not (
-        len(nbr_non_empty) == 2
-        and (
-            _pdf_tables.is_numeric_cell(nbr_non_empty[0])
-            or _pdf_tables.is_numeric_cell(nbr_non_empty[1])
-        )
-    )
+    if nbr_box is None:
+        return (not is_top) or len(non_empty) >= 3
+    return _boxes_vgap(row_box, nbr_box) > 24.0
 
 
 def _peel_edge_chrome(
@@ -1267,28 +1275,44 @@ def _peel_edge_chrome(
     *,
     at_top: bool,
     at_bottom: bool,
-) -> tuple[list[tuple[str, ...]], list[_Box]]:
+) -> tuple[list[tuple[str, ...]], list[_Box], bool, bool]:
     rows_out = list(tbl_rows)
     boxes_out = list(tbl_boxes)
+    eff_top, eff_bottom = at_top, at_bottom
     if (
         at_top
         and rows_out
         and _is_peelable_edge_row(
-            rows_out[0], rows_out[1] if len(rows_out) > 1 else None
+            rows_out[0],
+            boxes_out[0],
+            boxes_out[1] if len(boxes_out) > 1 else None,
+            is_top=True,
         )
     ):
+        top_gap = _boxes_vgap(boxes_out[0], boxes_out[1]) if len(boxes_out) > 1 else 0.0
         rows_out.pop(0)
         boxes_out.pop(0)
+        if top_gap > 80.0:
+            eff_top = False
     if (
         at_bottom
         and rows_out
+        and not (at_top and len(rows_out) == 1)
         and _is_peelable_edge_row(
-            rows_out[-1], rows_out[-2] if len(rows_out) > 1 else None
+            rows_out[-1],
+            boxes_out[-1],
+            boxes_out[-2] if len(boxes_out) > 1 else None,
+            is_top=False,
         )
     ):
+        bot_gap = (
+            _boxes_vgap(boxes_out[-2], boxes_out[-1]) if len(boxes_out) > 1 else 0.0
+        )
         rows_out.pop()
         boxes_out.pop()
-    return rows_out, [b for b in boxes_out if b is not None]
+        if bot_gap > 80.0:
+            eff_bottom = False
+    return rows_out, [b for b in boxes_out if b is not None], eff_top, eff_bottom
 
 
 def _extract_page_tables(
@@ -1311,9 +1335,8 @@ def _extract_page_tables(
             tbl_rows.append(tuple(lines_cells[idx]))
             raw_boxes.append(line_boxes[idx])
             idx += 1
-        at_top, at_bottom = start == 0, idx == n_lines
-        peeled_rows, peeled_boxes = _peel_edge_chrome(
-            tbl_rows, raw_boxes, at_top=at_top, at_bottom=at_bottom
+        peeled_rows, peeled_boxes, at_top, at_bottom = _peel_edge_chrome(
+            tbl_rows, raw_boxes, at_top=(start == 0), at_bottom=(idx == n_lines)
         )
         if not peeled_rows:
             continue

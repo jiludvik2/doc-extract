@@ -2499,3 +2499,122 @@ def test_pdf_wave4_spread_wide_table_boundaries_dot_leaders_and_mixed_cmap() -> 
     assert detect_broken_text_encoding(garbled, has_unmapped_font=False) is not None
     clean_en = "Consolidated revenue increased 8.7% to £3,995m in FY2025." * 10
     assert detect_broken_text_encoding(clean_en, has_unmapped_font=False) is None
+    ipa_clean = (
+        "Corporate overview (pronounced /\u02cc\u026ant\u0259\u02c8n\u00e6\u0283\u0259n\u0259l/) "
+        "covering regional offices for Mallam A\u0253ubakar Ma\u0257aki and Nana \u0254heneba K\u025bn\u025b."
+    )
+    assert detect_broken_text_encoding(ipa_clean, has_unmapped_font=False) is None
+
+    edge_tbl_p1 = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 50 740 Tm (Director) Tj 1 0 0 1 170 740 Tm (Role) Tj 1 0 0 1 290 740 Tm (Committee) Tj 1 0 0 1 410 740 Tm (Meetings) Tj "
+        b"1 0 0 1 50 722 Tm (Bob Jones) Tj 1 0 0 1 170 722 Tm (Executive) Tj 1 0 0 1 290 722 Tm (Board) Tj 1 0 0 1 410 722 Tm (8) Tj "
+        b"1 0 0 1 50 704 Tm (Jane Doe) Tj 1 0 0 1 170 704 Tm (Non-Executive) Tj 1 0 0 1 290 704 Tm (Audit) Tj 1 0 0 1 410 704 Tm (6) Tj "
+        b"ET"
+    )
+    edge_tbl_p2 = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 50 760 Tm (Department) Tj 1 0 0 1 220 760 Tm (Headcount) Tj "
+        b"1 0 0 1 50 742 Tm (Engineering) Tj 1 0 0 1 220 742 Tm (142) Tj "
+        b"ET"
+    )
+    edge_tbl_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 6 0 R>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 7 0 R>>",
+            _font_obj(),
+            _stream_obj(edge_tbl_p1),
+            _stream_obj(edge_tbl_p2),
+        ]
+    )
+    edge_res = extract_pdf(edge_tbl_pdf)
+    assert isinstance(edge_res, PdfDocument)
+    assert len(edge_res.tables) == 2
+    assert edge_res.tables[0].rows[-1] == ("Jane Doe", "Non-Executive", "Audit", "6")
+    assert edge_res.tables[1].rows == (
+        ("Department", "Headcount"),
+        ("Engineering", "142"),
+    )
+
+    cont_p1 = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 50 760 Tm (Metric) Tj 1 0 0 1 220 760 Tm (Count) Tj "
+        b"1 0 0 1 50 742 Tm (Regions) Tj 1 0 0 1 220 742 Tm (5) Tj "
+        b"ET"
+    )
+    cont_p2 = (
+        b"BT /F1 9 Tf 1 0 0 1 50 760 Tm (Countries) Tj 1 0 0 1 220 760 Tm (8) Tj ET"
+    )
+    cont_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 6 0 R>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 7 0 R>>",
+                _font_obj(),
+                _stream_obj(cont_p1),
+                _stream_obj(cont_p2),
+            ]
+        )
+    )
+    assert isinstance(cont_res, PdfDocument)
+    assert len(cont_res.tables) == 1
+    assert cont_res.tables[0].rows[-1] == ("Countries", "8")
+
+    a4_land = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 40 520 Tm (Entity Name) Tj 1 0 0 1 220 520 Tm (Class) Tj 1 0 0 1 320 520 Tm (Held) Tj 1 0 0 1 450 520 Tm (Registered Office) Tj "
+        b"1 0 0 1 40 502 Tm (Alpha Ltd) Tj 1 0 0 1 220 502 Tm (OS) Tj 1 0 0 1 320 502 Tm (100%) Tj 1 0 0 1 450 502 Tm (London EC2N) Tj "
+        b"1 0 0 1 40 484 Tm (Beta Ltd) Tj 1 0 0 1 220 484 Tm (OS) Tj 1 0 0 1 320 484 Tm (100%) Tj 1 0 0 1 450 484 Tm (Manchester M1) Tj "
+        b"1 0 0 1 40 466 Tm (Gamma Ltd) Tj 1 0 0 1 220 466 Tm (OS) Tj 1 0 0 1 320 466 Tm (100%) Tj 1 0 0 1 450 466 Tm (Bristol BS1) Tj "
+        b"1 0 0 1 40 448 Tm (Delta Ltd) Tj 1 0 0 1 220 448 Tm (OS) Tj 1 0 0 1 320 448 Tm (100%) Tj 1 0 0 1 450 448 Tm (Leeds LS1) Tj "
+        b"1 0 0 1 40 430 Tm (Epsilon Ltd) Tj 1 0 0 1 220 430 Tm (OS) Tj 1 0 0 1 320 430 Tm (100%) Tj 1 0 0 1 450 430 Tm (Edinburgh EH1) Tj "
+        b"ET"
+    )
+    a4_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 842 595]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(a4_land),
+            ]
+        )
+    )
+    assert isinstance(a4_res, PdfDocument)
+    assert len(a4_res.tables) == 1
+    assert a4_res.tables[0].rows[0] == (
+        "Entity Name",
+        "Class",
+        "Held",
+        "Registered Office",
+    )
+
+    ifrs_wrap = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 330 756 Tm (31 December) Tj "
+        b"1 0 0 1 280 740 Tm (Note) Tj 1 0 0 1 340 740 Tm (2025) Tj 1 0 0 1 410 740 Tm (2024) Tj "
+        b"1 0 0 1 50 722 Tm (Operating profit) Tj 1 0 0 1 280 722 Tm (2) Tj 1 0 0 1 340 722 Tm (500.0) Tj 1 0 0 1 410 722 Tm (480.0) Tj "
+        b"1 0 0 1 50 704 Tm (Total comprehensive income attributable to owners of) Tj "
+        b"1 0 0 1 50 692 Tm (the parent) Tj 1 0 0 1 280 692 Tm (3) Tj 1 0 0 1 340 692 Tm (612.4) Tj 1 0 0 1 410 692 Tm (580.1) Tj "
+        b"ET"
+    )
+    ifrs_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(ifrs_wrap),
+            ]
+        )
+    )
+    assert isinstance(ifrs_res, PdfDocument)
+    assert len(ifrs_res.tables) == 1
+    assert any("31 December" in " ".join(r) for r in ifrs_res.tables[0].rows[:2])
+    assert any("612.4" in r and "580.1" in r for r in ifrs_res.tables[0].rows)

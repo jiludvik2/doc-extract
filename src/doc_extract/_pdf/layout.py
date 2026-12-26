@@ -266,6 +266,35 @@ def _has_numeric_heavy_side(left: list[str], right: list[str]) -> bool:
     return False
 
 
+def _side_has_aligned_columns(side_rows: list[list[TextFrag]]) -> bool:
+    multi_x0: Counter[int] = Counter()
+    multi_x1: Counter[int] = Counter()
+    multi_n = 0
+    short_col_rows = 0
+    for row in side_rows:
+        spans: list[tuple[str, float, float]] = []
+        for f in row:
+            if f.sub_frags:
+                spans.extend(f.sub_frags)
+            else:
+                spans.append((f.text, f.x0, f.x1))
+        if spans:
+            lead = spans[0][0].strip()
+            if lead in _BULLET_MARKERS or _LIST_CLAUSE_RE.match(lead):
+                spans = spans[1:]
+        if len(spans) >= 2:
+            multi_n += 1
+            multi_x0[round(spans[1][1] / 3.0)] += 1
+            multi_x1[round(spans[1][2] / 3.0)] += 1
+            if any(len(t.split()) <= 2 for t, _, _ in spans):
+                short_col_rows += 1
+    if multi_n < 4 or multi_n * 5 < len(side_rows) * 2 or short_col_rows * 2 < multi_n:
+        return False
+    best_x0 = multi_x0.most_common(1)[0][1]
+    best_x1 = multi_x1.most_common(1)[0][1]
+    return max(best_x0, best_x1) >= 4 and max(best_x0, best_x1) * 5 >= multi_n * 2
+
+
 def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
     lf_rows = [lr for r in band if (lr := [f for f in r if (f.x0 + f.x1) * 0.5 <= mid])]
     rf_rows = [rr for r in band if (rr := [f for f in r if (f.x0 + f.x1) * 0.5 > mid])]
@@ -274,6 +303,8 @@ def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
     lfc = sorted(len(lr) for lr in lf_rows)
     rfc = sorted(len(rr) for rr in rf_rows)
     if lfc[len(lfc) // 2] > 2 or rfc[len(rfc) // 2] > 2:
+        return False
+    if _side_has_aligned_columns(lf_rows) or _side_has_aligned_columns(rf_rows):
         return False
     left = [" ".join(f.text for f in lr) for lr in lf_rows]
     right = [" ".join(f.text for f in rr) for rr in rf_rows]
@@ -289,6 +320,151 @@ def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
     lwc = sorted(len(t.split()) for t in left)
     rwc = sorted(len(t.split()) for t in right)
     return lwc[len(lwc) // 2] >= 5 and rwc[len(rwc) // 2] >= 5
+
+
+def _is_alpha_text(text: str) -> bool:
+    s = text.strip()
+    if not s or _is_numeric_or_unit_cell(s):
+        return False
+    return sum(1 for c in s if c.isalpha()) >= 3
+
+
+def _widest_center_gap(
+    frags: list[TextFrag], lo_x: float, hi_x: float
+) -> tuple[float, float] | None:
+    if not frags:
+        return None
+    ivs = sorted((f.x0, f.x1) for f in frags)
+    hi = ivs[0][1]
+    best: tuple[float, float] | None = None
+    for x0, x1 in ivs[1:]:
+        if x0 > hi:
+            mid = (hi + x0) * 0.5
+            gap = x0 - hi
+            if lo_x <= mid <= hi_x and (best is None or gap > best[0]):
+                best = (gap, mid)
+        if x1 > hi:
+            hi = x1
+    return best
+
+
+def _merge_collinear_hlines(
+    hlines: tuple[tuple[float, float, float], ...],
+) -> list[tuple[float, float, float]]:
+    if not hlines:
+        return []
+    ordered = sorted(hlines, key=lambda s: (s[0], s[1]))
+    groups: list[list[tuple[float, float, float]]] = [[ordered[0]]]
+    for seg in ordered[1:]:
+        if abs(seg[0] - groups[-1][0][0]) <= 2.5:
+            groups[-1].append(seg)
+        else:
+            groups.append([seg])
+    merged: list[tuple[float, float, float]] = []
+    for grp in groups:
+        avg_y = sum(s[0] for s in grp) / len(grp)
+        ivs = sorted((s[1], s[2]) for s in grp)
+        lo, hi = ivs[0]
+        for a, b in ivs[1:]:
+            if a <= hi + 4.0:
+                hi = max(hi, b)
+            else:
+                merged.append((avg_y, lo, hi))
+                lo, hi = a, b
+        merged.append((avg_y, lo, hi))
+    return merged
+
+
+def _right_half_is_independent_page(
+    left_rows: list[list[TextFrag]],
+    right_rows: list[list[TextFrag]],
+    *,
+    page_width: float,
+) -> bool:
+    left_ys = sorted((r[0].y0 + r[0].y1) * 0.5 for r in left_rows)
+    unmatched_y = 0
+    for r in right_rows:
+        ry = (r[0].y0 + r[0].y1) * 0.5
+        lo = bisect.bisect_left(left_ys, ry - 3.0)
+        hi = bisect.bisect_right(left_ys, ry + 3.0)
+        if lo == hi:
+            unmatched_y += 1
+    if page_width < 1000.0:
+        return unmatched_y >= 4
+    right_multi = sum(1 for r in right_rows if len(r) >= 2)
+    right_prose = sum(
+        1 for r in right_rows if len(" ".join(f.text for f in r).split()) >= 7
+    )
+    return right_multi >= 4 or right_prose >= 4 or unmatched_y >= 4
+
+
+def detect_two_page_fold(
+    rows: list[list[TextFrag]],
+    *,
+    page_x0: float,
+    page_width: float,
+    page_height: float,
+    hlines: tuple[tuple[float, float, float], ...] = (),
+) -> float | None:
+    """Return central fold X coordinate when a wide landscape sheet is a 2-page spread."""
+    if (
+        len(rows) < 6
+        or page_width < 720.0
+        or page_height <= 0.0
+        or page_width <= page_height * 1.25
+    ):
+        return None
+    all_frags = [f for r in rows for f in r]
+    if len(all_frags) < 20:
+        return None
+    lo_x = page_x0 + 0.45 * page_width
+    hi_x = page_x0 + 0.55 * page_width
+    full_best = _widest_center_gap(all_frags, lo_x, hi_x)
+    fold_mid: float | None = None
+    if full_best is not None and full_best[0] >= 36.0:
+        fold_mid = full_best[1]
+    else:
+        min_y = min(f.y0 for f in all_frags)
+        max_y = max(f.y1 for f in all_frags)
+        y_span = max_y - min_y
+        if y_span > 100.0:
+            body = [
+                f
+                for f in all_frags
+                if min_y + 0.06 * y_span <= f.y0 and f.y1 <= max_y - 0.06 * y_span
+            ]
+            body_best = _widest_center_gap(
+                body, page_x0 + 0.47 * page_width, page_x0 + 0.53 * page_width
+            )
+            if (
+                body_best is not None
+                and body_best[0] >= 14.0
+                and sum(1 for f in all_frags if f.x0 < body_best[1] < f.x1) <= 1
+            ):
+                fold_mid = body_best[1]
+    merged_h = _merge_collinear_hlines(hlines) if fold_mid is not None else []
+    if (
+        fold_mid is None
+        or sum(
+            1 for _, x0, x1 in merged_h if x0 < fold_mid - 10.0 and x1 > fold_mid + 10.0
+        )
+        >= 2
+    ):
+        return None
+    left_rows = [
+        lr for r in rows if (lr := [f for f in r if (f.x0 + f.x1) * 0.5 <= fold_mid])
+    ]
+    right_rows = [
+        rr for r in rows if (rr := [f for f in r if (f.x0 + f.x1) * 0.5 > fold_mid])
+    ]
+    if len(left_rows) < 6 or len(right_rows) < 6:
+        return None
+    right_alpha = sum(1 for r in right_rows if _is_alpha_text(r[0].text))
+    if right_alpha < 5 or not _right_half_is_independent_page(
+        left_rows, right_rows, page_width=page_width
+    ):
+        return None
+    return fold_mid
 
 
 def _is_gutter_barrier(row: list[TextFrag], mid: float) -> bool:

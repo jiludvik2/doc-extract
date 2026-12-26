@@ -1086,3 +1086,10 @@ def test_html_microscope_rowspan_sup_and_pua_cleanup() -> None:
     assert "\u2022 code" in edge.markdown
     assert "\ue003" not in edge.markdown
     assert "\x02" not in edge.markdown
+
+    pct_sup = extract_html(
+        b"<!doctype html><html><body><p>Up 7%<sup>2</sup> vs prior.</p></body></html>"
+    )
+    assert isinstance(pct_sup, HtmlDocument)
+    assert "Up 7% 2 vs prior." in pct_sup.plain_reading_order
+    assert "7%2" not in pct_sup.plain_reading_order

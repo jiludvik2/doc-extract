@@ -45,10 +45,22 @@ def is_numeric_cell(text: str) -> bool:
     return bool(stripped and _NUMERIC_CELL_RE.match(stripped))
 
 
-def expand_row_sub_frags(row: list[TextFrag]) -> list[TextFrag]:
+_DOT_LEADER_RE: Final = re.compile(r"^[.\u2024\s]+$")
+_SECTION_HEADING_RE: Final = re.compile(r"^(?:\d+(?:\.\d+)*\.\s+[A-Z]|[a-z]\)\s+[A-Z])")
+
+
+def _strip_dot_leaders(frags: list[TextFrag]) -> list[TextFrag]:
+    if sum(1 for f in frags if _DOT_LEADER_RE.match(f.text)) < 2:
+        return frags
+    return [f for f in frags if not _DOT_LEADER_RE.match(f.text)]
+
+
+def expand_row_sub_frags(
+    row: list[TextFrag], *, strip_leaders: bool = False
+) -> list[TextFrag]:
     """Expand any TextFrag carrying finer sub-fragment spans into individual tokens."""
     if not any(len(f.sub_frags) >= 2 for f in row):
-        return row
+        return _strip_dot_leaders(row) if strip_leaders else row
     out: list[TextFrag] = []
     for frag in row:
         if len(frag.sub_frags) < 2:
@@ -57,7 +69,7 @@ def expand_row_sub_frags(row: list[TextFrag]) -> list[TextFrag]:
         for txt, sx0, sx1 in frag.sub_frags:
             if txt:
                 out.append(TextFrag(txt, sx0, frag.y0, sx1, frag.y1))
-    return out
+    return _strip_dot_leaders(out) if strip_leaders else out
 
 
 def _row_mid_y(row: list[TextFrag]) -> float:
@@ -140,7 +152,15 @@ def _is_dual_table_band(band: list[list[TextFrag]], mid: float) -> bool:
         for r in right
         if sum(1 for f in expand_row_sub_frags(r) if is_numeric_cell(f.text)) >= 2
     )
-    return left_num >= 2 and right_num >= 2
+    if left_num < 2 or right_num < 2:
+        return False
+    right_labeled_num = sum(
+        1
+        for r in right
+        if _is_alpha_label_frag(r[0].text)
+        and sum(1 for f in expand_row_sub_frags(r) if is_numeric_cell(f.text)) >= 1
+    )
+    return right_labeled_num >= 3 and right_labeled_num * 2 >= right_num
 
 
 def _is_sidebar_table_band(band: list[list[TextFrag]], mid: float) -> bool:
@@ -823,7 +843,9 @@ def _map_header_or_row(
         slots = [""] * len(tracks)
         slots[col] = f.text
         return slots
-    return _map_row_to_tracks(expand_row_sub_frags(row), tracks, bounds)
+    return _map_row_to_tracks(
+        expand_row_sub_frags(row, strip_leaders=True), tracks, bounds
+    )
 
 
 def _trim_empty_cols(grid_rows: list[list[str]]) -> list[list[str]]:
@@ -970,12 +992,33 @@ _CAPTION_SUBTITLE_RE: Final = re.compile(
 )
 
 
+def _is_prose_sentence_row(row: list[TextFrag]) -> bool:
+    if len(row) != 1:
+        return False
+    frag = row[0]
+    if frag.x1 - frag.x0 < 280.0:
+        return False
+    txt = frag.text.strip()
+    words = txt.split()
+    if len(words) < 7 or (len(words) < 9 and not txt.endswith(".")):
+        return False
+    if _CONTINUATION_END_RE.search(txt) and len(words) < 11:
+        return False
+    exp = expand_row_sub_frags(row, strip_leaders=True)
+    if any(is_numeric_cell(f.text) for f in exp):
+        return False
+    alpha_words = sum(1 for w in words if any(c.isalpha() for c in w))
+    return alpha_words >= 6 and (len(exp) <= 4 or alpha_words * 10 >= len(words) * 7)
+
+
 def _is_valid_single_frag_header(
     row: list[TextFrag], joined: str, grid_lo: float, tracks: list[tuple[float, float]]
 ) -> bool:
+    rx0, _, rx1, _ = _row_bounds(row)
+    if rx0 <= grid_lo + 15.0 and _SECTION_HEADING_RE.match(joined):
+        return False
     if len(row) != 1 or row[0].sub_frags:
         return True
-    rx0, _, rx1, _ = _row_bounds(row)
     if rx0 <= grid_lo + 15.0 and rx1 > tracks[0][1] + 5.0:
         return False
     words = joined.split()
@@ -993,7 +1036,7 @@ def _is_header_candidate_row(
     *,
     next_y1: float,
 ) -> bool:
-    if not row:
+    if not row or _is_prose_sentence_row(row):
         return False
     rx0, ry0, rx1, _ = _row_bounds(row)
     if not (-4.0 <= ry0 - next_y1 <= 14.0):
@@ -1039,7 +1082,9 @@ def _reconstruct_unboxed_run(
     *,
     floor_idx: int = 0,
 ) -> tuple[int, list[list[str]], list[Box | None]] | None:
-    expanded = [expand_row_sub_frags(r) for r in rows[run_start:run_end]]
+    expanded = [
+        expand_row_sub_frags(r, strip_leaders=True) for r in rows[run_start:run_end]
+    ]
     body_rows = [er for er in expanded if _is_body_table_row(er)]
     colon_rows = sum(1 for er in expanded if er and er[0].text.rstrip().endswith(":"))
     if (
@@ -1060,7 +1105,10 @@ def _reconstruct_unboxed_run(
     full_slice = rows[hdr_start:run_end]
     grid_rows = [
         _map_header_or_row(
-            r, tracks, bounds, is_header=(hdr_start + offset < run_start)
+            r,
+            tracks,
+            bounds,
+            is_header=(hdr_start + offset < run_start),
         )
         for offset, r in enumerate(full_slice)
     ]
@@ -1131,7 +1179,7 @@ def _subsection_bridges_to_data(
     nxt = idx + 1
     n = len(rows)
     for _ in range(2):
-        if nxt >= n or nxt in consumed:
+        if nxt >= n or nxt in consumed or _is_prose_sentence_row(rows[nxt]):
             return False
         if _row_bounds(rows[nxt - 1])[1] - _row_bounds(rows[nxt])[3] > 16.0:
             return False
@@ -1152,7 +1200,11 @@ def _scan_table_run_end(
         prev_y0 = _row_bounds(rows[idx - 1])[1]
         cur_y1 = _row_bounds(rows[idx])[3]
         gap = prev_y0 - cur_y1
-        if gap > 28.0 or (idx - start >= 4 and _is_subtable_header_break(rows[idx])):
+        if (
+            gap > 28.0
+            or _is_prose_sentence_row(rows[idx])
+            or (idx - start >= 4 and _is_subtable_header_break(rows[idx]))
+        ):
             break
         if len(expand_row_sub_frags(rows[idx])) >= 2:
             idx += 1
@@ -1204,7 +1256,8 @@ def _reconstruct_segment_tables(
             continue
         row = rows[idx]
         if (
-            (len(row) < 2 and len(expand_row_sub_frags(row)) < 3)
+            _is_prose_sentence_row(row)
+            or (len(row) < 2 and len(expand_row_sub_frags(row)) < 3)
             or _CAPTION_SUBTITLE_RE.match(" ".join(f.text for f in row).strip())
             or (row and row[0].text.rstrip().endswith(":"))
         ):

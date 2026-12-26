@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import posixpath
 import zipfile
 from dataclasses import dataclass, field
@@ -552,9 +553,12 @@ def _read_xfrm_pair(
     if raw_a is None or raw_b is None:
         return None
     try:
-        return float(raw_a), float(raw_b)
+        va, vb = float(raw_a), float(raw_b)
     except ValueError:
         return None
+    if not (math.isfinite(va) and math.isfinite(vb)):
+        return None
+    return va, vb
 
 
 def _compose_group_xfrm(parent: _Xfrm, grp_el: etree._Element) -> _Xfrm:
@@ -579,12 +583,13 @@ def _compose_group_xfrm(parent: _Xfrm, grp_el: etree._Element) -> _Xfrm:
         else 1.0
     )
     px, py, psx, psy = parent
-    return (
+    composed: _Xfrm = (
         px + psx * (off[0] - ch_off[0] * rx),
         py + psy * (off[1] - ch_off[1] * ry),
         psx * rx,
         psy * ry,
     )
+    return composed if all(math.isfinite(v) for v in composed) else parent
 
 
 def _shape_visual_key(
@@ -604,15 +609,18 @@ def _shape_visual_key(
     off = _read_xfrm_pair(xfrm_el, "off", "x", "y") if xfrm_el is not None else None
     if off is not None:
         px, py, psx, psy = xfrm
-        gx = round(px + psx * off[0])
-        gy = round(py + psy * off[1])
-        if gy >= int(slide_cy * 0.85):
-            return (2, gy // _Y_BAND_EMU, gx, xml_index, True)
-        if gy < int(slide_cy * 0.14):
-            return (0, gy // _Y_BAND_EMU, gx, xml_index, True)
-        if group_idx is not None:
-            return (1, group_idx, gy // _Y_BAND_EMU, gx, True)
-        return (1, xml_index, 0, 0, True)
+        fx = px + psx * off[0]
+        fy = py + psy * off[1]
+        if math.isfinite(fx) and math.isfinite(fy):
+            gx = round(fx)
+            gy = round(fy)
+            if gy >= (slide_cy * 85) // 100:
+                return (2, gy // _Y_BAND_EMU, gx, xml_index, True)
+            if gy < (slide_cy * 14) // 100:
+                return (0, gy // _Y_BAND_EMU, gx, xml_index, True)
+            if group_idx is not None:
+                return (1, group_idx, gy // _Y_BAND_EMU, gx, True)
+            return (1, xml_index, 0, 0, True)
     ph_type = ""
     for el in sp_el.iter():
         if _split_tag(el.tag)[1] == "ph":
@@ -1139,7 +1147,7 @@ def _parse_slide_cy(pres_root: etree._Element) -> int:
             cy_val = int(cy_raw)
         except ValueError:
             return _SLIDE_CY_DEFAULT
-        if cy_val > 0:
+        if 1 <= cy_val <= 100_000_000:
             return cy_val
     return _SLIDE_CY_DEFAULT
 

@@ -539,6 +539,8 @@ def test_docx_wave_c_numbering_ptab_defs_and_hf_dedup() -> None:
         '<w:p><w:pPr><w:pStyle w:val="Heading5"/></w:pPr><w:r><w:t>Subject to sub-clause (a), options apply;</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:pStyle w:val="Heading6"/></w:pPr><w:r><w:t>the holder qualifies or</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Eligibility</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/><w:numPr><w:ilvl w:val="1"/></w:numPr></w:pPr><w:r><w:t>Inherited numId sub-item</w:t></w:r></w:p>'
+        '<w:p><w:pPr><w:numPr><w:ilvl w:val="-2000000000"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Negative ilvl guard</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="2"/></w:numPr></w:pPr><w:r><w:t>Override item</w:t></w:r></w:p>'
         '<w:p><w:pPr><w:ind w:left="3600" w:hanging="2880"/></w:pPr>'
         '<w:r><w:t>"Key Feature of the</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>a key feature under</w:t></w:r></w:p>'
@@ -577,6 +579,8 @@ def test_docx_wave_c_numbering_ptab_defs_and_hf_dedup() -> None:
     assert "1.1 Subject to sub-clause (a), options apply;" in pl
     assert "(a) the holder qualifies or" in pl
     assert "2. Eligibility" in pl
+    assert "2.1 Inherited numId sub-item" in pl
+    assert "Negative ilvl guard" in pl
     assert "10. Override item" in pl
     assert "# 1. Definitions" in md
     assert "##### " not in md and "###### " not in md
@@ -1018,3 +1022,36 @@ def test_pptx_wave_d_visual_reading_order_and_group_transforms() -> None:
     res_4_3 = extract_pptx(deck_4_3)
     assert isinstance(res_4_3, PptxDeck)
     assert res_4_3.slides[0].body_blocks == ("Short Body", "Short Footer")
+
+    deck_nonfinite = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            (
+                "ppt/presentation.xml",
+                b'<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                + f'<p:sldSz cx="9144000" cy="{"9" * 400}"/>'.encode()
+                + b'<p:sldIdLst><p:sldId id="256" r:id="r1"/></p:sldIdLst></p:presentation>',
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                b'<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                b'<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+            ),
+            (
+                "ppt/slides/slide1.xml",
+                b'<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                b'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree>'
+                b"<p:sp><p:spPr><a:xfrm><a:off x='nan' y='100'/></a:xfrm></p:spPr>"
+                b"<p:txBody><a:p><a:r><a:t>NaN Shape</a:t></a:r></a:p></p:txBody></p:sp>"
+                b"<p:sp><p:spPr><a:xfrm><a:off x='inf' y='200'/></a:xfrm></p:spPr>"
+                b"<p:txBody><a:p><a:r><a:t>Inf Shape</a:t></a:r></a:p></p:txBody></p:sp>"
+                b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='1000000'/></a:xfrm></p:spPr>"
+                b"<p:txBody><a:p><a:r><a:t>Valid Shape</a:t></a:r></a:p></p:txBody></p:sp>"
+                b"</p:spTree></p:cSld></p:sld>",
+            ),
+        ]
+    )
+    res_nf = extract_pptx(deck_nonfinite)
+    assert isinstance(res_nf, PptxDeck)
+    assert res_nf.slides[0].body_blocks == ("NaN Shape", "Inf Shape", "Valid Shape")

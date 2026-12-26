@@ -910,3 +910,29 @@ def test_html_wave_b_katex_article_precision_and_aria_hidden_chrome() -> None:
     assert "Market Report" in res_mh.primary_article
     assert "Mar 26, 2021" in res_mh.primary_article
     assert "Shares rose 14.40%" in res_mh.primary_article
+
+    multi_art_in_main = (
+        b"<html><body><main>"
+        b"<article><h2>v2.0 Release</h2><p>"
+        + (b"Release two point zero summary notes. " * 12)
+        + b"</p></article>"
+        b"<article><h2>v1.9 Release</h2><p>"
+        + (b"Release one point nine summary notes. " * 10)
+        + b"</p></article>"
+        b"</main></body></html>"
+    )
+    res_ma = extract_html(multi_art_in_main, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_ma, HtmlDocument)
+    assert "v2.0 Release" in res_ma.primary_article
+    assert "v1.9 Release" in res_ma.primary_article
+    assert "v1.9 Release" in (res_ma.primary_article_markdown or "")
+
+    prefixed_xhtml = (
+        b'<html xmlns:xhtml="http://www.w3.org/1999/xhtml"><body>'
+        b"<div><xhtml:table><xhtml:tr><xhtml:td>Cell1</xhtml:td>"
+        b"<xhtml:td>Cell2</xhtml:td></xhtml:tr></xhtml:table></div>"
+        b"</body></html>"
+    )
+    res_px = extract_html(prefixed_xhtml, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_px, HtmlDocument)
+    assert "| Cell1 | Cell2 |" in (res_px.markdown or "")

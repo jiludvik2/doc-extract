@@ -918,6 +918,11 @@ def _select_primary_article_root(
             if (
                 lengths[art] >= 300
                 and lengths[art] * 2 >= lengths[top]
+                and not any(
+                    el is not art
+                    and (lengths[el] >= 100 or lengths[el] * 10 >= lengths[art])
+                    for el in inner_articles
+                )
                 and (
                     any(
                         isinstance(d.tag, str) and _local_tag(d.tag) == "h1"
@@ -1030,10 +1035,7 @@ def _compute_md_block_nodes(
     block_nodes: set[lxml_html.HtmlElement] = set()
     for el in root.iter():
         tag = el.tag
-        if not isinstance(tag, str):
-            continue
-        local = tag.rsplit("}", 1)[-1].lower() if "}" in tag else tag.lower()
-        if local in _ALL_MD_BLOCK_TAGS:
+        if isinstance(tag, str) and _local_tag(tag) in _ALL_MD_BLOCK_TAGS:
             _mark_ancestors(el, block_nodes)
     if scan.cont_map:
         _mark_cont_block_nodes(root, scan, block_nodes)

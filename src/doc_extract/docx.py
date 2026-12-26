@@ -739,7 +739,12 @@ def _parse_num_pr(num_pr: etree._Element) -> tuple[str | None, int | None]:
             val = (_get_w_attr(sub, "val") or "").strip()
             num_id = val if val else None
         elif s_local == "ilvl":
-            ilvl = _parse_int_attr(sub, "val")
+            parsed_ilvl = _parse_int_attr(sub, "val")
+            ilvl = (
+                parsed_ilvl
+                if parsed_ilvl is not None and 0 <= parsed_ilvl <= 8
+                else None
+            )
     return num_id, ilvl
 
 
@@ -755,7 +760,7 @@ def _parse_lvl_def(lvl_el: etree._Element) -> _LevelDef:
         if c_local == "numFmt":
             num_fmt = (_get_w_attr(child, "val") or "decimal").strip()
         elif c_local == "lvlText":
-            lvl_text = _get_w_attr(child, "val") or ""
+            lvl_text = (_get_w_attr(child, "val") or "")[:64]
         elif c_local == "start":
             parsed = _parse_int_attr(child, "val", 1)
             start = max(parsed, 0) if parsed is not None else 1
@@ -817,7 +822,7 @@ def _parse_abstract_num_levels(el: etree._Element) -> dict[int, _LevelDef]:
     for sub in el:
         if _split_tag(sub.tag)[1] == "lvl":
             idx = _parse_int_attr(sub, "ilvl", 0)
-            if idx is not None:
+            if idx is not None and 0 <= idx <= 8:
                 lvls[idx] = _parse_lvl_def(sub)
     return lvls
 
@@ -843,7 +848,7 @@ def _parse_num_def(el: etree._Element) -> _NumDef:
             aid = (_get_w_attr(sub, "val") or "").strip()
         elif sub_local == "lvlOverride":
             idx = _parse_int_attr(sub, "ilvl", 0)
-            if idx is not None:
+            if idx is not None and 0 <= idx <= 8:
                 overrides[idx] = _parse_num_override(sub)
     return _NumDef(aid, overrides)
 
@@ -931,7 +936,7 @@ def _advance_counter(
         val = start_val if cur is None else cur + 1
     nstate.initialized_nums.add(init_key)
     nstate.counters[key] = val
-    for deep in range(ilvl + 1, 9):
+    for deep in range(max(ilvl, 0) + 1, 9):
         deep_def, _ = _resolve_level_def(num_id, deep, nstate)
         if deep_def is not None and deep_def.lvl_restart == 0:
             continue
@@ -983,7 +988,7 @@ def _extract_paragraph_meta(
     raw_text: str,
     numbering: _NumberingState | None,
 ) -> tuple[int | None, bool, str | None, bool]:
-    style_id, d_num_id, d_ilvl, d_ol, has_num_pr, is_hanging_def = _read_p_props(p_el)
+    style_id, d_num_id, d_ilvl, d_ol, _, is_hanging_def = _read_p_props(p_el)
     s_num_id, s_ilvl, s_ol = (
         _resolve_style_chain(style_id, numbering.styles)
         if numbering is not None
@@ -998,7 +1003,7 @@ def _extract_paragraph_meta(
         if eff_ol is not None and 0 <= eff_ol <= 5:
             heading_level = eff_ol + 1
 
-    eff_num_id = d_num_id if has_num_pr else s_num_id
+    eff_num_id = d_num_id if d_num_id is not None else s_num_id
     eff_ilvl = d_ilvl if d_ilvl is not None else (s_ilvl if s_ilvl is not None else 0)
     if heading_level is not None and heading_level >= 5:
         stripped = raw_text.strip()

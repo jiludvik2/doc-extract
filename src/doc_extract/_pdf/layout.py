@@ -291,11 +291,23 @@ def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
     return lwc[len(lwc) // 2] >= 5 and rwc[len(rwc) // 2] >= 5
 
 
+def _is_gutter_barrier(row: list[TextFrag], mid: float) -> bool:
+    if any(f.x0 < mid < f.x1 for f in row):
+        return True
+    if len(row) < 4:
+        return False
+    has_l = any((f.x0 + f.x1) * 0.5 <= mid for f in row)
+    has_r = any((f.x0 + f.x1) * 0.5 > mid for f in row)
+    if not (has_l and has_r):
+        return False
+    return sum(1 for f in row if _is_numeric_or_unit_cell(f.text)) >= 3
+
+
 def _score_gutter_bands(rows: list[list[TextFrag]], mid: float) -> int:
     band: list[list[TextFrag]] = []
     score = 0
     for row in rows:
-        if any(f.x0 < mid < f.x1 for f in row):
+        if _is_gutter_barrier(row, mid):
             if band and _is_gutter_band(band, mid):
                 score += len(band)
             band.clear()
@@ -329,7 +341,7 @@ def _partition_gutter_bands(
         band.clear()
 
     for row in rows:
-        if any(f.x0 < mid < f.x1 for f in row):
+        if _is_gutter_barrier(row, mid):
             _flush()
             out.append(row)
         else:

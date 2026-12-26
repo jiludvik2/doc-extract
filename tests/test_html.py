@@ -1070,3 +1070,19 @@ def test_html_microscope_rowspan_sup_and_pua_cleanup() -> None:
     assert "\u2022 Clean item" in doc.plain_reading_order
     assert "\ue003" not in doc.plain_reading_order
     assert "\x02" not in doc.plain_reading_order
+
+    edge = extract_html(
+        (
+            "<!doctype html><html><body>"
+            "<p>Note 2024<sup><!--cmt--><span><a>1</a></span>,</sup></p>"
+            "<pre>\uf0b7 code\ue003\x02</pre>"
+            "</body></html>"
+        ).encode(),
+        options=HtmlOptions(include_markdown=True),
+    )
+    assert isinstance(edge, HtmlDocument)
+    assert "Note 2024 1," in edge.plain_reading_order
+    assert edge.markdown is not None
+    assert "\u2022 code" in edge.markdown
+    assert "\ue003" not in edge.markdown
+    assert "\x02" not in edge.markdown

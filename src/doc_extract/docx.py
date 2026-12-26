@@ -587,18 +587,6 @@ def _is_superscript_run(r_el: etree._Element) -> bool:
     return False
 
 
-def _needs_sup_space(parts: list[str], child: etree._Element, chunk: str) -> bool:
-    ns, local = _split_tag(child.tag)
-    return (
-        ns in _W_NS_SET
-        and local == "r"
-        and bool(parts)
-        and parts[-1][-1:].isdigit()
-        and chunk[:1].isdigit()
-        and _is_superscript_run(child)
-    )
-
-
 def _leaf_w_inline(
     el: etree._Element, local: str, state: _DocxPackageState
 ) -> str | None:
@@ -615,25 +603,46 @@ def _leaf_w_inline(
     return None
 
 
+def _append_inline_chunk(
+    parts: list[str], sup_state: list[bool], chunk: str, *, is_sup: bool
+) -> None:
+    if (
+        is_sup
+        and not sup_state[0]
+        and parts
+        and parts[-1][-1:].isdigit()
+        and chunk[:1].isdigit()
+    ):
+        parts.append(" ")
+    parts.append(chunk)
+    sup_state[0] = is_sup
+
+
 def _collect_inline_text(el: etree._Element, state: _DocxPackageState) -> str:
-    ns, local = _split_tag(el.tag)
-    if ns == _MC_NS and local == "AlternateContent":
-        branch = _select_mc_branch(el)
-        if branch is None:
-            return ""
-        el = branch
-    elif ns in _W_NS_SET:
-        if (leaf := _leaf_w_inline(el, local, state)) is not None:
-            return leaf
-        if local == "tbl":
-            return _render_nested_table_inline(el, state)
     parts: list[str] = []
-    for child in el:
-        if not (chunk := _collect_inline_text(child, state)):
+    sup_state = [False]
+    stack: list[tuple[etree._Element, bool]] = [(el, False)]
+    while stack:
+        cur, in_sup = stack.pop()
+        ns, local = _split_tag(cur.tag)
+        if ns == _MC_NS and local == "AlternateContent":
+            if (branch := _select_mc_branch(cur)) is not None:
+                stack.append((branch, in_sup))
             continue
-        if _needs_sup_space(parts, child, chunk):
-            parts.append(" ")
-        parts.append(chunk)
+        if ns in _W_NS_SET:
+            if local == "r":
+                run_sup = in_sup or _is_superscript_run(cur)
+                stack.extend((ch, run_sup) for ch in reversed(list(cur)))
+                continue
+            if (leaf := _leaf_w_inline(cur, local, state)) is not None:
+                if leaf:
+                    _append_inline_chunk(parts, sup_state, leaf, is_sup=in_sup)
+                continue
+            if local == "tbl":
+                if nested := _render_nested_table_inline(cur, state):
+                    _append_inline_chunk(parts, sup_state, nested, is_sup=False)
+                continue
+        stack.extend((ch, in_sup) for ch in reversed(list(cur)))
     return "".join(parts)
 
 
@@ -676,9 +685,51 @@ def _render_nested_table_inline(
     return "; ".join(row_texts)
 
 
+def _is_vmerge_continuation(tc_el: etree._Element) -> bool:
+    for child in tc_el:
+        ns, local = _split_tag(child.tag)
+        if ns in _W_NS_SET and local == "tcPr":
+            for prop in child:
+                pns, ploc = _split_tag(prop.tag)
+                if pns in _W_NS_SET and ploc == "vMerge":
+                    val = (_get_w_attr(prop, "val") or "").strip().lower()
+                    return val != "restart"
+            return False
+    return False
+
+
+def _has_deleted_p_content(p_el: etree._Element) -> bool:
+    for child in p_el:
+        ns, local = _split_tag(child.tag)
+        if ns not in _W_NS_SET:
+            continue
+        if local in ("del", "moveFrom"):
+            return True
+        if local == "pPr":
+            for prop in child:
+                pns, ploc = _split_tag(prop.tag)
+                if (
+                    pns in _W_NS_SET
+                    and ploc == "rPr"
+                    and any(
+                        _split_tag(sub.tag)[1] == "del"
+                        and _split_tag(sub.tag)[0] in _W_NS_SET
+                        for sub in prop
+                    )
+                ):
+                    return True
+    return False
+
+
 def _format_cell_paragraph(
-    p_el: etree._Element, txt: str, numbering: _NumberingState | None
+    p_el: etree._Element,
+    txt: str,
+    numbering: _NumberingState | None,
+    *,
+    is_vmerge_cont: bool = False,
 ) -> str:
+    if not txt and (is_vmerge_cont or _has_deleted_p_content(p_el)):
+        return ""
     _, is_list_item, label, _ = _extract_paragraph_meta(p_el, txt, numbering)
     if label:
         return f"{label} {txt}" if txt else label
@@ -689,11 +740,14 @@ def _format_cell_paragraph(
 
 def _extract_cell_text(tc_el: etree._Element, state: _DocxPackageState) -> str:
     segments: list[str] = []
+    vmerge_cont = _is_vmerge_continuation(tc_el)
     for child in tc_el:
         ns, local = _split_tag(child.tag)
         if ns in _W_NS_SET and local == "p":
             raw_txt = " ".join(_collect_inline_text(child, state).split())
-            if txt := _format_cell_paragraph(child, raw_txt, state.numbering):
+            if txt := _format_cell_paragraph(
+                child, raw_txt, state.numbering, is_vmerge_cont=vmerge_cont
+            ):
                 segments.append(txt)
         elif ns in _W_NS_SET and local == "tbl":
             nested = _render_nested_table_inline(child, state)

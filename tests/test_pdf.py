@@ -2421,3 +2421,33 @@ def test_pdf_microscope_cropbox_subfrags_table_barrier_footer_and_sup() -> None:
     assert "year 2020 2 on the 3rd meeting date." in doc.plain_reading_order
     assert "20202" not in doc.plain_reading_order
     assert "Annual Report and Accounts 2026" in doc.plain_reading_order
+
+    edge_stream = (
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 60 720 Tm ( (2019) and (2018)) Tj "
+        b"1 0 0 1 60 690 Tm (7) Tj "
+        b"/F1 7.2 Tf 1 0 0 1 65.6 691.8 Tm (2) Tj "
+        b"/F1 10 Tf 1 0 0 1 70 690 Tm (,310) Tj "
+        b"ET"
+    )
+    edge_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/CropBox[10 10 602 782]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(edge_stream),
+        ]
+    )
+    edge_doc = extract_pdf(edge_pdf)
+    assert isinstance(edge_doc, PdfDocument)
+    assert "(2019) and (2018)" in edge_doc.plain_reading_order
+    assert "( 2019)" not in edge_doc.plain_reading_order
+    assert "72,310" in edge_doc.plain_reading_order
+    assert "7 2,310" not in edge_doc.plain_reading_order
+
+    from doc_extract.pdf import _is_running_footer_row
+
+    assert _is_running_footer_row(("Annual Report", "Page 2024")) is True
+    assert _is_running_footer_row(("Annual Report", "14")) is True
+    assert _is_running_footer_row(("Category", "2024")) is False

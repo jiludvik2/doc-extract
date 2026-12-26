@@ -36,7 +36,7 @@ _SUBLIST_START_RE = re.compile(
     r"^(?:[\u2022\u00b7\-\u2013\u25aa\u25e6\u25cb\u25a0\u25a1*\u27a2\u27a4]\s|[a-z]\.\s|o\s|\([ivx0-9a-z]{1,4}\)\s)"
 )
 _NUMERIC_OR_UNIT_RE = re.compile(
-    r"^(?:[-\u2013\u2014]+|[£$€¥₦]?\(?\d[\d,.\s]*\)?%?[A-Za-z]{0,2}|[£$€¥₦][A-Za-z]?|%|Note|n/a)$",
+    r"^(?:[-\u2013\u2014]+%?|[£$€¥₦]?\(?\d[\d,.\s]*\)?%?[A-Za-z]{0,2}|[£$€¥₦][A-Za-z]?|%|Note|n/a)$",
     re.IGNORECASE,
 )
 
@@ -294,13 +294,19 @@ def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
 def _is_gutter_barrier(row: list[TextFrag], mid: float) -> bool:
     if any(f.x0 < mid < f.x1 for f in row):
         return True
-    if len(row) < 4:
+    spans: list[tuple[str, float, float]] = []
+    for f in row:
+        if f.sub_frags:
+            spans.extend(f.sub_frags)
+        else:
+            spans.append((f.text, f.x0, f.x1))
+    if len(spans) < 4:
         return False
-    has_l = any((f.x0 + f.x1) * 0.5 <= mid for f in row)
-    has_r = any((f.x0 + f.x1) * 0.5 > mid for f in row)
+    has_l = any((x0 + x1) * 0.5 <= mid for _, x0, x1 in spans)
+    has_r = any((x0 + x1) * 0.5 > mid for _, x0, x1 in spans)
     if not (has_l and has_r):
         return False
-    return sum(1 for f in row if _is_numeric_or_unit_cell(f.text)) >= 3
+    return sum(1 for t, _, _ in spans if _is_numeric_or_unit_cell(t)) >= 3
 
 
 def _score_gutter_bands(rows: list[list[TextFrag]], mid: float) -> int:

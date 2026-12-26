@@ -545,15 +545,21 @@ def _buf_ends_with_digit(buf: _LineBuf) -> bool:
 
 
 def _first_nonempty_char(node: lxml_html.HtmlElement) -> str:
-    if node.text and (s := node.text.lstrip()):
-        return s[0]
-    for sub in node.iter():
-        if sub is node:
+    stack: list[tuple[bool, lxml_html.HtmlElement]] = [(True, node)]
+    while stack:
+        entering, el = stack.pop()
+        if not entering:
+            if el is not node and el.tail and (s := el.tail.lstrip()):
+                return s[0]
             continue
-        if sub.text and (s := sub.text.lstrip()):
+        if not isinstance(el.tag, str):
+            if el is not node and el.tail and (s := el.tail.lstrip()):
+                return s[0]
+            continue
+        if el.text and (s := el.text.lstrip()):
             return s[0]
-        if sub.tail and (s := sub.tail.lstrip()):
-            return s[0]
+        stack.append((False, el))
+        stack.extend((True, ch) for ch in reversed(list(el)))
     return ""
 
 
@@ -1320,19 +1326,18 @@ def _walk_pre_node(
     while stack:
         entering, el, ctx, is_root = stack.pop()
         if not entering:
-            if not is_root and not ctx.vis.is_hidden:
-                parts.append(el.tail or "")
+            if not is_root:
+                _append_pre_visible(parts, el.tail, ctx)
             continue
         if _local_tag(el.tag) == "#comment":
-            if not is_root and el.tail and not ctx.vis.is_hidden:
-                parts.append(el.tail)
+            if not is_root:
+                _append_pre_visible(parts, el.tail, ctx)
             continue
         if not is_root and _walk_pre_child(el, parts, ctx):
             continue
         _, next_vis = _eval_visibility(_attrs_dict(el), ctx.scan, ctx.vis)
         el_ctx = replace(ctx, vis=next_vis) if next_vis != ctx.vis else ctx
-        if not next_vis.is_hidden:
-            parts.append(el.text or "")
+        _append_pre_visible(parts, el.text, el_ctx)
         stack.append((False, el, ctx, is_root))
         stack.extend((True, ch, el_ctx, False) for ch in reversed(list(el)))
 

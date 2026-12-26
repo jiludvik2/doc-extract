@@ -718,8 +718,9 @@ def _is_pdf_superscript_digit(prev_ch: str, ch: str, ub1: _Box, ub2: _Box) -> bo
     h = ub2[3] - ub2[1]
     return (
         ph > 2.0
-        and 0.3 < h < 0.78 * ph
-        and ub2[1] > ub1[1] + 0.22 * ph
+        and 0.3 < h < 0.66 * ph
+        and ub2[1] > ub1[1] + 0.36 * ph
+        and ub2[3] > ub1[3] + 0.02 * ph
         and -0.2 * ph <= (ub2[0] - ub1[2]) <= 0.8 * ph
     )
 
@@ -791,7 +792,7 @@ def _assemble_char_frags(chars: list[tuple[str, _Box]]) -> list[_TextFrag]:
             prev_b, prev_ch, pending_space = None, "", False
             continue
         if ch.isspace():
-            pending_space = True
+            pending_space = pending_space or (acc.box is not None)
             continue
         if acc.box is not None and prev_b is not None:
             if _char_breaks_frag(prev_b, acc.box, b):
@@ -1095,7 +1096,10 @@ def _extract_unit_qualifiers(context_lines: list[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
-_PAGE_NUM_CELL_RE = re.compile(r"^(?:page\s*)?\d{1,4}$", re.IGNORECASE)
+_PAGE_NUM_CELL_RE = re.compile(
+    r"^(?:page\s+\d{1,4}|(?!19\d{2}$|20\d{2}$)\d{1,4})$",
+    re.IGNORECASE,
+)
 
 
 def _is_running_footer_row(row: tuple[str, ...]) -> bool:

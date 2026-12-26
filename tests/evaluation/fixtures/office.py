@@ -1157,7 +1157,6 @@ def pptx_wave_d_visual_order_groups() -> bytes:
 
 
 def docx_microscope_gridspan_cell_numpr_sup() -> bytes:
-    """Microscope regression: gridBefore/gridSpan/gridAfter, table-cell numPr, sup digits, and PUA."""
     ct = (
         b'<?xml version="1.0" encoding="UTF-8"?>'
         b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'

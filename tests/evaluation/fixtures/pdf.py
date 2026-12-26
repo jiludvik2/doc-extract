@@ -1243,17 +1243,14 @@ def pdf_precutover_short_filter_aliases_and_xml_crypt() -> bytes:
 
 
 def pdf_microscope_cropbox_subfrags_table_barrier_sup() -> bytes:
-    """Microscope regression: CropBox char-assembly sub_frags, 2-col table barrier, footer filter, sup digits."""
     stream = (
         b"BT /F1 10 Tf "
-        # Justified prose lines (must NOT become false tables under CropBox char assembly)
         b"1 0 0 1 60 730 Tm (Subject to the terms of this circular, holders of ordinary shares may elect cash.) Tj "
         b"1 0 0 1 60 714 Tm (The board considered the proposal in year 2020) Tj "
         b"/F1 6 Tf 1 0 0 1 273 718 Tm (2) Tj "
         b"/F1 10 Tf 1 0 0 1 280 714 Tm (on the 3) Tj "
         b"/F1 6 Tf 1 0 0 1 317 718 Tm (rd) Tj "
         b"/F1 10 Tf 1 0 0 1 327 714 Tm (meeting date.) Tj "
-        # Full-width 5-column numeric table (tight gaps + dash-percent cell; protected from 2-col split)
         b"/F1 9 Tf "
         b"1 0 0 1 60 660 Tm (Division) Tj 1 0 0 1 255 660 Tm (2025) Tj 1 0 0 1 320 660 Tm (2024) Tj "
         b"1 0 0 1 385 660 Tm (2023) Tj 1 0 0 1 450 660 Tm (Change) Tj "
@@ -1263,7 +1260,6 @@ def pdf_microscope_cropbox_subfrags_table_barrier_sup() -> bytes:
         b"1 0 0 1 385 628 Tm (21,450) Tj 1 0 0 1 450 628 Tm (-%) Tj "
         b"1 0 0 1 60 612 Tm (Total Group) Tj 1 0 0 1 255 612 Tm (43,460) Tj 1 0 0 1 320 612 Tm (41,140) Tj "
         b"1 0 0 1 385 612 Tm (38,560) Tj 1 0 0 1 450 612 Tm (5.6%) Tj "
-        # 2-column prose below the table (triggers split_prose_column_bands)
         b"/F1 9 Tf "
         b"1 0 0 1 60 540 Tm (Left narrative opens with context) Tj "
         b"1 0 0 1 60 526 Tm (and continues down the left side) Tj "
@@ -1273,7 +1269,6 @@ def pdf_microscope_cropbox_subfrags_table_barrier_sup() -> bytes:
         b"1 0 0 1 320 526 Tm (of preparation across both columns) Tj "
         b"1 0 0 1 320 512 Tm (without slicing the full-width table) Tj "
         b"1 0 0 1 320 498 Tm (that appears directly above it.) Tj "
-        # 1-row running page footer (must NOT be extracted as a PdfTable)
         b"/F1 8 Tf "
         b"1 0 0 1 60 40 Tm (Annual Report and Accounts 2026) Tj "
         b"1 0 0 1 495 40 Tm (Page 14) Tj "

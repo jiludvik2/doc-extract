@@ -515,7 +515,6 @@ def html_precutover_deep_dom_and_base64_prestrip() -> bytes:
 
 
 def html_microscope_rowspan_sup_pua() -> bytes:
-    """Microscope regression: W3C rowspan+colspan grids, numeric sup footnotes, and PUA/C0 cleanup."""
     return (
         b"<!doctype html><html><body>"
         b"<table>"

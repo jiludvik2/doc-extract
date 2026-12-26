@@ -30,6 +30,15 @@ NON_IMAGE_FILTERS = frozenset(
 IMAGE_EXTRA_FILTERS = frozenset(
     {"/DCTDecode", "/JPXDecode", "/JBIG2Decode", "/CCITTFaxDecode"}
 )
+_FILTER_ALIASES: dict[str, str] = {
+    "/Fl": "/FlateDecode",
+    "/AHx": "/ASCIIHexDecode",
+    "/A85": "/ASCII85Decode",
+    "/LZW": "/LZWDecode",
+    "/RL": "/RunLengthDecode",
+    "/DCT": "/DCTDecode",
+    "/CCF": "/CCITTFaxDecode",
+}
 
 PYPDF_READ_ERRORS = (
     pypdf.errors.PyPdfError,
@@ -95,13 +104,15 @@ def budget_error(msg: str, *, detail: str | None = None) -> StreamPreflightError
 
 
 def stream_filters(stream_obj: pypdf.generic.StreamObject) -> list[str]:
-    """Return ordered PDF ``/Filter`` names on a stream object."""
+    """Return ordered canonical PDF ``/Filter`` names on a stream object."""
     flt = resolve_indirect(stream_obj.get("/Filter"))
     if flt is None:
         return []
     if isinstance(flt, pypdf.generic.ArrayObject):
-        return [str(resolve_indirect(item)) for item in flt]
-    return [str(flt)]
+        raw = [str(resolve_indirect(item)) for item in flt]
+    else:
+        raw = [str(flt)]
+    return [_FILTER_ALIASES.get(name, name) for name in raw]
 
 
 def _decode_flate_bounded(
@@ -304,6 +315,22 @@ def decode_stream_bounded(
     )
 
 
+def _is_identity_xml_crypt(
+    obj: pypdf.generic.StreamObject, subtype: str, flts: list[str]
+) -> bool:
+    if subtype != "/XML" or flts != ["/Crypt"]:
+        return False
+    parms = safe_resolve(obj.get("/DecodeParms"))
+    if parms is None:
+        return True
+    if isinstance(parms, pypdf.generic.ArrayObject):
+        parms = safe_resolve(parms[0]) if len(parms) == 1 else None
+    if not isinstance(parms, pypdf.generic.DictionaryObject):
+        return False
+    name = safe_resolve(parms.get("/Name"))
+    return name is None or str(name) == "/Identity"
+
+
 def _validate_single_stream(
     obj: pypdf.generic.StreamObject,
     remaining: int,
@@ -318,6 +345,8 @@ def _validate_single_stream(
         )
     obj_type = str(resolve_indirect(obj.get("/Type")) or "")
     subtype = str(resolve_indirect(obj.get("/Subtype")) or "")
+    if _is_identity_xml_crypt(obj, subtype, flts):
+        flts = []
     is_image_candidate = (
         not force_non_image
         and subtype == "/Image"

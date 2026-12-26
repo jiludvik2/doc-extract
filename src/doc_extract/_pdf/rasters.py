@@ -26,9 +26,18 @@ RasterGapCode: TypeAlias = Literal[
     "suppression_summary", "image_dominated", "inline_raster_omission"
 ]
 
-_MATRIX_DO_RE = re.compile(
-    rb"(?:[-+]?(?:\d+\.?\d*|\.\d+)\s+){6}cm\b|(/[^\s/\[\]()<>]+)\s+Do\b|\bq\b|\bQ\b"
+_OP_SCAN_RE = re.compile(rb"\b(?:cm|q|Q)\b|(/[^\s/\[\]()<>]+)\s+Do\b")
+_CM_NUMS_RE = re.compile(
+    rb"(?:^|[\s\[\]()<>/{}])"
+    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s+"
+    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s+"
+    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s+"
+    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s+"
+    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s+"
+    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s*$"
 )
+_STRIP_SPECIAL_RE = re.compile(rb"[%(<]")
+_LINE_END_RE = re.compile(rb"[\r\n]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -253,12 +262,11 @@ def form_matrix(form_obj: pypdf.generic.StreamObject) -> AffineMatrix:
 
 
 def _skip_literal_string(data: bytes, pos: int, out: bytearray) -> int:
-    out.append(32)
+    start = pos - 1
     depth = 1
     n = len(data)
     while pos < n and depth > 0:
         ch = data[pos]
-        out.append(32)
         if ch == 92:
             pos += 2
             continue
@@ -267,6 +275,7 @@ def _skip_literal_string(data: bytes, pos: int, out: bytearray) -> int:
         elif ch == 41:
             depth -= 1
         pos += 1
+    out.extend(b" " * (pos - start))
     return pos
 
 
@@ -282,28 +291,30 @@ def _skip_angle_bracket(data: bytes, pos: int, out: bytearray) -> int:
 
 def strip_pdf_strings_and_comments(stream_bytes: bytes) -> bytes:
     """Replace literal ``(...)``, hex ``<...>``, and ``%`` comments with spaces."""
-    if (
-        b"%" not in stream_bytes
-        and b"(" not in stream_bytes
-        and b"<" not in stream_bytes
-    ):
+    first = _STRIP_SPECIAL_RE.search(stream_bytes)
+    if first is None:
         return stream_bytes
     out = bytearray()
-    i = 0
+    pos = 0
     n = len(stream_bytes)
-    while i < n:
-        b = stream_bytes[i]
+    m: re.Match[bytes] | None = first
+    while m is not None:
+        idx = m.start()
+        if idx > pos:
+            out.extend(stream_bytes[pos:idx])
+        b = stream_bytes[idx]
         if b == 37:
-            while i < n and stream_bytes[i] not in (10, 13):
-                out.append(32)
-                i += 1
+            eol = _LINE_END_RE.search(stream_bytes, idx + 1)
+            stop = n if eol is None else eol.start()
+            out.extend(b" " * (stop - idx))
+            pos = stop
         elif b == 40:
-            i = _skip_literal_string(stream_bytes, i + 1, out)
-        elif b == 60:
-            i = _skip_angle_bracket(stream_bytes, i, out)
+            pos = _skip_literal_string(stream_bytes, idx + 1, out)
         else:
-            out.append(b)
-            i += 1
+            pos = _skip_angle_bracket(stream_bytes, idx, out)
+        m = _STRIP_SPECIAL_RE.search(stream_bytes, pos)
+    if pos < n:
+        out.extend(stream_bytes[pos:])
     return bytes(out)
 
 
@@ -381,11 +392,11 @@ def scan_stream_for_images(
     ctm0: AffineMatrix = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0),
 ) -> None:
     """Walk PDF graphics state operators to collect CTM-scaled ``/Image`` placements."""
-    if ctx.depth > ctx.budget.max_depth or b"Do" not in stream_bytes:
+    if ctx.depth > ctx.budget.max_depth or not ctx.xobjs or b"Do" not in stream_bytes:
         return
     clean_bytes = strip_pdf_strings_and_comments(stream_bytes)
     stack: list[AffineMatrix] = [ctm0]
-    for m in _MATRIX_DO_RE.finditer(clean_bytes):
+    for m in _OP_SCAN_RE.finditer(clean_bytes):
         tok = m.group(0)
         if tok == b"q":
             stack.append(stack[-1])
@@ -396,8 +407,11 @@ def scan_stream_for_images(
             name = m.group(1).decode("latin-1", errors="ignore")
             _handle_do_operator(name, ctx, stack[-1])
         else:
-            n0, n1, n2, n3, n4, n5 = (float(x) for x in tok.split()[:6])
-            stack[-1] = mul_affine((n0, n1, n2, n3, n4, n5), stack[-1])
+            win = clean_bytes[max(0, m.start() - 160) : m.start()]
+            cm_m = _CM_NUMS_RE.search(win)
+            if cm_m is not None:
+                n0, n1, n2, n3, n4, n5 = (float(cm_m.group(i)) for i in range(1, 7))
+                stack[-1] = mul_affine((n0, n1, n2, n3, n4, n5), stack[-1])
 
 
 def union_rect_area(rects: list[Box]) -> float:

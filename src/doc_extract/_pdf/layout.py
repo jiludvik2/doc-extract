@@ -50,6 +50,7 @@ class TextFrag:
     y0: float
     x1: float
     y1: float
+    sub_frags: tuple[tuple[str, float, float], ...] = ()
 
 
 @dataclass(slots=True)
@@ -205,6 +206,30 @@ def _should_tight_merge(prev: TextFrag, frag: TextFrag) -> bool:
     return gap <= 0.9 and (frag.y0 > prev.y0 + 1.0 or frag_h < prev_h * 0.85)
 
 
+def _merge_sub_frags(
+    prev: TextFrag, frag: TextFrag, *, glue: str
+) -> tuple[tuple[str, float, float], ...]:
+    if glue == "":
+        ps = prev.sub_frags if prev.sub_frags else ((prev.text, prev.x0, prev.x1),)
+        fs = frag.sub_frags if frag.sub_frags else ((frag.text, frag.x0, frag.x1),)
+        last_txt, last_x0, _ = ps[-1]
+        first_txt, _, first_x1 = fs[0]
+        return (*ps[:-1], (f"{last_txt}{first_txt}", last_x0, first_x1), *fs[1:])
+    if not prev.sub_frags and not frag.sub_frags:
+        gap = frag.x0 - prev.x1
+        if gap < 6.0:
+            return ()
+        prev_last = prev.text.rsplit(None, 1)[-1] if prev.text.split() else ""
+        frag_first = frag.text.split(None, 1)[0] if frag.text.split() else ""
+        if gap < 12.0 and not (
+            _is_numeric_or_unit_cell(prev_last) or _is_numeric_or_unit_cell(frag_first)
+        ):
+            return ()
+    ps = prev.sub_frags if prev.sub_frags else ((prev.text, prev.x0, prev.x1),)
+    fs = frag.sub_frags if frag.sub_frags else ((frag.text, frag.x0, frag.x1),)
+    return (*ps, *fs)
+
+
 def merge_tight_inline_frags(rows: list[list[TextFrag]]) -> list[list[TextFrag]]:
     """Rejoin tightly kerned ordinals and raised inline superscripts onto prior tokens."""
     out: list[list[TextFrag]] = []
@@ -217,7 +242,8 @@ def merge_tight_inline_frags(rows: list[list[TextFrag]]) -> list[list[TextFrag]]
             prev = merged[-1]
             if _should_tight_merge(prev, frag):
                 box = merge_boxes(_frag_box(prev), _frag_box(frag))
-                merged[-1] = TextFrag(f"{prev.text}{frag.text}", *box)
+                subs = _merge_sub_frags(prev, frag, glue="")
+                merged[-1] = TextFrag(f"{prev.text}{frag.text}", *box, subs)
             else:
                 merged.append(frag)
         out.append(merged)
@@ -413,6 +439,13 @@ def _is_justified_wide_gap(
 ) -> bool:
     if prev.text.rstrip().endswith(":"):
         return False
+    first_tok = frag.text.split()[0] if frag.text.split() else ""
+    if _is_numeric_or_unit_cell(first_tok):
+        return False
+    if frag.x0 - prev.x1 >= 28.0 and not (
+        frag.text and frag.text[0].islower() and not any(c.isdigit() for c in frag.text)
+    ):
+        return False
     if not _has_near(right_xs, row[-1].x1, 4):
         return False
     if len(row) >= 3:
@@ -452,7 +485,8 @@ def merge_unaligned_prose_gaps(rows: list[list[TextFrag]]) -> list[list[TextFrag
                 merged.append(frag)
                 continue
             box = merge_boxes(_frag_box(prev), _frag_box(frag))
-            merged[-1] = TextFrag(f"{prev.text} {frag.text}", *box)
+            subs = _merge_sub_frags(prev, frag, glue=" ")
+            merged[-1] = TextFrag(f"{prev.text} {frag.text}", *box, subs)
         out.append(merged)
     return out
 
@@ -704,6 +738,74 @@ def _map_sparse_row(
         slots[best_c] = frag.text
         last_col = best_c
     return slots
+
+
+def _is_margin_tag(frag: TextFrag, margin_x: float) -> bool:
+    return (
+        frag.x0 >= margin_x
+        and len(frag.text.split()) <= 4
+        and not _is_numeric_or_unit_cell(frag.text)
+    )
+
+
+def _has_numeric_margin_cell(rows: list[list[TextFrag]], margin_x: float) -> bool:
+    return any(
+        f.x0 >= margin_x and _is_numeric_or_unit_cell(f.text)
+        for row in rows
+        if len(row) >= 2
+        for f in row
+    )
+
+
+def _is_right_tag_row(row: list[TextFrag], margin_x: float) -> bool:
+    last = row[-1]
+    if not _is_margin_tag(last, margin_x):
+        return False
+    return len(row) == 1 or (last.x0 - row[-2].x1 >= 6.0)
+
+
+def _count_margin_tag_rows(
+    rows: list[list[TextFrag]], margin_x: float
+) -> tuple[int, int]:
+    tag_rows = 0
+    prose_pairs = 0
+    for row in rows:
+        if not _is_right_tag_row(row, margin_x):
+            continue
+        tag_rows += 1
+        if (
+            len(row) >= 2
+            and len(row[-2].text.split()) >= 7
+            and not row[-2].text.rstrip().endswith(":")
+        ):
+            prose_pairs += 1
+    return tag_rows, prose_pairs
+
+
+def isolate_right_margin_tags(
+    rows: list[list[TextFrag]], *, page_width: float, page_x0: float = 0.0
+) -> tuple[list[list[TextFrag]], list[str]]:
+    """Detach sparse far-right margin reference tags alongside wide wrapped prose lines."""
+    if page_width <= 0.0 or len(rows) < 6:
+        return rows, []
+    margin_x = page_x0 + page_width * 0.88
+    tag_rows, prose_pairs = _count_margin_tag_rows(rows, margin_x)
+    if (
+        prose_pairs < 3
+        or tag_rows > len(rows) * 0.70
+        or _has_numeric_margin_cell(rows, margin_x)
+    ):
+        return rows, []
+    kept: list[list[TextFrag]] = []
+    tags: list[str] = []
+    for row in rows:
+        if _is_right_tag_row(row, margin_x):
+            if len(row) >= 2:
+                kept.append(row[:-1])
+            tags.append(row[-1].text)
+        else:
+            kept.append(row)
+    return kept, tags
 
 
 def align_numeric_table_columns(rows: list[list[TextFrag]]) -> list[list[str]]:

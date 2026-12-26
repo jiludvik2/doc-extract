@@ -9,6 +9,7 @@ import zlib
 from pathlib import Path
 
 import pypdf
+import pytest
 
 from doc_extract.pdf import (
     PdfDocument,
@@ -1283,8 +1284,8 @@ def test_pdf_kv_columns_justified_prose_and_soft_hyphen_regressions() -> None:
 
 
 def test_pdf_vlm_microscope_layout_helpers() -> None:
-    """Cover _pdf_layout helpers directly: numeric-table gutter rejection, ordinals, and sparse columns."""
-    from doc_extract import _pdf_layout as lay
+    """Cover doc_extract._pdf.layout helpers: numeric-table gutter rejection, ordinals, and sparse columns."""
+    from doc_extract._pdf import layout as lay
 
     # Wide multi-column numeric table must NOT be split vertically by split_prose_column_bands.
     fin_rows = [
@@ -1497,7 +1498,7 @@ def test_row_span_index_exactness_and_scaling() -> None:
     import random
     import time
 
-    from doc_extract import _pdf_layout as lay
+    from doc_extract._pdf import layout as lay
 
     # Counterexample A: narrow interval [25, 26] must not mask wide [0, 20].
     idx_a = lay._RowSpanIndex()
@@ -1575,3 +1576,317 @@ def test_row_span_index_exactness_and_scaling() -> None:
     grouped_rtl = lay.group_rows(rtl_row)
     assert (time.perf_counter() - t0) < 0.25
     assert sum(len(r) for r in grouped_rtl) == 4000
+
+
+def test_pdf_wave2_table_grid_orientation_triage_and_cli_json() -> None:
+    """Cover Wave 2 helpers: 2000x15 scaling, rotation math, CMap contrast, and CLI JSON."""
+    import json
+    import math
+    import time
+
+    from doc_extract import cli
+    from doc_extract._pdf import (
+        geom as pdf_geom,
+        layout as pdf_lay,
+        tables as pdf_tbl,
+        triage as pdf_triage,
+    )
+    from tests.evaluation.fixtures.pdf import (
+        pdf_broken_tounicode_cmap_mojibake,
+        pdf_rotated_270_horizontal_table_and_ortho_tabs,
+        pdf_sliced_inline_raster_letterhead,
+        pdf_stacked_headers_wrapped_labels_and_boxed_grid,
+        pdf_tight_gap_financial_table_and_sparse_cells,
+    )
+
+    # 1. Rotation snapping across cardinal angles and diagonal rejection.
+    assert pdf_geom.snap_cardinal_angle(0.0) == 0
+    assert pdf_geom.snap_cardinal_angle(math.radians(90.0)) == 90
+    assert pdf_geom.snap_cardinal_angle(math.radians(-90.0)) == 270
+    assert pdf_geom.snap_cardinal_angle(math.radians(179.0)) == 180
+    assert pdf_geom.snap_cardinal_angle(math.radians(45.0)) is None
+
+    # 2. Upright box rotation preserves width/height across all 4 quadrants.
+    box = (10.0, 20.0, 50.0, 80.0)
+    assert pdf_geom.rotate_box_upright(box, 0) == box
+    r90 = pdf_geom.rotate_box_upright(box, 90)
+    assert (r90[2] - r90[0], r90[3] - r90[1]) == (60.0, 40.0)
+    r180 = pdf_geom.rotate_box_upright(box, 180)
+    assert (r180[2] - r180[0], r180[3] - r180[1]) == (40.0, 60.0)
+    r270 = pdf_geom.rotate_box_upright(box, 270)
+    assert (r270[2] - r270[0], r270[3] - r270[1]) == (60.0, 40.0)
+
+    # 3. O(N log N) dense table stress test (2,000 rows x 15 columns) and empty/degenerate guards.
+    assert pdf_tbl.reconstruct_tables([], page_width=612.0) == []
+    assert pdf_tbl.split_panel_spreads([], page_width=842.0) == [[]]
+    dense_rows = [
+        [
+            pdf_lay.TextFrag(
+                f"Row{r}", 40.0, 30000.0 - r * 14.0, 80.0, 30010.0 - r * 14.0
+            ),
+            *[
+                pdf_lay.TextFrag(
+                    f"{r * 10 + c}",
+                    100.0 + c * 32.0,
+                    30000.0 - r * 14.0,
+                    122.0 + c * 32.0,
+                    30010.0 - r * 14.0,
+                )
+                for c in range(14)
+            ],
+        ]
+        for r in range(2000)
+    ]
+    t0 = time.perf_counter()
+    rebuilt = pdf_tbl.reconstruct_tables(dense_rows, page_width=612.0)
+    assert (time.perf_counter() - t0) < 0.75
+    assert len(rebuilt) == 2000
+    assert len(rebuilt[0]) == 15
+
+    # 4. CMap mojibake triage: zero false positives on clean Cyrillic, Greek, accented Latin, math, and short text.
+    clean_samples = (
+        "Финансовый отчёт за 2025 год. Прибыль составила 1 250 млн рублей.",
+        "\u0391\u03c0\u03bf\u03bb\u03bf\u03b3\u03b9\u03c3\u03bc\u03cc\u03c2 \u03b5\u03c4\u03b1\u03b9\u03c1\u03b5\u03af\u03b1\u03c2 \u03b3\u03b9\u03b1 \u03c4\u03bf \u03ad\u03c4\u03bf\u03c2 2025. \u0388\u03c3\u03bf\u03b4\u03b1 \u20ac12,5 \u03b5\u03ba\u03b1\u03c4.",
+        "Résumé exécutif: sociétés françaises, naïve café, ₦500m, £1,200m, ∑xᵢ ≤ β.",
+        "短い日本語テキストとEnglish text mixed together cleanly.",
+        "\x01\x02\x03",  # Too short (<20 chars)
+    )
+    for sample in clean_samples:
+        assert (
+            pdf_triage.detect_broken_text_encoding(sample, has_unmapped_font=True)
+            is None
+        )
+        assert (
+            pdf_triage.detect_broken_text_encoding(sample, has_unmapped_font=False)
+            is None
+        )
+
+    # Positive cases: unmapped font + Cn/Mn/Cc and standalone extreme U+FFFD.
+    assert (
+        pdf_triage.detect_broken_text_encoding(
+            "A" * 40 + "\x01" * 20, has_unmapped_font=True
+        )
+        is not None
+    )
+    assert (
+        pdf_triage.detect_broken_text_encoding(
+            "A" * 40 + "\ufffd" * 10, has_unmapped_font=False
+        )
+        is not None
+    )
+
+    # 5. End-to-end checks on all 5 graduated Wave 2 fixtures.
+    res116 = extract_pdf(pdf_tight_gap_financial_table_and_sparse_cells())
+    assert isinstance(res116, PdfDocument) and res116.outcome == "usable"
+    assert "Energy and water\t17,010\t20,915\t20,757\t5%" in res116.plain_reading_order
+    assert "Water utilities\t1,503\t\t1,957\t2%" in res116.plain_reading_order
+
+    res117 = extract_pdf(pdf_stacked_headers_wrapped_labels_and_boxed_grid())
+    assert isinstance(res117, PdfDocument) and res117.outcome == "usable"
+    assert "INDEX\tCHANGE\tEFFECTIVE DATE (OPEN)" in res117.plain_reading_order
+    assert (
+        "Profit and total comprehensive income for the year\t\t352.2\t-\t352.2"
+        in res117.plain_reading_order
+    )
+
+    res118 = extract_pdf(pdf_rotated_270_horizontal_table_and_ortho_tabs())
+    assert isinstance(res118, PdfDocument) and res118.outcome == "usable"
+    assert "Mine Development\t5.4\t10.6\t12.0" in res118.plain_reading_order
+    assert (
+        "Strategic Report 01-73 Financial Statements 74-120"
+        in res118.plain_reading_order
+    )
+
+    res119 = extract_pdf(pdf_broken_tounicode_cmap_mojibake())
+    assert isinstance(res119, PdfDocument) and res119.outcome == "partial"
+    assert [g.code for g in res119.gaps] == ["broken_text_encoding"]
+
+    res120 = extract_pdf(pdf_sliced_inline_raster_letterhead())
+    assert isinstance(res120, PdfDocument) and res120.outcome == "partial"
+    assert [g.code for g in res120.gaps] == ["inline_raster_omission"]
+
+    # 6. CLI --view json serializes broken_text_encoding gap cleanly.
+    import tempfile
+    from pathlib import Path
+
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+        tf.write(pdf_broken_tounicode_cmap_mojibake())
+        tmp_path = Path(tf.name)
+    try:
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(["--format", "pdf", "--view", "json", str(tmp_path)])
+        assert rc == 0
+        payload = json.loads(buf.getvalue())["result"]
+        assert payload["outcome"] == "partial"
+        assert any(g["code"] == "broken_text_encoding" for g in payload["gaps"])
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+def test_pdf_wave2_review_regressions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cover Wave 2 pinned-head review fixes: floor_idx, sweep-line clustering, angle index, and margin origin."""
+    import math
+    import time
+    from collections.abc import Callable
+
+    import pypdfium2
+
+    from doc_extract import pdf as pdf_mod
+    from doc_extract._pdf import layout as lay, tables as tbl
+
+    # 1a. Two unboxed tables separated by a 5-year subtable header break where Table A
+    # collapsed a wrapped row label must NOT have Table A's rows deleted by Table B.
+    def _unboxed_row(label: str, vals: list[str], y: float) -> list[lay.TextFrag]:
+        frags = [lay.TextFrag(label, 40.0, y, 160.0, y + 10.0)]
+        for i, v in enumerate(vals):
+            x = 200.0 + i * 55.0
+            frags.append(lay.TextFrag(v, x, y, x + 36.0, y + 10.0))
+        return frags
+
+    two_unboxed = [
+        _unboxed_row("Metric", ["2020", "2021", "2022", "2023", "2024"], 700.0),
+        _unboxed_row("Alpha", ["10", "11", "12", "13", "14"], 686.0),
+        _unboxed_row("Profit and", ["20", "21", "22", "23", "24"], 672.0),
+        [lay.TextFrag("loss total", 40.0, 660.0, 120.0, 670.0)],
+        _unboxed_row("Beta", ["30", "31", "32", "33", "34"], 646.0),
+        _unboxed_row("Item", ["2019", "2020", "2021", "2022", "2023"], 626.0),
+        _unboxed_row("Gamma", ["40", "41", "42", "43", "44"], 612.0),
+        _unboxed_row("Delta", ["50", "51", "52", "53", "54"], 598.0),
+    ]
+    rebuilt_two = tbl.reconstruct_tables(two_unboxed)
+    flat_two = "\n".join("\t".join(r) for r in rebuilt_two)
+    assert "Alpha\t10\t11\t12\t13\t14" in flat_two
+    assert "Profit and\t20\t21\t22\t23\t24" in flat_two
+    assert "loss total" in flat_two
+    assert "Beta\t30\t31\t32\t33\t34" in flat_two
+    assert "Item\t2019\t2020\t2021\t2022\t2023" in flat_two
+    assert "Gamma\t40\t41\t42\t43\t44" in flat_two
+    assert "Delta\t50\t51\t52\t53\t54" in flat_two
+
+    # 1b. Boxed table directly above unboxed table must NOT lose its trailing consumed row.
+    boxed_rules = tbl.PageRules(
+        vlines=((30.0, 640.0, 720.0), (180.0, 640.0, 720.0), (300.0, 640.0, 720.0)),
+        hlines=(
+            (720.0, 30.0, 300.0),
+            (694.0, 30.0, 300.0),
+            (668.0, 30.0, 300.0),
+            (640.0, 30.0, 300.0),
+        ),
+    )
+    mixed_rows = [
+        [
+            lay.TextFrag("Line1", 40.0, 702.0, 90.0, 712.0),
+            lay.TextFrag("111", 200.0, 702.0, 230.0, 712.0),
+        ],
+        [
+            lay.TextFrag("Line2", 40.0, 676.0, 90.0, 686.0),
+            lay.TextFrag("222", 200.0, 676.0, 230.0, 686.0),
+        ],
+        [
+            lay.TextFrag("Line3", 40.0, 650.0, 90.0, 660.0),
+            lay.TextFrag("888", 200.0, 650.0, 230.0, 660.0),
+        ],
+        _unboxed_row("NextA", ["1", "2", "3", "4"], 638.0),
+        _unboxed_row("NextB", ["5", "6", "7", "8"], 624.0),
+        _unboxed_row("NextC", ["9", "10", "11", "12"], 610.0),
+    ]
+    rebuilt_mixed = tbl.reconstruct_tables(mixed_rows, boxed_rules)
+    flat_mixed = "\n".join("\t".join(r) for r in rebuilt_mixed)
+    assert "Line3\t888" in flat_mixed
+    assert "NextA\t1\t2\t3\t4" in flat_mixed
+    assert "NextC\t9\t10\t11\t12" in flat_mixed
+
+    # 2. Sweep-line rule clustering scales well under dense unconnected & connected (500h, 500v).
+    unconnected_rules = tbl.PageRules(
+        vlines=tuple((10.0 + i * 2.0, 0.0, 4000.0) for i in range(500)),
+        hlines=tuple((100.0 + i * 6.0, 10.0, 1000.0) for i in range(500)),
+    )
+    t0 = time.perf_counter()
+    assert len(tbl._detect_boxed_grids(unconnected_rules)) == 1
+    assert (time.perf_counter() - t0) < 0.25
+
+    disjoint_rules = tbl.PageRules(
+        vlines=tuple(
+            (float(i * 10), float(i * 30), float(i * 30 + 25)) for i in range(500)
+        ),
+        hlines=tuple(
+            (float(i * 30 + 10), float(i * 10), float(i * 10 + 140)) for i in range(500)
+        ),
+    )
+    t1 = time.perf_counter()
+    assert tbl._detect_boxed_grids(disjoint_rules) == []
+    assert (time.perf_counter() - t1) < 0.25
+
+    # 3. _chars_to_frags preserves exact PDFium char indices across skipped code==0 entries.
+    glyphs = [
+        (0, (0.0, 0.0, 0.0, 0.0), 0.0),
+        (ord("A"), (10.0, 100.0, 20.0, 110.0), 0.0),
+        (ord("B"), (500.0, 100.0, 510.0, 110.0), math.pi / 2),
+    ]
+
+    class _FakeTextPage:
+        raw = object()
+
+        def count_chars(self) -> int:
+            return len(glyphs)
+
+    def _fake_get_unicode(_raw: object, idx: int) -> int:
+        return glyphs[idx][0]
+
+    def _fake_make_charbox_reader(
+        _tp: object,
+    ) -> Callable[[int], tuple[float, float, float, float]]:
+        return lambda idx: glyphs[idx][1]
+
+    def _fake_get_angle(_raw: object, idx: int) -> float:
+        return glyphs[idx][2]
+
+    monkeypatch.setattr(pdf_mod, "_make_charbox_reader", _fake_make_charbox_reader)
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_GetUnicode", _fake_get_unicode)
+    monkeypatch.setattr(pypdfium2.raw, "FPDFText_GetCharAngle", _fake_get_angle)
+    frags, ortho, _, _ = pdf_mod._chars_to_frags(
+        _FakeTextPage(),
+        (0.0, 0.0, 612.0, 792.0),
+        [],
+        0,
+        ortho_angles=frozenset({90, 270}),
+    )
+    assert [f.text for f in frags] == ["A"]
+    assert ortho == ["B"]
+
+    # 4. isolate_right_margin_tags honors page_x0 for negative rotated and shifted CropBoxes.
+    for x0 in (-612.0, 100.0):
+        rows_shifted = [
+            [
+                lay.TextFrag(
+                    "This is a wide body prose line spanning across the page",
+                    x0 + 36.0,
+                    700.0 - i * 14.0,
+                    x0 + 480.0,
+                    710.0 - i * 14.0,
+                ),
+                *(
+                    [
+                        lay.TextFrag(
+                            f"p.{i + 1}",
+                            x0 + 550.0,
+                            700.0 - i * 14.0,
+                            x0 + 585.0,
+                            710.0 - i * 14.0,
+                        )
+                    ]
+                    if i < 4
+                    else []
+                ),
+            ]
+            for i in range(7)
+        ]
+        kept, tags = lay.isolate_right_margin_tags(
+            rows_shifted, page_width=612.0, page_x0=x0
+        )
+        assert tags == [f"p.{i + 1}" for i in range(4)]
+        assert all(len(r) == 1 for r in kept)

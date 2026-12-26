@@ -884,6 +884,156 @@ def pdf_sparse_numeric_table_and_ordinal() -> bytes:
     )
 
 
+def pdf_tight_gap_financial_table_and_sparse_cells() -> bytes:
+    """Synthetic PDF: tight 7-9pt numeric column gaps, wide right-aligned label gap, and blank cells."""
+    stream = (
+        b"BT /F1 7 Tf "
+        b"1 0 0 1 48 720 Tm (Sector) Tj "
+        b"1 0 0 1 200 720 Tm (2024) Tj 1 0 0 1 232 720 Tm (2025) Tj "
+        b"1 0 0 1 264 720 Tm (2026) Tj 1 0 0 1 296 720 Tm (Delta) Tj "
+        b"1 0 0 1 48 706 Tm (Energy and water) Tj "
+        b"1 0 0 1 196 706 Tm (17,010) Tj 1 0 0 1 228 706 Tm (20,915) Tj "
+        b"1 0 0 1 260 706 Tm (20,757) Tj 1 0 0 1 298 706 Tm (5%) Tj "
+        b"1 0 0 1 48 692 Tm (Power utilities) Tj "
+        b"1 0 0 1 196 692 Tm (15,401) Tj 1 0 0 1 228 692 Tm (18,800) Tj "
+        b"1 0 0 1 260 692 Tm (18,800) Tj 1 0 0 1 298 692 Tm (4%) Tj "
+        b"1 0 0 1 48 678 Tm (Water utilities) Tj "
+        b"1 0 0 1 200 678 Tm (1,503) Tj "
+        b"1 0 0 1 264 678 Tm (1,957) Tj 1 0 0 1 298 678 Tm (2%) Tj "
+        b"1 0 0 1 48 664 Tm (Metals and mining) Tj "
+        b"1 0 0 1 200 664 Tm (1,210) Tj 1 0 0 1 232 664 Tm (1,450) Tj "
+        b"1 0 0 1 264 664 Tm (1,620) Tj 1 0 0 1 298 664 Tm (3%) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
+def pdf_stacked_headers_wrapped_labels_and_boxed_grid() -> bytes:
+    """Synthetic PDF: boxed vector-rule table plus stacked headers and wrapped row labels."""
+    stream = (
+        # Boxed 3-col x 2-row table (y=730, 690, 630; x=50, 210, 390, 530)
+        b"0.5 w 50 730 m 530 730 l S 50 690 m 530 690 l S 50 630 m 530 630 l S "
+        b"50 630 m 50 730 l S 210 630 m 210 730 l S 390 630 m 390 730 l S 530 630 m 530 730 l S "
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 60 708 Tm (INDEX) Tj 1 0 0 1 220 708 Tm (CHANGE) Tj 1 0 0 1 400 714 Tm (EFFECTIVE DATE) Tj "
+        b"1 0 0 1 400 700 Tm ((OPEN)) Tj "
+        b"1 0 0 1 60 668 Tm (Europe All) Tj 1 0 0 1 60 652 Tm (Companies) Tj "
+        b"1 0 0 1 220 668 Tm (Spin-off company) Tj 1 0 0 1 220 652 Tm (added to index) Tj "
+        b"1 0 0 1 400 660 Tm (02-NOV-2026) Tj "
+        # Borderless table with stacked header and wrapped two-line row label
+        b"1 0 0 1 350 560 Tm (Share-based) Tj "
+        b"1 0 0 1 210 546 Tm (Note) Tj 1 0 0 1 275 546 Tm (Retained) Tj 1 0 0 1 350 546 Tm (Reserve) Tj 1 0 0 1 430 546 Tm (Total) Tj "
+        b"1 0 0 1 50 530 Tm (As of 1 January 2024) Tj 1 0 0 1 275 530 Tm (2,032.0) Tj 1 0 0 1 350 530 Tm (71.0) Tj 1 0 0 1 430 530 Tm (2,103.0) Tj "
+        b"1 0 0 1 50 516 Tm (Profit and total comprehensive) Tj "
+        b"1 0 0 1 50 504 Tm (income for the year) Tj 1 0 0 1 275 504 Tm (352.2) Tj 1 0 0 1 350 504 Tm (-) Tj 1 0 0 1 430 504 Tm (352.2) Tj "
+        b"1 0 0 1 50 490 Tm (Cash dividends) Tj 1 0 0 1 210 490 Tm (12) Tj 1 0 0 1 275 490 Tm ((21.7)) Tj 1 0 0 1 350 490 Tm (-) Tj 1 0 0 1 430 490 Tm ((21.7)) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
+def pdf_rotated_270_horizontal_table_and_ortho_tabs() -> bytes:
+    """Synthetic PDF: /Rotate 270 page with upright user-space table plus vertical margin tabs."""
+    stream = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 50 540 Tm (Year) Tj 1 0 0 1 180 540 Tm (2025) Tj 1 0 0 1 260 540 Tm (2026) Tj 1 0 0 1 340 540 Tm (2027) Tj "
+        b"1 0 0 1 50 522 Tm (Mine Development) Tj 1 0 0 1 180 522 Tm (5.4) Tj 1 0 0 1 260 522 Tm (10.6) Tj 1 0 0 1 340 522 Tm (12.0) Tj "
+        b"1 0 0 1 50 504 Tm (Mine Equipment) Tj 1 0 0 1 180 504 Tm (12.4) Tj 1 0 0 1 260 504 Tm (2.7) Tj 1 0 0 1 340 504 Tm (1.5) Tj "
+        b"1 0 0 1 50 486 Tm (Infrastructure) Tj 1 0 0 1 180 486 Tm (2.9) Tj 1 0 0 1 260 486 Tm (8.4) Tj 1 0 0 1 340 486 Tm (3.2) Tj "
+        # Vertical right-margin section tabs (baseline along -y, ang=90)
+        b"0 -1 1 0 800 540 Tm (Strategic Report 01-73) Tj "
+        b"0 -1 1 0 800 360 Tm (Financial Statements 74-120) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 842 595]/Rotate 270/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
+def pdf_broken_tounicode_cmap_mojibake() -> bytes:
+    """Synthetic PDF: /Type0 /Identity-H font without /ToUnicode emitting C0 control-char mojibake."""
+    # Emit 40 bytes of ASCII control codes (<01>..<19>) via unmapped Identity-H CIDFont.
+    hex_codes = b"".join(f"{(i % 25) + 1:04x}".encode("ascii") for i in range(40))
+    stream = (
+        b"BT /F1 10 Tf 1 0 0 1 72 720 Tm (Readable Header Line) Tj "
+        b"/F2 10 Tf 1 0 0 1 72 690 Tm <" + hex_codes + b"> Tj ET"
+    )
+    type0 = (
+        b"<</Type/Font/Subtype/Type0/BaseFont/BrokenIdentity+Sans"
+        b"/Encoding/Identity-H/DescendantFonts[7 0 R]>>"
+    )
+    cidfont = (
+        b"<</Type/Font/Subtype/CIDFontType2/BaseFont/BrokenIdentity+Sans"
+        b"/CIDSystemInfo<</Registry(Adobe)/Ordering(Identity)/Supplement 0>>"
+        b"/DW 500>>"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R/F2 6 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+            type0,
+            cidfont,
+        ]
+    )
+
+
+def pdf_sliced_inline_raster_letterhead() -> bytes:
+    """Synthetic PDF: 10 distinct small /Image XObjects (<0.012 each) summing to >=0.012 union coverage."""
+    cmds: list[bytes] = [
+        b"BT /F1 10 Tf 1 0 0 1 72 720 Tm (Shareholder letter body text.) Tj ET"
+    ]
+    objs: list[bytes] = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+    ]
+    xobj_refs: list[bytes] = []
+    # Page area = 612*792 = 484,704 pt^2. Each 40x30 tile = 1,200 pt^2 (ratio=0.00248 < 0.012).
+    # 10 non-overlapping tiles = 12,000 pt^2 (union ratio=0.02476 >= 0.012).
+    for idx in range(10):
+        obj_id = 6 + idx
+        name = f"/Im{idx}"
+        x = 50 + idx * 45
+        cmds.append(f"q 40 0 0 30 {x} 745 cm {name} Do Q".encode("ascii"))
+        xobj_refs.append(f"{name} {obj_id} 0 R".encode("ascii"))
+    objs.append(
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>/XObject<<"
+        + b" ".join(xobj_refs)
+        + b">>>>/Contents 5 0 R>>"
+    )
+    objs.append(_font_obj())
+    objs.append(_stream_obj(b"\n".join(cmds)))
+    objs.extend(
+        _image_xobject(bytes([idx * 20]), filter_name="FlateDecode")
+        for idx in range(10)
+    )
+    return build_pdf(objs)
+
+
 PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_two_column_summary": pdf_two_column_summary,
     "pdf_split_table_multipage": pdf_split_table_multipage,
@@ -912,4 +1062,9 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_mixed_banner_and_multicolumn_bands": pdf_mixed_banner_and_multicolumn_bands,
     "pdf_list_markers_justified_and_bare_heading": pdf_list_markers_justified_and_bare_heading,
     "pdf_sparse_numeric_table_and_ordinal": pdf_sparse_numeric_table_and_ordinal,
+    "pdf_tight_gap_financial_table_and_sparse_cells": pdf_tight_gap_financial_table_and_sparse_cells,
+    "pdf_stacked_headers_wrapped_labels_and_boxed_grid": pdf_stacked_headers_wrapped_labels_and_boxed_grid,
+    "pdf_rotated_270_horizontal_table_and_ortho_tabs": pdf_rotated_270_horizontal_table_and_ortho_tabs,
+    "pdf_broken_tounicode_cmap_mojibake": pdf_broken_tounicode_cmap_mojibake,
+    "pdf_sliced_inline_raster_letterhead": pdf_sliced_inline_raster_letterhead,
 }

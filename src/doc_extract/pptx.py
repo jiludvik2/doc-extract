@@ -215,12 +215,21 @@ class _PptxPackageState:
     connector_or_diagram_count: int = 0
 
 
+_Xfrm: TypeAlias = tuple[float, float, float, float]
+_IDENTITY_XFRM: _Xfrm = (0.0, 0.0, 1.0, 1.0)
+_Y_BAND_EMU = 180_000
+
+
 @dataclass(slots=True)
 class _SlideAccum:
     body_blocks: list[str] = field(default_factory=list)
     tables: list[tuple[tuple[str, ...], ...]] = field(default_factory=list)
     display_label: str | None = None
     paired_icon_count: int = 0
+    positioned_blocks: list[tuple[int, int, int, int, list[str]]] = field(
+        default_factory=list
+    )
+    has_positioned_shape: bool = False
 
 
 def _map_security_error(
@@ -527,12 +536,86 @@ def _has_pptx_mc_content(branch: etree._Element) -> bool:
     )
 
 
+def _read_xfrm_pair(
+    xfrm_el: etree._Element, local: str, attr_a: str, attr_b: str
+) -> tuple[float, float] | None:
+    sub = next((c for c in xfrm_el if _split_tag(c.tag)[1] == local), None)
+    if sub is None:
+        return None
+    raw_a = sub.attrib.get(attr_a)
+    raw_b = sub.attrib.get(attr_b)
+    if raw_a is None or raw_b is None:
+        return None
+    try:
+        return float(raw_a), float(raw_b)
+    except ValueError:
+        return None
+
+
+def _compose_group_xfrm(parent: _Xfrm, grp_el: etree._Element) -> _Xfrm:
+    grp_pr = next((c for c in grp_el if _split_tag(c.tag)[1] == "grpSpPr"), None)
+    if grp_pr is None:
+        return parent
+    xfrm = next((c for c in grp_pr if _split_tag(c.tag)[1] == "xfrm"), None)
+    if xfrm is None:
+        return parent
+    off = _read_xfrm_pair(xfrm, "off", "x", "y") or (0.0, 0.0)
+    ext = _read_xfrm_pair(xfrm, "ext", "cx", "cy")
+    ch_off = _read_xfrm_pair(xfrm, "chOff", "x", "y") or (0.0, 0.0)
+    ch_ext = _read_xfrm_pair(xfrm, "chExt", "cx", "cy")
+    rx = (
+        (ext[0] / ch_ext[0])
+        if (ext and ch_ext and ext[0] > 0 and ch_ext[0] > 0)
+        else 1.0
+    )
+    ry = (
+        (ext[1] / ch_ext[1])
+        if (ext and ch_ext and ext[1] > 0 and ch_ext[1] > 0)
+        else 1.0
+    )
+    px, py, psx, psy = parent
+    return (
+        px + psx * (off[0] - ch_off[0] * rx),
+        py + psy * (off[1] - ch_off[1] * ry),
+        psx * rx,
+        psy * ry,
+    )
+
+
+def _shape_visual_key(
+    sp_el: etree._Element, xfrm: _Xfrm, xml_index: int
+) -> tuple[int, int, int, int, bool]:
+    sp_pr = next((c for c in sp_el if _split_tag(c.tag)[1] == "spPr"), None)
+    xfrm_el = (
+        next((c for c in sp_pr if _split_tag(c.tag)[1] == "xfrm"), None)
+        if sp_pr is not None
+        else None
+    )
+    off = _read_xfrm_pair(xfrm_el, "off", "x", "y") if xfrm_el is not None else None
+    if off is not None:
+        px, py, psx, psy = xfrm
+        gx = round(px + psx * off[0])
+        gy = round(py + psy * off[1])
+        return (1, gy // _Y_BAND_EMU, gx, xml_index, True)
+    ph_type = ""
+    for el in sp_el.iter():
+        if _split_tag(el.tag)[1] == "ph":
+            ph_type = el.attrib.get("type", "")
+            break
+    if ph_type in ("title", "ctrTitle", "subTitle"):
+        return (0, 0, 0, xml_index, False)
+    if ph_type in ("ftr", "dt"):
+        return (2, 0, 0, xml_index, False)
+    return (1, 0, 0, xml_index, False)
+
+
 def _walk_mc_branch(
     node: etree._Element,
     state: _PptxPackageState,
     acc: _SlideAccum,
     *,
     is_slide: bool,
+    xfrm: _Xfrm = _IDENTITY_XFRM,
 ) -> None:
     choice = next((c for c in node if _split_tag(c.tag) == (_MC_NS, "Choice")), None)
     fallback = next(
@@ -544,7 +627,7 @@ def _walk_mc_branch(
         branch = fallback
     if branch is not None:
         for sub in branch:
-            _walk_sp_tree(sub, state, acc, is_slide=is_slide)
+            _walk_sp_tree(sub, state, acc, is_slide=is_slide, xfrm=xfrm)
 
 
 def _walk_sp_tree(
@@ -553,16 +636,18 @@ def _walk_sp_tree(
     acc: _SlideAccum,
     *,
     is_slide: bool,
+    xfrm: _Xfrm = _IDENTITY_XFRM,
 ) -> None:
     ns, local = _split_tag(node.tag)
     if ns == _MC_NS and local == "AlternateContent":
-        _walk_mc_branch(node, state, acc, is_slide=is_slide)
+        _walk_mc_branch(node, state, acc, is_slide=is_slide, xfrm=xfrm)
         return
     if local in ("spTree", "grpSp"):
+        child_xfrm = _compose_group_xfrm(xfrm, node) if local == "grpSp" else xfrm
         for child in node:
-            _walk_sp_tree(child, state, acc, is_slide=is_slide)
+            _walk_sp_tree(child, state, acc, is_slide=is_slide, xfrm=child_xfrm)
     elif local == "sp":
-        _process_shape(node, state, acc, is_slide=is_slide)
+        _process_shape(node, state, acc, is_slide=is_slide, xfrm=xfrm)
     elif local == "graphicFrame":
         _extract_graphic_frame_tables(node, state, acc)
     elif local == "cxnSp" and is_slide:
@@ -579,6 +664,7 @@ def _process_shape(
     acc: _SlideAccum,
     *,
     is_slide: bool,
+    xfrm: _Xfrm = _IDENTITY_XFRM,
 ) -> None:
     if is_slide and any(_split_tag(el.tag)[1] == "custGeom" for el in sp_el.iter()):
         state.connector_or_diagram_count += 1
@@ -595,6 +681,14 @@ def _process_shape(
         return
     if is_slide_num and acc.display_label is None:
         acc.display_label = blocks[0]
+        return
+    if is_slide:
+        prio, y_band, x_emu, xml_idx, is_pos = _shape_visual_key(
+            sp_el, xfrm, len(acc.positioned_blocks)
+        )
+        if is_pos:
+            acc.has_positioned_shape = True
+        acc.positioned_blocks.append((prio, y_band, x_emu, xml_idx, blocks))
         return
     acc.body_blocks.extend(blocks)
 
@@ -778,6 +872,14 @@ def _extract_single_slide(
     acc = _SlideAccum()
     if sp_tree is not None:
         _walk_sp_tree(sp_tree, state, acc, is_slide=True)
+    if acc.positioned_blocks:
+        entries = (
+            sorted(acc.positioned_blocks, key=lambda e: (e[0], e[1], e[2], e[3]))
+            if acc.has_positioned_shape
+            else acc.positioned_blocks
+        )
+        for _, _, _, _, blocks in entries:
+            acc.body_blocks.extend(blocks)
 
     notes_parts, charts, comments = _collect_slide_relations(slide_path, state)
     return PptxSlide(

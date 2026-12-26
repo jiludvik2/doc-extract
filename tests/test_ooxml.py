@@ -922,3 +922,55 @@ def test_pptx_security_and_wrong_formats() -> None:
     assert deck_lbl.slides[0].display_label == "9"
     assert deck_lbl.slides[0].tables == ((("ColA", "42"),),)
     assert "ColA\t42" in deck_lbl.plain_reading_order
+
+
+def test_pptx_wave_d_visual_reading_order_and_group_transforms() -> None:
+    ct = (
+        b'<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        b'<Default Extension="xml" ContentType="application/xml"/></Types>'
+    )
+    slide_xml = (
+        b'<?xml version="1.0"?><p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+        b'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><p:cSld><p:spTree>'
+        b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='800000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Title Line</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='6400000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Footer Note</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:grpSp><p:grpSpPr><a:xfrm><a:off x='500000' y='2400000'/><a:ext cx='4000000' cy='2000000'/>"
+        b"<a:chOff x='0' y='0'/><a:chExt cx='2000000' cy='1000000'/></a:xfrm></p:grpSpPr>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='1000000' y='100000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Grouped Right</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='0' y='100000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Grouped Left</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"</p:grpSp>"
+        b"<p:sp><p:spPr><a:xfrm><a:off x='500000' y='4800000'/></a:xfrm></p:spPr>"
+        b"<p:txBody><a:p><a:r><a:t>Takeaway Body</a:t></a:r></a:p></p:txBody></p:sp>"
+        b"</p:spTree></p:cSld></p:sld>"
+    )
+    deck_bytes = build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            (
+                "ppt/presentation.xml",
+                b'<?xml version="1.0"?><p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+                b'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                b'<p:sldIdLst><p:sldId id="256" r:id="r1"/></p:sldIdLst></p:presentation>',
+            ),
+            (
+                "ppt/_rels/presentation.xml.rels",
+                b'<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                b'<Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/></Relationships>',
+            ),
+            ("ppt/slides/slide1.xml", slide_xml),
+        ]
+    )
+    deck = extract_pptx(deck_bytes)
+    assert isinstance(deck, PptxDeck)
+    assert deck.slides[0].body_blocks == (
+        "Title Line",
+        "Grouped Left",
+        "Grouped Right",
+        "Takeaway Body",
+        "Footer Note",
+    )

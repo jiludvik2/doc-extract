@@ -493,7 +493,6 @@ def html_wave_b_katex_article_precision() -> bytes:
 
 
 def html_precutover_deep_dom_and_base64_prestrip() -> bytes:
-    """Pre-cutover regression: deep DOM + 400-hop ix:continuation iterative render and Base64 data-URI pre-strip."""
     conts = b"".join(
         f'<ix:continuation id="c{i}" continuedAt="c{i + 1}"><span></span></ix:continuation>'.encode()
         for i in range(400)

@@ -1216,7 +1216,6 @@ def pdf_justified_bullet_margin_tails() -> bytes:
 
 
 def pdf_precutover_short_filter_aliases_and_xml_crypt() -> bytes:
-    """Pre-cutover regression: ISO 32000-1 /Fl short filter alias and /Subtype /XML /Crypt /Identity metadata."""
     fl_data = zlib.compress(_text_block([(72, 720, "Short alias Flate 987,654")]))
     fl_stream = (
         f"<</Length {len(fl_data)}/Filter/Fl>>\nstream\n".encode("ascii")

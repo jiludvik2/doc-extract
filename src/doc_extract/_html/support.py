@@ -292,7 +292,6 @@ def strip_inline_base64_bytes(raw: bytes) -> tuple[bytes, bool]:
 
 
 def strip_inline_base64_str(text: str) -> tuple[str, bool]:
-    """Strip any remaining inline Base64 data URIs from decoded HTML text."""
     if _B64_PROBE_STR_RE.search(text) is None:
         return text, False
     stripped, count = _B64_DATA_URI_STR_RE.subn("data:stripped", text)

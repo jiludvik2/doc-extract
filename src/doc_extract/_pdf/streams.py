@@ -104,7 +104,6 @@ def budget_error(msg: str, *, detail: str | None = None) -> StreamPreflightError
 
 
 def stream_filters(stream_obj: pypdf.generic.StreamObject) -> list[str]:
-    """Return ordered canonical PDF ``/Filter`` names on a stream object."""
     flt = resolve_indirect(stream_obj.get("/Filter"))
     if flt is None:
         return []

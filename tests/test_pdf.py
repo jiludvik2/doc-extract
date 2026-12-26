@@ -2451,3 +2451,51 @@ def test_pdf_microscope_cropbox_subfrags_table_barrier_footer_and_sup() -> None:
     assert _is_running_footer_row(("Annual Report", "Page 2024")) is True
     assert _is_running_footer_row(("Annual Report", "14")) is True
     assert _is_running_footer_row(("Category", "2024")) is False
+
+
+def test_pdf_wave4_spread_wide_table_boundaries_dot_leaders_and_mixed_cmap() -> None:
+    from doc_extract._pdf.triage import detect_broken_text_encoding
+    from tests.evaluation.fixtures.pdf import (
+        pdf_wave4_dot_leaders_table,
+        pdf_wave4_spread_and_wide_table_integrity,
+    )
+
+    doc = extract_pdf(pdf_wave4_spread_and_wide_table_integrity())
+    assert isinstance(doc, PdfDocument)
+    assert len(doc.tables) == 3
+    assert doc.tables[0].rows[0] == ("Segment", "2025", "2024", "Change")
+    assert doc.tables[0].rows[-1] == ("Total Profit", "3,995", "3,390", "17.8%")
+    assert doc.tables[1].rows[0] == (
+        "Entity Name",
+        "Class",
+        "Held",
+        "Registered Office",
+    )
+    assert len(doc.tables[1].rows) == 6
+    assert doc.tables[2].rows == (
+        ("Existing", "New Shares", "Proceeds"),
+        ("100", "90", "15.00"),
+        ("1,000", "900", "150.00"),
+    )
+    assert all(
+        "Strategic report" not in " ".join(r) for t in doc.tables for r in t.rows
+    )
+
+    dot_doc = extract_pdf(pdf_wave4_dot_leaders_table())
+    assert isinstance(dot_doc, PdfDocument)
+    assert len(dot_doc.tables) == 1
+    assert dot_doc.tables[0].rows == (
+        ("Line Item", "2025", "2024"),
+        ("Corrugated Packaging", "47.9", "41.2"),
+        ("Restructuring Costs", "13.0", "9.4"),
+        ("Total Segment Result", "60.9", "50.6"),
+    )
+
+    garbled = (
+        "Normal executive summary paragraph with clean English text. " * 20
+        + "e\u02a5orts on tKe part oI tKe *roup\x0f sta\u02a5 e\u02a6cac\\ \x15\x13\x14 "
+        + "2tKerXQFOaVVL\u029eeGIaFtorVoILQMXr\\ \x11\x0e\x0f"
+    )
+    assert detect_broken_text_encoding(garbled, has_unmapped_font=False) is not None
+    clean_en = "Consolidated revenue increased 8.7% to £3,995m in FY2025." * 10
+    assert detect_broken_text_encoding(clean_en, has_unmapped_font=False) is None

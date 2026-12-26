@@ -1285,6 +1285,74 @@ def pdf_microscope_cropbox_subfrags_table_barrier_sup() -> bytes:
     )
 
 
+def pdf_wave4_spread_and_wide_table_integrity() -> bytes:
+    spread = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 40 760 Tm (Operating Summary) Tj "
+        b"1 0 0 1 40 736 Tm (Segment) Tj 1 0 0 1 260 736 Tm (2025) Tj 1 0 0 1 340 736 Tm (2024) Tj 1 0 0 1 420 736 Tm (Change) Tj "
+        b"1 0 0 1 40 718 Tm (North Division) Tj 1 0 0 1 260 718 Tm (1,428) Tj 1 0 0 1 340 718 Tm (1,314) Tj 1 0 0 1 420 718 Tm (8.7%) Tj "
+        b"1 0 0 1 40 700 Tm (South Division) Tj 1 0 0 1 260 700 Tm (2,027) Tj 1 0 0 1 340 700 Tm (1,566) Tj 1 0 0 1 420 700 Tm (29.4%) Tj "
+        b"1 0 0 1 40 682 Tm (Central Ops) Tj 1 0 0 1 260 682 Tm (540) Tj 1 0 0 1 340 682 Tm (510) Tj 1 0 0 1 420 682 Tm (5.9%) Tj "
+        b"1 0 0 1 40 664 Tm (Total Profit) Tj 1 0 0 1 260 664 Tm (3,995) Tj 1 0 0 1 340 664 Tm (3,390) Tj 1 0 0 1 420 664 Tm (17.8%) Tj "
+        b"1 0 0 1 650 760 Tm (Basis of Preparation) Tj "
+        b"1 0 0 1 650 736 Tm (The consolidated accounts are prepared in accordance with) Tj "
+        b"1 0 0 1 650 718 Tm (international accounting standards for the reporting year.) Tj "
+        b"1 0 0 1 650 700 Tm (Management assessed liquidity across stress scenarios and) Tj "
+        b"1 0 0 1 650 682 Tm (confirmed adequate headroom over the twelve month horizon.) Tj "
+        b"1 0 0 1 650 664 Tm (No material uncertainties were identified by the directors.) Tj "
+        b"1 0 0 1 650 646 Tm (All comparative figures follow consistent recognition rules.) Tj "
+        b"ET"
+    )
+    portrait = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 45 770 Tm (Subsidiary Directory) Tj "
+        b"1 0 0 1 45 752 Tm (Entity Name) Tj 1 0 0 1 235 752 Tm (Class) Tj 1 0 0 1 285 752 Tm (Held) Tj 1 0 0 1 335 752 Tm (Registered Office) Tj "
+        b"1 0 0 1 45 736 Tm (Alpha Holdings Limited) Tj 1 0 0 1 235 736 Tm (OS) Tj 1 0 0 1 285 736 Tm (100%) Tj 1 0 0 1 335 736 Tm (10 Bishopsgate, London EC2N 4BQ) Tj "
+        b"1 0 0 1 45 720 Tm (Beta Services Limited) Tj 1 0 0 1 235 720 Tm (OS) Tj 1 0 0 1 285 720 Tm (100%) Tj 1 0 0 1 335 720 Tm (20 Moorgate, London EC2R 6DA) Tj "
+        b"1 0 0 1 45 704 Tm (Gamma Capital Limited) Tj 1 0 0 1 235 704 Tm (OS) Tj 1 0 0 1 285 704 Tm (100%) Tj 1 0 0 1 335 704 Tm (30 Cannon Street, London EC4M 6XH) Tj "
+        b"1 0 0 1 45 688 Tm (Delta Ventures Limited) Tj 1 0 0 1 235 688 Tm (LPI) Tj 1 0 0 1 285 688 Tm (75%) Tj 1 0 0 1 335 688 Tm (40 Bank Street, London E14 5NR) Tj "
+        b"1 0 0 1 45 672 Tm (Epsilon Group Limited) Tj 1 0 0 1 235 672 Tm (OS) Tj 1 0 0 1 285 672 Tm (100%) Tj 1 0 0 1 335 672 Tm (50 Finsbury Square, London EC2A 1HD) Tj "
+        b"1 0 0 1 45 620 Tm (For illustrative purposes, examples of how the consolidation affects shareholders are below.) Tj "
+        b"1 0 0 1 60 595 Tm (Existing) Tj 1 0 0 1 230 595 Tm (New Shares) Tj 1 0 0 1 400 595 Tm (Proceeds) Tj "
+        b"1 0 0 1 60 578 Tm (100) Tj 1 0 0 1 230 578 Tm (90) Tj 1 0 0 1 400 578 Tm (15.00) Tj "
+        b"1 0 0 1 60 561 Tm (1,000) Tj 1 0 0 1 230 561 Tm (900) Tj 1 0 0 1 400 561 Tm (150.00) Tj "
+        b"1 0 0 1 45 538 Tm (Although the number of shares will be reduced, each holder retains the exact same proportion.) Tj "
+        b"1 0 0 1 45 40 Tm (Strategic report) Tj 1 0 0 1 180 40 Tm (Governance) Tj 1 0 0 1 320 40 Tm (Financials) Tj 1 0 0 1 510 40 Tm (283) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 1191 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 6 0 R>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 7 0 R>>",
+            _font_obj(),
+            _stream_obj(spread),
+            _stream_obj(portrait),
+        ]
+    )
+
+
+def pdf_wave4_dot_leaders_table() -> bytes:
+    stream = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 50 740 Tm (Line Item) Tj 1 0 0 1 340 740 Tm (2025) Tj 1 0 0 1 420 740 Tm (2024) Tj "
+        b"1 0 0 1 50 722 Tm (Corrugated Packaging) Tj 1 0 0 1 200 722 Tm (.) Tj 1 0 0 1 220 722 Tm (.) Tj 1 0 0 1 240 722 Tm (.) Tj 1 0 0 1 260 722 Tm (.) Tj 1 0 0 1 340 722 Tm (47.9) Tj 1 0 0 1 420 722 Tm (41.2) Tj "
+        b"1 0 0 1 50 704 Tm (Restructuring Costs) Tj 1 0 0 1 200 704 Tm (.) Tj 1 0 0 1 220 704 Tm (.) Tj 1 0 0 1 240 704 Tm (.) Tj 1 0 0 1 260 704 Tm (.) Tj 1 0 0 1 340 704 Tm (13.0) Tj 1 0 0 1 420 704 Tm (9.4) Tj "
+        b"1 0 0 1 50 686 Tm (Total Segment Result) Tj 1 0 0 1 200 686 Tm (.) Tj 1 0 0 1 220 686 Tm (.) Tj 1 0 0 1 240 686 Tm (.) Tj 1 0 0 1 260 686 Tm (.) Tj 1 0 0 1 340 686 Tm (60.9) Tj 1 0 0 1 420 686 Tm (50.6) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
 PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_two_column_summary": pdf_two_column_summary,
     "pdf_split_table_multipage": pdf_split_table_multipage,
@@ -1325,4 +1393,6 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_justified_bullet_margin_tails": pdf_justified_bullet_margin_tails,
     "pdf_precutover_short_filter_aliases_and_xml_crypt": pdf_precutover_short_filter_aliases_and_xml_crypt,
     "pdf_microscope_cropbox_subfrags_table_barrier_sup": pdf_microscope_cropbox_subfrags_table_barrier_sup,
+    "pdf_wave4_spread_and_wide_table_integrity": pdf_wave4_spread_and_wide_table_integrity,
+    "pdf_wave4_dot_leaders_table": pdf_wave4_dot_leaders_table,
 }

@@ -1115,9 +1115,11 @@ def _layout_two_page_spread(
     lines_cells = [[" ".join(f.text for f in r)] for r in top_span]
     tables: list[_TableCandidate] = []
     margin_tags: list[str] = []
-    for p_rows, px0, px1 in (
-        (left_rows, ucbox[0], fold_x),
-        (right_rows, fold_x, ucbox[2]),
+    has_left = bool(left_rows)
+    has_right = bool(right_rows)
+    for is_left, p_rows, px0, px1 in (
+        (True, left_rows, ucbox[0], fold_x),
+        (False, right_rows, fold_x, ucbox[2]),
     ):
         if not p_rows:
             continue
@@ -1128,6 +1130,30 @@ def _layout_two_page_spread(
             panel_x=(px0, px1),
             rules=_clip_page_rules(eff_rules, px0, px1),
         )
+        if is_left and has_right:
+            p_tbls = [
+                _TableCandidate(
+                    page_number=t.page_number,
+                    at_top=t.at_top,
+                    at_bottom=False,
+                    rows=t.rows,
+                    unit_qualifiers=t.unit_qualifiers,
+                    bbox=t.bbox,
+                )
+                for t in p_tbls
+            ]
+        elif not is_left and has_left:
+            p_tbls = [
+                _TableCandidate(
+                    page_number=t.page_number,
+                    at_top=False,
+                    at_bottom=t.at_bottom,
+                    rows=t.rows,
+                    unit_qualifiers=t.unit_qualifiers,
+                    bbox=t.bbox,
+                )
+                for t in p_tbls
+            ]
         lines_cells.extend(p_lines)
         tables.extend(p_tbls)
         margin_tags.extend(p_tags)

@@ -1252,6 +1252,9 @@ def _boxes_vgap(upper: _Box | None, lower: _Box | None) -> float:
     return max(0.0, lower[1] - upper[3], upper[1] - lower[3])
 
 
+_EXPLICIT_PAGE_RE = re.compile(r"^page\s+\d{1,4}$", re.IGNORECASE)
+
+
 def _is_peelable_edge_row(
     row: tuple[str, ...],
     row_box: _Box | None,
@@ -1262,10 +1265,10 @@ def _is_peelable_edge_row(
     if not _is_running_footer_row(row):
         return False
     non_empty = [c.strip() for c in row if c.strip()]
-    if any(c.lower().startswith("page ") for c in non_empty):
+    if _EXPLICIT_PAGE_RE.match(non_empty[0]) or _EXPLICIT_PAGE_RE.match(non_empty[-1]):
         return True
     if nbr_box is None:
-        return (not is_top) or len(non_empty) >= 3
+        return not is_top
     return _boxes_vgap(row_box, nbr_box) > 24.0
 
 
@@ -1297,7 +1300,7 @@ def _peel_edge_chrome(
     if (
         at_bottom
         and rows_out
-        and not (at_top and len(rows_out) == 1)
+        and not (eff_top and len(rows_out) == 1)
         and _is_peelable_edge_row(
             rows_out[-1],
             boxes_out[-1],

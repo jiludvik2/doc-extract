@@ -843,7 +843,9 @@ def _map_header_or_row(
         slots = [""] * len(tracks)
         slots[col] = f.text
         return slots
-    return _map_row_to_tracks(expand_row_sub_frags(row), tracks, bounds)
+    return _map_row_to_tracks(
+        expand_row_sub_frags(row, strip_leaders=True), tracks, bounds
+    )
 
 
 def _trim_empty_cols(grid_rows: list[list[str]]) -> list[list[str]]:
@@ -1103,7 +1105,7 @@ def _reconstruct_unboxed_run(
     full_slice = rows[hdr_start:run_end]
     grid_rows = [
         _map_header_or_row(
-            _strip_dot_leaders(r),
+            r,
             tracks,
             bounds,
             is_header=(hdr_start + offset < run_start),

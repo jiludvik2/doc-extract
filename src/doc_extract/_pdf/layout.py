@@ -348,15 +348,39 @@ def _widest_center_gap(
     return best
 
 
+def _merge_collinear_hlines(
+    hlines: tuple[tuple[float, float, float], ...],
+) -> list[tuple[float, float, float]]:
+    if not hlines:
+        return []
+    ordered = sorted(hlines, key=lambda s: (s[0], s[1]))
+    groups: list[list[tuple[float, float, float]]] = [[ordered[0]]]
+    for seg in ordered[1:]:
+        if abs(seg[0] - groups[-1][0][0]) <= 2.5:
+            groups[-1].append(seg)
+        else:
+            groups.append([seg])
+    merged: list[tuple[float, float, float]] = []
+    for grp in groups:
+        avg_y = sum(s[0] for s in grp) / len(grp)
+        ivs = sorted((s[1], s[2]) for s in grp)
+        lo, hi = ivs[0]
+        for a, b in ivs[1:]:
+            if a <= hi + 4.0:
+                hi = max(hi, b)
+            else:
+                merged.append((avg_y, lo, hi))
+                lo, hi = a, b
+        merged.append((avg_y, lo, hi))
+    return merged
+
+
 def _right_half_is_independent_page(
-    left_rows: list[list[TextFrag]], right_rows: list[list[TextFrag]]
+    left_rows: list[list[TextFrag]],
+    right_rows: list[list[TextFrag]],
+    *,
+    page_width: float,
 ) -> bool:
-    right_multi = sum(1 for r in right_rows if len(r) >= 2)
-    if right_multi >= 4:
-        return True
-    right_prose = sum(
-        1 for r in right_rows if len(" ".join(f.text for f in r).split()) >= 7
-    )
     left_ys = sorted((r[0].y0 + r[0].y1) * 0.5 for r in left_rows)
     unmatched_y = 0
     for r in right_rows:
@@ -365,7 +389,13 @@ def _right_half_is_independent_page(
         hi = bisect.bisect_right(left_ys, ry + 3.0)
         if lo == hi:
             unmatched_y += 1
-    return right_prose >= 4 or unmatched_y >= 4
+    if page_width < 1000.0:
+        return unmatched_y >= 4
+    right_multi = sum(1 for r in right_rows if len(r) >= 2)
+    right_prose = sum(
+        1 for r in right_rows if len(" ".join(f.text for f in r).split()) >= 7
+    )
+    return right_multi >= 4 or right_prose >= 4 or unmatched_y >= 4
 
 
 def detect_two_page_fold(
@@ -412,10 +442,11 @@ def detect_two_page_fold(
                 and sum(1 for f in all_frags if f.x0 < body_best[1] < f.x1) <= 1
             ):
                 fold_mid = body_best[1]
+    merged_h = _merge_collinear_hlines(hlines) if fold_mid is not None else []
     if (
         fold_mid is None
         or sum(
-            1 for _, x0, x1 in hlines if x0 < fold_mid - 10.0 and x1 > fold_mid + 10.0
+            1 for _, x0, x1 in merged_h if x0 < fold_mid - 10.0 and x1 > fold_mid + 10.0
         )
         >= 2
     ):
@@ -429,7 +460,9 @@ def detect_two_page_fold(
     if len(left_rows) < 6 or len(right_rows) < 6:
         return None
     right_alpha = sum(1 for r in right_rows if _is_alpha_text(r[0].text))
-    if right_alpha < 5 or not _right_half_is_independent_page(left_rows, right_rows):
+    if right_alpha < 5 or not _right_half_is_independent_page(
+        left_rows, right_rows, page_width=page_width
+    ):
         return None
     return fold_mid
 

@@ -541,7 +541,7 @@ def _buf_ends_with_digit(buf: _LineBuf) -> bool:
     tail = ""
     for part in reversed(buf.line_parts):
         if part:
-            tail = part + tail
+            tail = part[-2:] + tail
             if len(tail) >= 2:
                 break
     return bool(tail) and (

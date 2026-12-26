@@ -2618,3 +2618,111 @@ def test_pdf_wave4_spread_wide_table_boundaries_dot_leaders_and_mixed_cmap() -> 
     assert len(ifrs_res.tables) == 1
     assert any("31 December" in " ".join(r) for r in ifrs_res.tables[0].rows[:2])
     assert any("612.4" in r and "580.1" in r for r in ifrs_res.tables[0].rows)
+
+    a4_6col = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 40 520 Tm (Entity Name) Tj 1 0 0 1 180 520 Tm (Country) Tj 1 0 0 1 285 520 Tm (Class) Tj "
+        b"1 0 0 1 430 520 Tm (Principal Activity) Tj 1 0 0 1 600 520 Tm (Held) Tj 1 0 0 1 700 520 Tm (Profit) Tj "
+        b"1 0 0 1 40 502 Tm (Alpha Ltd) Tj 1 0 0 1 180 502 Tm (UK) Tj 1 0 0 1 285 502 Tm (OS) Tj "
+        b"1 0 0 1 430 502 Tm (Holding company) Tj 1 0 0 1 600 502 Tm (100%) Tj 1 0 0 1 700 502 Tm (12.4) Tj "
+        b"1 0 0 1 40 484 Tm (Beta Ltd) Tj 1 0 0 1 180 484 Tm (UK) Tj 1 0 0 1 285 484 Tm (OS) Tj "
+        b"1 0 0 1 430 484 Tm (Retail banking) Tj 1 0 0 1 600 484 Tm (100%) Tj 1 0 0 1 700 484 Tm (18.1) Tj "
+        b"1 0 0 1 40 466 Tm (Gamma Ltd) Tj 1 0 0 1 180 466 Tm (UK) Tj 1 0 0 1 285 466 Tm (OS) Tj "
+        b"1 0 0 1 430 466 Tm (Asset management) Tj 1 0 0 1 600 466 Tm (100%) Tj 1 0 0 1 700 466 Tm (9.3) Tj "
+        b"1 0 0 1 40 448 Tm (Delta Ltd) Tj 1 0 0 1 180 448 Tm (UK) Tj 1 0 0 1 285 448 Tm (OS) Tj "
+        b"1 0 0 1 430 448 Tm (Insurance services) Tj 1 0 0 1 600 448 Tm (100%) Tj 1 0 0 1 700 448 Tm (7.5) Tj "
+        b"1 0 0 1 40 430 Tm (Epsilon Ltd) Tj 1 0 0 1 180 430 Tm (UK) Tj 1 0 0 1 285 430 Tm (OS) Tj "
+        b"1 0 0 1 430 430 Tm (Treasury funding) Tj 1 0 0 1 600 430 Tm (100%) Tj 1 0 0 1 700 430 Tm (4.2) Tj "
+        b"ET"
+    )
+    a4_6_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 842 595]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(a4_6col),
+            ]
+        )
+    )
+    assert isinstance(a4_6_res, PdfDocument)
+    assert len(a4_6_res.tables) == 1
+    assert len(a4_6_res.tables[0].rows[0]) == 6
+
+    pv_stream = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 50 760 Tm (Unique visitors) Tj 1 0 0 1 220 760 Tm (89) Tj "
+        b"1 0 0 1 50 742 Tm (Page views) Tj 1 0 0 1 220 742 Tm (142) Tj "
+        b"ET"
+    )
+    pv_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(pv_stream),
+            ]
+        )
+    )
+    assert isinstance(pv_res, PdfDocument)
+    assert len(pv_res.tables) == 1
+    assert pv_res.tables[0].rows[-1] == ("Page views", "142")
+
+    chrome_p1 = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 50 800 Tm (Annual Report) Tj 1 0 0 1 500 800 Tm (14) Tj "
+        b"1 0 0 1 50 40 Tm (Strategic report) Tj 1 0 0 1 180 40 Tm (Governance) Tj 1 0 0 1 320 40 Tm (Financials) Tj 1 0 0 1 500 40 Tm (14) Tj "
+        b"ET"
+    )
+    chrome_p2 = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 50 760 Tm (Segment) Tj 1 0 0 1 220 760 Tm (2025) Tj 1 0 0 1 310 760 Tm (2024) Tj 1 0 0 1 400 760 Tm (Change) Tj "
+        b"1 0 0 1 50 742 Tm (Core) Tj 1 0 0 1 220 742 Tm (100) Tj 1 0 0 1 310 742 Tm (90) Tj 1 0 0 1 400 742 Tm (11%) Tj "
+        b"ET"
+    )
+    chrome_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 6 0 R>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 7 0 R>>",
+                _font_obj(),
+                _stream_obj(chrome_p1),
+                _stream_obj(chrome_p2),
+            ]
+        )
+    )
+    assert isinstance(chrome_res, PdfDocument)
+    assert len(chrome_res.tables) == 1
+    assert chrome_res.tables[0].page_numbers == (2,)
+    assert chrome_res.tables[0].rows[0] == ("Segment", "2025", "2024", "Change")
+
+    tight_dot = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 50 740 Tm (Line Item) Tj 1 0 0 1 340 740 Tm (2025) Tj 1 0 0 1 420 740 Tm (2024) Tj "
+        b"1 0 0 1 50 722 Tm (Corrugated Packaging) Tj 1 0 0 1 155 722 Tm (.) Tj 1 0 0 1 163 722 Tm (.) Tj 1 0 0 1 171 722 Tm (.) Tj 1 0 0 1 179 722 Tm (.) Tj 1 0 0 1 340 722 Tm (47.9) Tj 1 0 0 1 420 722 Tm (41.2) Tj "
+        b"1 0 0 1 50 704 Tm (Cash) Tj 1 0 0 1 155 704 Tm (.) Tj 1 0 0 1 163 704 Tm (.) Tj 1 0 0 1 171 704 Tm (.) Tj 1 0 0 1 179 704 Tm (.) Tj 1 0 0 1 340 704 Tm (13.0) Tj 1 0 0 1 420 704 Tm (9.4) Tj "
+        b"ET"
+    )
+    tight_dot_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(tight_dot),
+            ]
+        )
+    )
+    assert isinstance(tight_dot_res, PdfDocument)
+    assert len(tight_dot_res.tables) == 1
+    assert tight_dot_res.tables[0].rows == (
+        ("Line Item", "2025", "2024"),
+        ("Corrugated Packaging", "47.9", "41.2"),
+        ("Cash", "13.0", "9.4"),
+    )

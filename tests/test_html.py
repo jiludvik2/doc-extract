@@ -792,3 +792,51 @@ def test_html_css_at_rule_eof_3d_transforms_and_inherited_tail_regressions() -> 
             "HIDDEN_AFTER_TR",
         ):
             assert leaked not in view, f"Unexpected leak {leaked!r} in {view!r}"
+
+
+def test_html_wave_a_colspan_ixbrl_block_tables_and_nested_table() -> None:
+    colspan_html = (
+        b"<html><body><table>"
+        b"<tr><th></th><th colspan='2'>Revenue</th><th colspan='2'>Profit</th></tr>"
+        b"<tr><th>Line</th><th>2025</th><th>2024</th><th>2025</th><th>2024</th></tr>"
+        b"<tr><td>Group</td><td>100</td><td>90</td><td>20</td><td>15</td></tr>"
+        b"</table></body></html>"
+    )
+    res_cs = extract_html(colspan_html, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_cs, HtmlDocument)
+    assert res_cs.tables[0][0] == ("", "Revenue", "", "Profit", "")
+    assert res_cs.tables[0][1] == ("Line", "2025", "2024", "2025", "2024")
+    assert "|  | Revenue |  | Profit |  |" in (res_cs.markdown or "")
+
+    huge_cs = b"<html><body><table><tr><td colspan='9999'>Wide</td><td>End</td></tr></table></body></html>"
+    res_huge = extract_html(huge_cs)
+    assert isinstance(res_huge, HtmlDocument)
+    assert len(res_huge.tables[0][0]) == 65
+
+    ix_cont_tbl = (
+        b'<html xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"><body>'
+        b'<ix:nonNumeric name="x:note" contextRef="c1" continuedAt="k1">Intro text</ix:nonNumeric>'
+        b'<ix:continuation id="k1"><table><tr><th>Segment</th><th>2024</th></tr>'
+        b"<tr><td>Thermal</td><td>418.2</td></tr></table></ix:continuation>"
+        b"</body></html>"
+    )
+    res_ix = extract_html(
+        ix_cont_tbl, options=HtmlOptions(include_markdown=True), declared_hint=".xhtml"
+    )
+    assert isinstance(res_ix, HtmlDocument)
+    md_ix = res_ix.markdown or ""
+    assert md_ix.count("| --- |") == 1
+    assert "| Thermal | 418.2 |" in md_ix
+
+    nested_2x2 = (
+        b"<html><body><table><tr><td>Price(s) and volume(s)</td>"
+        b"<td><table><tr><th>Price(s)</th><th>Volume(s)</th></tr>"
+        b"<tr><td>855.519p</td><td>3,072</td></tr></table></td></tr></table></body></html>"
+    )
+    res_n = extract_html(nested_2x2, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_n, HtmlDocument)
+    assert res_n.tables[0][0][1] == "Price(s) | Volume(s); 855.519p | 3,072"
+    assert (
+        "| Price(s) and volume(s) | Price(s) \\| Volume(s); 855.519p \\| 3,072 |"
+        in (res_n.markdown or "")
+    )

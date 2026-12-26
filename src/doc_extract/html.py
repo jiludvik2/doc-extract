@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from os import PathLike
 from typing import Literal, TypeAlias, assert_never
@@ -164,6 +165,10 @@ class HtmlDocument:
     primary_article_markdown: str | None = None
 
 
+_MAX_COLSPAN = 64
+_MAX_TABLE_COLS = 256
+
+
 @dataclass(slots=True)
 class _RenderContext:
     scan: _ScanState
@@ -176,6 +181,7 @@ class _RenderContext:
     emitted_conts: set[str] = field(default_factory=set)
     include_md_links: bool = False
     vis: InheritedVisibility = field(default_factory=InheritedVisibility)
+    md_block_nodes: set[lxml_html.HtmlElement] | None = None
 
 
 def _map_security_error(
@@ -575,6 +581,33 @@ def _resolve_render_ctx(
     return replace(ctx, vis=next_vis) if next_vis != ctx.vis else ctx
 
 
+def _render_nested_table_inline(
+    tbl_el: lxml_html.HtmlElement,
+    buf: _LineBuf,
+    ctx: _RenderContext,
+    render_cell: Callable[[lxml_html.HtmlElement, _RenderContext], str],
+) -> None:
+    row_texts: list[str] = []
+    for tr in _find_matching(tbl_el, lambda n: _local_tag(n.tag) == "tr"):
+        if _closest_ancestor(tr, ("table",)) is not tbl_el:
+            continue
+        hard_hidden, tr_vis = _node_visibility(tr, ctx.scan)
+        if hard_hidden:
+            continue
+        cell_ctx = replace(ctx, in_table_cell=True, vis=tr_vis)
+        cells = [
+            txt
+            for c in tr
+            if _local_tag(c.tag) in ("td", "th") and (txt := render_cell(c, cell_ctx))
+        ]
+        if cells:
+            row_texts.append(" | ".join(cells))
+    if row_texts:
+        _buf_append_text(buf, " ")
+        _buf_append_text(buf, "; ".join(row_texts))
+        _buf_append_text(buf, " ")
+
+
 def _render_element(
     node: lxml_html.HtmlElement, buf: _LineBuf, ctx: _RenderContext
 ) -> None:
@@ -592,6 +625,8 @@ def _render_element(
             _handle_cfemail(node, attrs, buf, el_ctx)
     elif tag == "a" and el_ctx.include_md_links and not el_ctx.vis.is_hidden:
         _render_md_anchor(node, attrs, buf, el_ctx)
+    elif tag == "table" and el_ctx.in_table_cell:
+        _render_nested_table_inline(node, buf, el_ctx, _render_cell_text)
     elif tag == "tr" and not el_ctx.in_table_cell:
         _render_table_row(node, buf, el_ctx)
     else:
@@ -605,6 +640,33 @@ def _closest_ancestor(
     return next(
         (a for a in node.iterancestors() if _local_tag(a.tag) in tag_names), None
     )
+
+
+def _parse_colspan(raw: str | None) -> int:
+    if not raw:
+        return 1
+    try:
+        val = int(raw.strip())
+    except ValueError:
+        return 1
+    return min(max(val, 1), _MAX_COLSPAN)
+
+
+def _extract_table_row_cells(
+    tr: lxml_html.HtmlElement, cell_ctx: _RenderContext
+) -> list[str]:
+    row_cells: list[str] = []
+    for c in tr:
+        if _local_tag(c.tag) not in ("td", "th"):
+            continue
+        remain = _MAX_TABLE_COLS - len(row_cells)
+        if remain <= 0:
+            break
+        eff_span = min(_parse_colspan(c.attrib.get("colspan")), remain)
+        row_cells.append(_render_cell_text(c, cell_ctx))
+        if eff_span > 1:
+            row_cells.extend([""] * (eff_span - 1))
+    return row_cells
 
 
 def _extract_tables(
@@ -625,11 +687,7 @@ def _extract_tables(
             cell_ctx = _RenderContext(
                 scan=scan, in_table_cell=True, record_gaps=False, vis=tr_vis
             )
-            row_cells = [
-                _render_cell_text(c, cell_ctx)
-                for c in tr
-                if _local_tag(c.tag) in ("td", "th")
-            ]
+            row_cells = _extract_table_row_cells(tr, cell_ctx)
             if any(row_cells):
                 rows.append(tuple(row_cells))
         if rows:
@@ -735,22 +793,92 @@ def _is_md_block_tag(tag: str) -> bool:
     )
 
 
-def _is_md_block_node(node: lxml_html.HtmlElement) -> bool:
+def _mark_cont_block_nodes(
+    root: lxml_html.HtmlElement,
+    scan: _ScanState,
+    block_nodes: set[lxml_html.HtmlElement],
+) -> None:
+    rev_cont: dict[str, list[str]] = {}
+    queue: list[str] = []
+    for cid, cont_el in scan.cont_map.items():
+        if cont_el in block_nodes or _has_block_descendant(cont_el):
+            block_nodes.add(cont_el)
+            queue.append(cid)
+        next_cid = _attrs_dict(cont_el).get("continuedat")
+        if next_cid:
+            rev_cont.setdefault(next_cid, []).append(cid)
+    seen_cids = set(queue)
+    while queue:
+        cur_cid = queue.pop()
+        for prev_cid in rev_cont.get(cur_cid, ()):
+            if prev_cid not in seen_cids:
+                seen_cids.add(prev_cid)
+                block_nodes.add(scan.cont_map[prev_cid])
+                queue.append(prev_cid)
+    if seen_cids:
+        _propagate_cont_blocks(root, block_nodes, seen_cids)
+
+
+def _compute_md_block_nodes(
+    root: lxml_html.HtmlElement, scan: _ScanState
+) -> set[lxml_html.HtmlElement]:
+    block_nodes: set[lxml_html.HtmlElement] = set()
+    stack: list[tuple[lxml_html.HtmlElement, bool]] = [(root, False)]
+    while stack:
+        node, visited = stack.pop()
+        tag = _local_tag(node.tag)
+        if tag == "#comment":
+            continue
+        if not visited:
+            stack.append((node, True))
+            stack.extend((child, False) for child in reversed(list(node)))
+            continue
+        if _is_md_block_tag(tag) or any(child in block_nodes for child in node):
+            block_nodes.add(node)
+    if scan.cont_map:
+        _mark_cont_block_nodes(root, scan, block_nodes)
+    return block_nodes
+
+
+def _has_block_descendant(node: lxml_html.HtmlElement) -> bool:
+    stack = list(node)
+    while stack:
+        cur = stack.pop()
+        tag = _local_tag(cur.tag)
+        if tag == "#comment":
+            continue
+        if _is_md_block_tag(tag):
+            return True
+        stack.extend(cur)
+    return False
+
+
+def _propagate_cont_blocks(
+    root: lxml_html.HtmlElement,
+    block_nodes: set[lxml_html.HtmlElement],
+    cont_block_ids: set[str],
+) -> None:
+    stack: list[tuple[lxml_html.HtmlElement, bool]] = [(root, False)]
+    while stack:
+        node, visited = stack.pop()
+        if not visited:
+            stack.append((node, True))
+            stack.extend((child, False) for child in reversed(list(node)))
+            continue
+        cid = _attrs_dict(node).get("continuedat")
+        if (cid and cid in cont_block_ids) or any(
+            child in block_nodes for child in node
+        ):
+            block_nodes.add(node)
+
+
+def _is_md_block_node(node: lxml_html.HtmlElement, ctx: _RenderContext) -> bool:
     tag = _local_tag(node.tag)
     if tag == "#comment":
         return False
-    if _is_md_block_tag(tag):
-        return True
-    return (
-        "-" in tag
-        and not tag.startswith("ix:")
-        and any(
-            d is not node
-            and isinstance(d.tag, str)
-            and _is_md_block_tag(_local_tag(d.tag))
-            for d in node.iter()
-        )
-    )
+    if ctx.md_block_nodes is not None:
+        return node in ctx.md_block_nodes
+    return _is_md_block_tag(tag)
 
 
 def _flush_inline_buf(buf: _LineBuf, lines: list[str]) -> None:
@@ -789,10 +917,39 @@ def _render_leaf_md(node: lxml_html.HtmlElement, ctx: _RenderContext) -> str:
     return " ".join(seg for seg, synth in buf.segments if not synth)
 
 
+def _append_md_cont_chain(
+    cont_id: str | None, lines: list[str], ctx: _RenderContext
+) -> None:
+    if not cont_id:
+        return
+    cont_ctx = replace(ctx, inside_cont=True)
+    while cont_id and cont_id in ctx.scan.cont_map and cont_id not in ctx.emitted_conts:
+        ctx.emitted_conts.add(cont_id)
+        cont_node = ctx.scan.cont_map[cont_id]
+        hard_hidden, next_vis = _eval_visibility(
+            _attrs_dict(cont_node), ctx.scan, cont_ctx.vis
+        )
+        if not hard_hidden:
+            node_ctx = (
+                replace(cont_ctx, vis=next_vis)
+                if next_vis != cont_ctx.vis
+                else cont_ctx
+            )
+            _append_md_container(cont_node, lines, node_ctx)
+        cont_id = _attrs_dict(cont_node).get("continuedat")
+
+
 def _append_md_container(
     node: lxml_html.HtmlElement, lines: list[str], ctx: _RenderContext
 ) -> None:
-    if not any(_is_md_block_node(c) for c in node):
+    cont_id = _attrs_dict(node).get("continuedat")
+    cont_is_block = (
+        bool(cont_id)
+        and cont_id in ctx.scan.cont_map
+        and ctx.md_block_nodes is not None
+        and ctx.scan.cont_map[cont_id] in ctx.md_block_nodes
+    )
+    if not any(_is_md_block_node(c, ctx) for c in node) and not cont_is_block:
         if txt := _render_leaf_md(node, ctx):
             lines.append(txt)
         return
@@ -800,13 +957,15 @@ def _append_md_container(
     if not ctx.vis.is_hidden:
         _buf_append_text(inline_buf, node.text)
     for child in node:
-        if _is_md_block_node(child):
+        if _is_md_block_node(child, ctx):
             _flush_inline_buf(inline_buf, lines)
             _append_md_node(child, lines, ctx)
             _append_visible_tail(inline_buf, child, ctx)
         else:
             _render_element(child, inline_buf, ctx)
     _flush_inline_buf(inline_buf, lines)
+    if cont_id and not ctx.vis.is_hidden:
+        _append_md_cont_chain(cont_id, lines, ctx)
 
 
 def _pre_code_lang(node: lxml_html.HtmlElement) -> str:
@@ -967,6 +1126,10 @@ def _append_md_node(
     attrs = _attrs_dict(node)
     if _should_skip_element(node, tag, attrs, ctx):
         return
+    if tag == "ix:continuation" and (cid := attrs.get("id", "")):
+        if cid in ctx.emitted_conts:
+            return
+        ctx.emitted_conts.add(cid)
     hard_hidden, next_vis = _eval_visibility(attrs, ctx.scan, ctx.vis)
     if hard_hidden:
         return
@@ -987,6 +1150,7 @@ def _format_markdown(
         in_article_only=in_article_only,
         record_gaps=False,
         include_md_links=True,
+        md_block_nodes=_compute_md_block_nodes(root, scan),
     )
     _append_md_node(root, lines, ctx)
     return "\n\n".join(lines)

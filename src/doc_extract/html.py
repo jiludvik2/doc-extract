@@ -74,6 +74,10 @@ _CF_CHALLENGE_CUES = (
 )
 _PF_ID_RE = re.compile(r"^pf([0-9]+|[0-9a-fA-F]+)$")
 _COOKIE_TOKEN_RE = re.compile(r"\b(?:cookie|consent|gdpr|onetrust|cybotcookie)\b", re.I)
+_ARIA_HIDDEN_CHROME_RE = re.compile(
+    r"(?:^|[\s_-])(?:modal|dropdown|menu|tooltip|copy-md|keys)(?:$|[\s_-])", re.I
+)
+_UI_WIDGET_CHROME_RE = re.compile(r"\bcopy-md-group\b", re.I)
 _CODE_LANG_RE = re.compile(r"^[A-Za-z0-9_+#.-]{1,32}$")
 _BACKTICK_RUN_RE = re.compile(r"`+")
 
@@ -304,7 +308,7 @@ def _ensure_link_metrics(root: lxml_html.HtmlElement, scan: _ScanState) -> None:
             continue
         tag = _local_tag(node.tag)
         if tag == "#comment" or tag in ("ix:exclude", "ix:hidden"):
-            metrics[node] = (0, 0, 0)
+            metrics[node] = (0, 0, 0, False)
             continue
         if not visited:
             stack.append((node, True))
@@ -313,11 +317,18 @@ def _ensure_link_metrics(root: lxml_html.HtmlElement, scan: _ScanState) -> None:
         total = _norm_text_len(node.text)
         a_cnt = 0
         a_chars = 0
+        has_content_desc = False
         for child in node:
             ctag = _local_tag(child.tag)
             if ctag not in ("#comment", "ix:exclude", "ix:hidden"):
-                ct, ca_cnt, ca_chars = metrics.get(child, (0, 0, 0))
+                ct, ca_cnt, ca_chars, c_desc = metrics.get(child, (0, 0, 0, False))
                 total += ct
+                has_content_desc = (
+                    has_content_desc
+                    or c_desc
+                    or ctag == "table"
+                    or ctag in _HEADING_LEVELS
+                )
                 if ctag == "a":
                     a_cnt += 1
                     a_chars += ct
@@ -325,7 +336,7 @@ def _ensure_link_metrics(root: lxml_html.HtmlElement, scan: _ScanState) -> None:
                     a_cnt += ca_cnt
                     a_chars += ca_chars
             total += _norm_text_len(child.tail)
-        metrics[node] = (total, a_cnt, a_chars)
+        metrics[node] = (total, a_cnt, a_chars, has_content_desc)
 
 
 def _is_high_link_density_chrome(
@@ -337,10 +348,53 @@ def _is_high_link_density_chrome(
     if metric is None:
         _ensure_link_metrics(node, ctx.scan)
         metric = ctx.scan.link_metrics[node]
-    total_chars, anchor_count, anchor_chars = metric
+    total_chars, anchor_count, anchor_chars, has_content_desc = metric
+    if has_content_desc:
+        return False
+    if tag in ("ul", "ol"):
+        parent = node.getparent()
+        if parent is not None and _local_tag(parent.tag) == "li":
+            return False
+    if tag == "p" and any(
+        _local_tag(a.tag) in ("article", "main") for a in node.iterancestors()
+    ):
+        txt = _collect_raw_text(node, skip_exclude=True, skip_void=True)
+        if ":" in txt or "," in txt:
+            return False
     return (
         0 < total_chars < 400 and anchor_count >= 3 and anchor_chars * 2 > total_chars
     )
+
+
+def _is_article_header_chrome(node: lxml_html.HtmlElement, role: str) -> bool:
+    if role == "banner":
+        return True
+    if any(_local_tag(a.tag) == "article" for a in node.iterancestors()):
+        return False
+    if not any(_local_tag(a.tag) == "main" for a in node.iterancestors()):
+        return True
+    has_heading = False
+    for el in node.iter():
+        if not isinstance(el.tag, str):
+            continue
+        ltag = _local_tag(el.tag)
+        if ltag == "nav":
+            return True
+        if ltag in _HEADING_LEVELS:
+            has_heading = True
+    return not has_heading
+
+
+def _is_aria_or_widget_chrome(
+    tag: str, role: str, cls: str, attrs: dict[str, str], ident: str
+) -> bool:
+    if attrs.get("aria-hidden", "").lower() == "true" and (
+        tag == "textarea"
+        or role in ("dialog", "menu", "tooltip")
+        or bool(ident.strip() and _ARIA_HIDDEN_CHROME_RE.search(ident))
+    ):
+        return True
+    return tag == "div" and bool(_UI_WIDGET_CHROME_RE.search(cls))
 
 
 def _is_article_chrome(
@@ -348,11 +402,16 @@ def _is_article_chrome(
 ) -> bool:
     tag = _local_tag(node.tag)
     role = attrs.get("role", "").lower()
+    cls = attrs.get("class", "")
+    ident = f"{attrs.get('id', '')} {cls}"
+    if _is_aria_or_widget_chrome(tag, role, cls, attrs, ident):
+        return True
+    if tag == "aside" and "quote" in cls.lower().split() and role != "complementary":
+        return False
     if tag in _CHROME_TAGS or role in _CHROME_ROLES:
         return True
     if tag == "header":
-        return not any(_local_tag(a.tag) == "article" for a in node.iterancestors())
-    ident = f"{attrs.get('id', '')} {attrs.get('class', '')}"
+        return _is_article_header_chrome(node, role)
     if (
         ident.strip()
         and _COOKIE_TOKEN_RE.search(ident)
@@ -513,6 +572,10 @@ def _should_skip_element(
     if ctx.in_article_only and _is_article_chrome(node, attrs, ctx):
         return True
     if tag == "noscript" and _should_skip_noscript(node):
+        return True
+    if attrs.get("aria-hidden", "").lower() == "true" and (
+        tag == "textarea" or "katex-html" in attrs.get("class", "").split()
+    ):
         return True
     return (
         tag == "span"
@@ -752,6 +815,37 @@ def _select_primary_article_root(
         reverse=True,
     )
     top = visible[0]
+    top_tag = _local_tag(top.tag)
+    top_role = _attrs_dict(top).get("role", "").lower()
+    if top_tag == "main" or top_role == "main":
+        inner_articles = [
+            el
+            for el in visible
+            if el is not top
+            and _is_article(el)
+            and any(a is top for a in el.iterancestors())
+            and not any(_is_article(a) for a in el.iterancestors())
+        ]
+        inner_articles.sort(key=lambda el: lengths[el], reverse=True)
+        if inner_articles:
+            art = inner_articles[0]
+            if (
+                lengths[art] >= 300
+                and lengths[art] * 2 >= lengths[top]
+                and (
+                    any(
+                        isinstance(d.tag, str) and _local_tag(d.tag) == "h1"
+                        for d in art.iter()
+                    )
+                    or not any(
+                        isinstance(d.tag, str)
+                        and _local_tag(d.tag) == "h1"
+                        and not any(_is_article(a) for a in d.iterancestors())
+                        for d in top.iter()
+                    )
+                )
+            ):
+                return art
     parent = top.getparent()
     if parent is not None and parent is not root and _is_article(top):
         top_len = lengths[top]

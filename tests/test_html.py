@@ -840,3 +840,63 @@ def test_html_wave_a_colspan_ixbrl_block_tables_and_nested_table() -> None:
         "| Price(s) and volume(s) | Price(s) \\| Volume(s); 855.519p \\| 3,072 |"
         in (res_n.markdown or "")
     )
+
+
+def test_html_wave_b_katex_article_precision_and_aria_hidden_chrome() -> None:
+    katex_html = (
+        b"<html><body><article><h1>Bounds</h1>"
+        b"<p>If <span class='katex'><span class='katex-mathml'><math><mrow><mi>D</mi><mo>=</mo><mi>C</mi><mi>R</mi></mrow>"
+        b"<annotation encoding='application/x-tex'>D=CR</annotation></math></span>"
+        b"<span class='katex-html' aria-hidden='true'>D=CR</span></span> holds.</p>"
+        b"<div class='copy-md-group'><button>Copy page</button></div>"
+        b"<div class='copy-md-dropdown' aria-hidden='true'>Copy as Markdown</div>"
+        b"<textarea class='vp-raw-markdown' aria-hidden='true'>RAW_DUP_TEXT</textarea>"
+        b"<div class='modal fade' aria-hidden='true'>Cookie modal disclaimer</div>"
+        b"<p class='authors'><a href='/a'>Alice</a>, <a href='/b'>Bob</a>, <a href='/c'>Carol</a></p>"
+        b"<div id='staff'><h2>Instructors</h2><a href='/1'>D1</a> <a href='/2'>D2</a> <a href='/3'>D3</a></div>"
+        b"<ul><li>Section 8: "
+        + b"Detailed table of contents entry description. "
+        * 10
+        + b"<ul><li><a href='#8.1'>8.1</a></li><li><a href='#8.2'>8.2</a></li><li><a href='#8.3'>8.3</a></li></ul></li></ul>"
+        b"<aside class='quote no-group'><p>Quoted peer point.</p></aside>"
+        b"<aside class='sidebar'>Sidebar noise</aside>"
+        b"</article></body></html>"
+    )
+    res_k = extract_html(katex_html, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_k, HtmlDocument)
+    pa = res_k.primary_article
+    assert "If D=CR holds." in pa
+    assert "D=CRD=CR" not in pa
+    assert "Copy page" not in pa
+    assert "Copy as Markdown" not in pa
+    assert "RAW_DUP_TEXT" not in pa
+    assert "Cookie modal disclaimer" not in pa
+    assert "Alice" in pa and "Carol" in pa
+    assert "Instructors" in pa and "D1" in pa and "D3" in pa
+    assert "8.1" in pa and "8.3" in pa
+    assert "Quoted peer point." in pa
+    assert "Sidebar noise" not in pa
+
+    repo_html = (
+        b"<html><body><main id='js-repo-pjax-container'>"
+        b"<div>Go to file Latest commit Releases Packages</div>"
+        b"<article class='markdown-body'><h1>Project</h1><p>"
+        + (b"Substantive readme prose line. " * 20)
+        + b"</p></article></main></body></html>"
+    )
+    res_repo = extract_html(repo_html)
+    assert isinstance(res_repo, HtmlDocument)
+    assert "Substantive readme prose line." in res_repo.primary_article
+    assert "Go to file" not in res_repo.primary_article
+    assert "Releases" not in res_repo.primary_article
+
+    main_hdr_html = (
+        b"<html><body><main><div><header><h1>Market Report</h1>"
+        b"<time>Mar 26, 2021</time></header>"
+        b"<p>Shares rose 14.40% following strong trading.</p></div></main></body></html>"
+    )
+    res_mh = extract_html(main_hdr_html)
+    assert isinstance(res_mh, HtmlDocument)
+    assert "Market Report" in res_mh.primary_article
+    assert "Mar 26, 2021" in res_mh.primary_article
+    assert "Shares rose 14.40%" in res_mh.primary_article

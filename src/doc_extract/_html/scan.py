@@ -50,7 +50,18 @@ _IX_LOCAL_TAGS = frozenset(
 _RC_RE = re.compile(r"\$RC\(\s*['\"]([^'\"]+)['\"]\s*,\s*['\"]([^'\"]+)['\"]\s*\)")
 _DATA_URI_B64_RE = re.compile(r"data\s*:[^;\"'\s)]+;base64,", re.I)
 _VOID_SKIP_TAGS = frozenset(
-    {"head", "script", "style", "svg", "ix:header", "ix:hidden", "ix:exclude", "img"}
+    {
+        "head",
+        "script",
+        "style",
+        "svg",
+        "ix:header",
+        "ix:hidden",
+        "ix:exclude",
+        "img",
+        "annotation",
+        "annotation-xml",
+    }
 )
 
 
@@ -164,7 +175,7 @@ class _ScanState:
     has_active_script: bool = False
     has_unhydrated_shell: bool = False
     notices: list[str] = field(default_factory=list)
-    link_metrics: dict[lxml_html.HtmlElement, tuple[int, int, int]] = field(
+    link_metrics: dict[lxml_html.HtmlElement, tuple[int, int, int, bool]] = field(
         default_factory=dict
     )
     css_rules: StylesheetHideRules = field(default_factory=StylesheetHideRules)

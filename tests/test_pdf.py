@@ -2124,3 +2124,100 @@ def test_pdf_outlines_resolution_cycles_and_limits() -> None:
     assert isinstance(cap_depth, PdfDocument)
     assert all(e.level == 0 for e in cap_depth.outlines)
     assert len(cap_depth.outlines) == 4
+
+
+def test_wave3_review_regressions_guarded() -> None:
+    from doc_extract._pdf.layout import TextFrag, merge_unaligned_prose_gaps
+
+    labeled_parts = [
+        b"BT /F1 8 Tf "
+        b"1 0 0 1 30 714 Tm (Series) Tj 1 0 0 1 130 714 Tm (Year) Tj "
+        b"1 0 0 1 180 714 Tm (Jan) Tj 1 0 0 1 225 714 Tm (Feb) Tj "
+        b"1 0 0 1 270 714 Tm (Mar) Tj 1 0 0 1 315 714 Tm (Apr) Tj "
+        b"1 0 0 1 360 714 Tm (May) Tj 1 0 0 1 405 714 Tm (Jun) Tj "
+        b"1 0 0 1 455 714 Tm (YTD) Tj "
+    ]
+    names = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta"]
+    for idx, name in enumerate(names):
+        y = 700 - idx * 14
+        yr = 2014 + idx
+        labeled_parts.append(
+            f"1 0 0 1 30 {y} Tm (Fund {name}) Tj 1 0 0 1 130 {y} Tm ({yr}) Tj "
+            f"1 0 0 1 180 {y} Tm (1.{idx}) Tj 1 0 0 1 225 {y} Tm (2.{idx}) Tj "
+            f"1 0 0 1 270 {y} Tm (0.{idx}) Tj 1 0 0 1 315 {y} Tm (-0.{idx}) Tj "
+            f"1 0 0 1 360 {y} Tm (1.5) Tj 1 0 0 1 405 {y} Tm (0.9) Tj "
+            f"1 0 0 1 455 {y} Tm (5.{idx}) Tj ".encode("ascii")
+        )
+    labeled_parts.append(b"ET")
+    labeled_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(b"".join(labeled_parts)),
+        ]
+    )
+    labeled_doc = extract_pdf(labeled_pdf)
+    assert isinstance(labeled_doc, PdfDocument)
+    assert any(
+        ln.startswith("Fund Alpha\t2014\t")
+        for ln in labeled_doc.plain_reading_order.splitlines()
+    )
+    assert any(
+        ln.startswith("Series\tYear\t")
+        for ln in labeled_doc.plain_reading_order.splitlines()
+    )
+
+    status_stream = (
+        b"BT /F1 8 Tf "
+        b"1 0 0 1 72 720 Tm (Check description) Tj 1 0 0 1 160 720 Tm (Result) Tj "
+        b"1 0 0 1 72 706 Tm (Ingress filter rules) Tj 1 0 0 1 160 706 Tm (pass) Tj "
+        b"1 0 0 1 72 692 Tm (Storage rule check) Tj 1 0 0 1 160 692 Tm (pass) Tj "
+        b"1 0 0 1 72 678 Tm (Audit trail check) Tj 1 0 0 1 160 678 Tm (pass) Tj "
+        b"1 0 0 1 72 664 Tm (Daily job capture) Tj 1 0 0 1 160 664 Tm (pass) Tj "
+        b"ET"
+    )
+    status_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(status_stream),
+        ]
+    )
+    status_doc = extract_pdf(status_pdf)
+    assert isinstance(status_doc, PdfDocument)
+    for prefix in (
+        "Ingress filter rules\tpass",
+        "Storage rule check\tpass",
+        "Audit trail check\tpass",
+        "Daily job capture\tpass",
+    ):
+        assert prefix in status_doc.plain_reading_order
+
+    three_col = [
+        [
+            TextFrag("Alpha service", 72.0, 700.0, 140.0, 708.0),
+            TextFrag("active", 155.0, 700.0, 180.0, 708.0),
+            TextFrag("10.0", 220.0, 700.0, 240.0, 708.0),
+        ],
+        [
+            TextFrag("Bravo service", 72.0, 686.0, 140.0, 694.0),
+            TextFrag("closed", 155.0, 686.0, 180.0, 694.0),
+            TextFrag("20.0", 220.0, 686.0, 240.0, 694.0),
+        ],
+        [
+            TextFrag("Charlie task", 72.0, 672.0, 140.0, 680.0),
+            TextFrag("paused", 155.0, 672.0, 180.0, 680.0),
+            TextFrag("30.0", 220.0, 672.0, 240.0, 680.0),
+        ],
+        [
+            TextFrag("Delta worker", 72.0, 658.0, 140.0, 666.0),
+            TextFrag("active", 155.0, 658.0, 180.0, 666.0),
+            TextFrag("40.0", 220.0, 658.0, 240.0, 666.0),
+        ],
+    ]
+    merged_3 = merge_unaligned_prose_gaps(three_col)
+    assert all(len(r) == 3 for r in merged_3)

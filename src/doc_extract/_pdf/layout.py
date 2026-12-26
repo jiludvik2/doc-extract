@@ -459,11 +459,47 @@ def _is_justified_wide_gap(
     )
 
 
+_JUSTIFIED_TAIL_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "is",
+        "its",
+        "of",
+        "on",
+        "or",
+        "over",
+        "per",
+        "that",
+        "the",
+        "their",
+        "to",
+        "under",
+        "upon",
+        "via",
+        "which",
+        "who",
+        "with",
+    }
+)
+
+
 def _is_justified_margin_tail(
     row: list[TextFrag],
     prev: TextFrag,
     frag: TextFrag,
     right_xs: list[float],
+    x0_xs: list[float],
 ) -> bool:
     if prev.text.rstrip().endswith(":"):
         return False
@@ -481,6 +517,8 @@ def _is_justified_margin_tail(
         and len(prev_toks[-1]) >= 3
         and not any(c.isdigit() for c in frag.text)
     ):
+        return False
+    if frag_toks[0] not in _JUSTIFIED_TAIL_WORDS and _has_near(x0_xs, frag.x0, 4):
         return False
     return _has_near(right_xs, row[-1].x1, 4)
 
@@ -501,16 +539,20 @@ def merge_unaligned_prose_gaps(rows: list[list[TextFrag]]) -> list[list[TextFrag
         merged, last_i = [row[0]], len(row) - 1
         for col_i, frag in enumerate(row[1:], start=1):
             prev = merged[-1]
-            aligned = (
+            global_aligned = (
                 (len(row) == 2 and prev.text.rstrip().endswith(":"))
-                or _nbr_col_aligned(rows, nbr_xs, idx, col_i, prev)
                 or _has_near(x0_xs, frag.x0, 4)
                 or _has_near(x1_xs, prev.x1, 4)
                 or (col_i < last_i and _has_near(ix1_xs, frag.x1, 4))
             )
+            aligned = global_aligned or _nbr_col_aligned(rows, nbr_xs, idx, col_i, prev)
             wide = (frag.x0 - prev.x1) >= 22.0
             if (
-                aligned and not _is_justified_margin_tail(row, prev, frag, right_xs)
+                aligned
+                and not (
+                    (col_i == last_i or not global_aligned)
+                    and _is_justified_margin_tail(row, prev, frag, right_xs, x0_xs)
+                )
             ) or (wide and not _is_justified_wide_gap(row, prev, frag, right_xs)):
                 merged.append(frag)
                 continue

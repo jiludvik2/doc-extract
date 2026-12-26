@@ -163,10 +163,14 @@ def _is_sidebar_table_band(band: list[list[TextFrag]], mid: float) -> bool:
     if wide_right * 2 < len(right):
         return False
     right_ys = sorted(_row_mid_y(r) for r in right)
+    left_ys = sorted(_row_mid_y(r) for r in left)
     aligned = sum(1 for r in left if _has_near_value(right_ys, _row_mid_y(r), 1.5))
-    year_leads = sum(1 for r in right if _YEAR_RE.match(r[0].text.strip()))
+    yr_rows = [r for r in right if _YEAR_RE.match(r[0].text.strip())]
+    yr_labeled = sum(1 for r in yr_rows if _has_near_value(left_ys, _row_mid_y(r), 1.5))
     return aligned * 10 < len(left) * 3 or (
-        wide_right >= 6 and year_leads * 10 >= wide_right * 7
+        wide_right >= 6
+        and len(yr_rows) * 10 >= wide_right * 7
+        and yr_labeled * 10 <= len(yr_rows) * 8
     )
 
 

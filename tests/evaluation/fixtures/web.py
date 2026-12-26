@@ -442,6 +442,51 @@ def html_adversarial_css_obfuscation_and_iso_cp1252() -> bytes:
     return html_str.encode("cp1252")
 
 
+def html_wave_a_colspan_ixbrl_nested_table() -> bytes:
+    """Wave A regression: bounded colspan header alignment, iXBRL block table dedup, and 2x2 nested cell table."""
+    return (
+        b'<!doctype html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"><body>'
+        b"<table>"
+        b"<tr><th></th><th colspan='2'>Revenue</th><th colspan='2'>Profit</th></tr>"
+        b"<tr><th>Line</th><th>2025</th><th>2024</th><th>2025</th><th>2024</th></tr>"
+        b"<tr><td>Group</td><td>100</td><td>90</td><td>20</td><td>15</td></tr>"
+        b"</table>"
+        b'<ix:nonNumeric name="x:note" contextRef="c1" continuedAt="k1">Segment intro</ix:nonNumeric>'
+        b'<ix:continuation id="k1"><table><tr><th>Segment</th><th>2024</th></tr>'
+        b"<tr><td>Thermal</td><td>418.2</td></tr></table></ix:continuation>"
+        b"<table><tr><td>Price(s) and volume(s)</td>"
+        b"<td><table><tr><th>Price(s)</th><th>Volume(s)</th></tr>"
+        b"<tr><td>855.519p</td><td>3,072</td></tr></table></td></tr></table>"
+        b"</body></html>"
+    )
+
+
+def html_wave_b_katex_article_precision() -> bytes:
+    """Wave B regression: KaTeX dedup, aria-hidden modal/copy chrome, link-density exemptions, main header, and quote aside."""
+    return (
+        b"<html><body><main id='js-repo-pjax-container'>"
+        b"<div>Go to file Latest commit Releases</div>"
+        b"<article class='markdown-body'><h1>Bounds</h1>"
+        b"<p>If <span class='katex'><span class='katex-mathml'><math><mrow><mi>D</mi><mo>=</mo><mi>C</mi><mi>R</mi></mrow>"
+        b"<annotation encoding='application/x-tex'>D=CR</annotation></math></span>"
+        b"<span class='katex-html' aria-hidden='true'>D=CR</span></span> holds.</p>"
+        b"<div class='copy-md-group'><button>Copy page</button></div>"
+        b"<div class='copy-md-dropdown' aria-hidden='true'>Copy as Markdown</div>"
+        b"<textarea class='vp-raw-markdown' aria-hidden='true'>RAW_DUP_TEXT</textarea>"
+        b"<div class='modal fade' aria-hidden='true'>Cookie modal disclaimer</div>"
+        b"<p class='authors'><a href='/a'>Alice</a>, <a href='/b'>Bob</a>, <a href='/c'>Carol</a></p>"
+        b"<div id='staff'><h2>Instructors</h2><a href='/1'>D1</a> <a href='/2'>D2</a> <a href='/3'>D3</a></div>"
+        b"<ul><li>Section 8: "
+        + b"Detailed table of contents description. "
+        * 10
+        + b"<ul><li><a href='#8.1'>8.1</a></li><li><a href='#8.2'>8.2</a></li><li><a href='#8.3'>8.3</a></li></ul></li></ul>"
+        b"<aside class='quote no-group'><p>Quoted peer point.</p></aside>"
+        b"<aside class='sidebar'>Sidebar noise</aside>"
+        b"<p>" + b"Substantive technical narrative paragraph. " * 10 + b"</p>"
+        b"</article></main></body></html>"
+    )
+
+
 WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_react_streaming_ssr": html_react_streaming_ssr,
     "html_unhydrated_ssr_shell": html_unhydrated_ssr_shell,
@@ -466,4 +511,6 @@ WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_adversarial_ixbrl_overflow_and_default_ns": html_adversarial_ixbrl_overflow_and_default_ns,
     "html_adversarial_jsonld_rc_and_cf_title": html_adversarial_jsonld_rc_and_cf_title,
     "html_adversarial_css_obfuscation_and_iso_cp1252": html_adversarial_css_obfuscation_and_iso_cp1252,
+    "html_wave_a_colspan_ixbrl_nested_table": html_wave_a_colspan_ixbrl_nested_table,
+    "html_wave_b_katex_article_precision": html_wave_b_katex_article_precision,
 }

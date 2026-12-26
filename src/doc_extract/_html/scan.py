@@ -209,9 +209,27 @@ def _add_notice(scan: _ScanState, notice: str) -> None:
         scan.notices.append(notice)
 
 
+_HTML_BAD_GLYPH_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ue000-\uf8ff]")
+_HTML_PUA_BULLETS = {
+    "\uf0b7": "\u2022",
+    "\uf0a7": "\u2022",
+    "\uf076": "\u2022",
+    "\uf0d8": "\u2022",
+    "\uf0fc": "\u2713",
+}
+
+
+def _clean_html_glyphs(text: str) -> str:
+    if _HTML_BAD_GLYPH_RE.search(text) is None:
+        return text
+    return _HTML_BAD_GLYPH_RE.sub(lambda m: _HTML_PUA_BULLETS.get(m.group(0), ""), text)
+
+
 def _buf_append_text(buf: _LineBuf, text: str | None) -> None:
     if text:
-        buf.line_parts.append(text)
+        cleaned = _clean_html_glyphs(text)
+        if cleaned:
+            buf.line_parts.append(cleaned)
 
 
 def _buf_break_line(buf: _LineBuf) -> None:

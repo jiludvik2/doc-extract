@@ -26,16 +26,12 @@ RasterGapCode: TypeAlias = Literal[
     "suppression_summary", "image_dominated", "inline_raster_omission"
 ]
 
-_OP_SCAN_RE = re.compile(rb"\b(?:cm|q|Q)\b|(/[^\s/\[\]()<>]+)\s+Do\b")
-_CM_NUMS_RE = re.compile(
-    rb"(?:^|[\s\[\]()<>/{}])"
-    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s+"
-    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s+"
-    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s+"
-    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s+"
-    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s+"
-    rb"([-+]?(?:\d+\.?\d*|\.\d+))\s*$"
+_OP_SCAN_RE = re.compile(
+    rb"(?<![/#\w])(?:cm|q|Q)(?![#\w])|(/[^\s/\[\]()<>]+)\s+Do(?![#\w])"
 )
+_PDF_NUM_RE = re.compile(rb"^[-+]?(?:\d+\.?\d*|\.\d+)$")
+_PDF_WS_BYTES = frozenset(b"\x00\t\n\x0c\r ")
+_PDF_DELIM_BYTES = frozenset(b"\x00\t\n\x0c\r []()<>/{}%")
 _STRIP_SPECIAL_RE = re.compile(rb"[%(<]")
 _LINE_END_RE = re.compile(rb"[\r\n]")
 
@@ -385,6 +381,24 @@ def _handle_do_operator(name: str, ctx: FormScanCtx, cur_ctm: AffineMatrix) -> N
         _expand_form_xobject(xo, ref_key, cur_ctm, ctx)
 
 
+def _read_prev_six_floats(data: bytes, pos: int) -> AffineMatrix | None:
+    idx = pos - 1
+    nums: list[float] = []
+    for _ in range(6):
+        while idx >= 0 and data[idx] in _PDF_WS_BYTES:
+            idx -= 1
+        if idx < 0:
+            return None
+        end = idx + 1
+        while idx >= 0 and data[idx] not in _PDF_DELIM_BYTES:
+            idx -= 1
+        token = data[idx + 1 : end]
+        if not token or _PDF_NUM_RE.match(token) is None:
+            return None
+        nums.append(float(token))
+    return (nums[5], nums[4], nums[3], nums[2], nums[1], nums[0])
+
+
 def scan_stream_for_images(
     stream_bytes: bytes,
     ctx: FormScanCtx,
@@ -407,11 +421,9 @@ def scan_stream_for_images(
             name = m.group(1).decode("latin-1", errors="ignore")
             _handle_do_operator(name, ctx, stack[-1])
         else:
-            win = clean_bytes[max(0, m.start() - 160) : m.start()]
-            cm_m = _CM_NUMS_RE.search(win)
-            if cm_m is not None:
-                n0, n1, n2, n3, n4, n5 = (float(cm_m.group(i)) for i in range(1, 7))
-                stack[-1] = mul_affine((n0, n1, n2, n3, n4, n5), stack[-1])
+            mat = _read_prev_six_floats(clean_bytes, m.start())
+            if mat is not None:
+                stack[-1] = mul_affine(mat, stack[-1])
 
 
 def union_rect_area(rects: list[Box]) -> float:

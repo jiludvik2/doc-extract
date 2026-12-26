@@ -1519,7 +1519,7 @@ def _load_parsed_html(
     source: bytes | str | PathLike[str],
     opts: HtmlOptions,
     declared_hint: str | None,
-) -> tuple[lxml_html.HtmlElement, str, list[str], bool] | HtmlFailure:
+) -> tuple[lxml_html.HtmlElement, str, list[str]] | HtmlFailure:
     try:
         with open_regular_source(
             source, max_input_bytes=opts.max_input_bytes
@@ -1529,12 +1529,12 @@ def _load_parsed_html(
         return _map_security_error(exc.code, exc.reason, exc.detail)
     if (binary_err := check_binary_target(raw)) is not None:
         return HtmlFailure(binary_err[0], binary_err[1])
-    raw, stripped_b64_bytes = strip_inline_base64_bytes(raw)
+    raw = strip_inline_base64_bytes(raw)
     decoded = decode_html_bytes(raw, opts.advisory_charset, declared_hint)
     if len(decoded) == 2:
         return HtmlFailure(decoded[0], decoded[1])
     text, resolved_encoding, enc_notices = decoded
-    text, stripped_b64_str = strip_inline_base64_str(text)
+    text = strip_inline_base64_str(text)
     prepared = prepare_html_source(text)
     if isinstance(prepared, tuple):
         return HtmlFailure(prepared[0], prepared[1])
@@ -1547,7 +1547,7 @@ def _load_parsed_html(
             "Malformed or empty HTML document",
             detail=str(exc),
         )
-    return root, resolved_encoding, enc_notices, stripped_b64_bytes or stripped_b64_str
+    return root, resolved_encoding, enc_notices
 
 
 def extract_html(
@@ -1561,15 +1561,9 @@ def extract_html(
     loaded = _load_parsed_html(source, opts, declared_hint)
     if isinstance(loaded, HtmlFailure):
         return loaded
-    root, resolved_encoding, enc_notices, stripped_b64 = loaded
+    root, resolved_encoding, enc_notices = loaded
 
     scan = _scan_dom(root, opts)
-    if stripped_b64:
-        _add_gap(
-            scan,
-            "stripped_data_uri_assets",
-            "Stripped embedded base64 data URI assets from HTML output",
-        )
     full_segments = _render_dom_segments(root, scan)
     plain, spans = _build_spans(full_segments, opts.span_basis)
 
@@ -1645,7 +1639,7 @@ def extract_iframe_srcdoc(
     loaded = _load_parsed_html(source, opts, None)
     if isinstance(loaded, HtmlFailure):
         return loaded
-    root, _, _, _ = loaded
+    root, _, _ = loaded
 
     scan = _ScanState(meta=_MetaScratch())
     for iframe_el in _find_matching(root, lambda n: _local_tag(n.tag) == "iframe"):

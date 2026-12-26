@@ -975,6 +975,38 @@ def test_html_precutover_deep_nesting_and_oversized_base64_prestrip() -> None:
     res_b64 = extract_html(huge_b64, options=HtmlOptions(include_markdown=True))
     assert isinstance(res_b64, HtmlDocument)
     assert res_b64.outcome == "partial"
-    assert any(g.code == "stripped_data_uri_assets" for g in res_b64.gaps)
+    b64_gaps = [g for g in res_b64.gaps if g.code == "stripped_data_uri_assets"]
+    assert len(b64_gaps) == 1
+    assert b64_gaps[0].count == 2
     assert "POST_BASE64_BODY_FACT 123,456,789" in res_b64.plain_reading_order
     assert "POST_BASE64_BODY_FACT 123,456,789" in (res_b64.markdown or "")
+
+    pixel_b64 = (
+        "data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+    )
+    prose_and_json = (
+        f"<!doctype html><html><head>"
+        f'<script id="__NEXT_DATA__" type="application/json">{{"blurDataURL":"{pixel_b64}"}}</script>'
+        f'<script>const ICON = "{pixel_b64}";</script>'
+        f'<!-- <img src="{pixel_b64}"> -->'
+        f"</head><body><article><p>Use <code>{pixel_b64}</code> for a 1x1 pixel.</p></article></body></html>"
+    ).encode()
+    res_pj = extract_html(
+        prose_and_json,
+        options=HtmlOptions(
+            include_markdown=True,
+            passive_script_kinds=frozenset({"next_data"}),
+        ),
+    )
+    assert isinstance(res_pj, HtmlDocument)
+    assert res_pj.outcome == "usable"
+    assert not any(g.code == "stripped_data_uri_assets" for g in res_pj.gaps)
+    assert pixel_b64 in res_pj.plain_reading_order
+    assert pixel_b64 in res_pj.primary_article
+    assert pixel_b64 in (res_pj.markdown or "")
+    next_scripts = [
+        s for s in res_pj.passive_scripts if s.element_id == "__NEXT_DATA__"
+    ]
+    assert len(next_scripts) == 1
+    assert next_scripts[0].parsed_json == {"blurDataURL": pixel_b64}

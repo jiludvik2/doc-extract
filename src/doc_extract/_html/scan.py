@@ -652,13 +652,22 @@ def _visit_scan_element(
         scan.ixbrl_nodes.append((node, tag, in_hidden))
 
 
+_DATA_URI_TAG_ATTRS: dict[str, tuple[str, ...]] = {
+    "img": ("src", "srcset"),
+    "source": ("src", "srcset"),
+    "image": ("href", "xlink:href"),
+    "object": ("data",),
+}
+
+
 def _record_data_uri_hits(
     node: lxml_html.HtmlElement, tag: str, attrs: dict[str, str], scan: _ScanState
 ) -> None:
-    if tag in ("img", "source"):
-        src = attrs.get("src", "")
-        if "base64," in src.lower() and _DATA_URI_B64_RE.search(src):
-            scan.data_uri_count += 1
+    if (check_attrs := _DATA_URI_TAG_ATTRS.get(tag)) is not None:
+        for attr in check_attrs:
+            val = attrs.get(attr, "")
+            if "base64," in val.lower():
+                scan.data_uri_count += len(_DATA_URI_B64_RE.findall(val))
     elif tag == "style":
         raw_css = _collect_raw_text(node)
         if "base64," in raw_css.lower():

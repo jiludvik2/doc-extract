@@ -472,7 +472,6 @@ def _silence_pypdf_logger() -> None:
     logger = logging.getLogger("pypdf")
     if not any(isinstance(h, logging.NullHandler) for h in logger.handlers):
         logger.addHandler(logging.NullHandler())
-    logger.propagate = False
 
 
 def _open_validated_pdf(

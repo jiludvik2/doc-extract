@@ -48,6 +48,14 @@ _PROLOG_LEAD_RE = re.compile(r"^\ufeff?\s*(?:<!--.*?-->\s*|<\?.*?\?>\s*)*", re.S
 _DOCTYPE_RE = re.compile(r"^<!doctype\b[^>\[]*(?:\[[^\]]*\][^>]*)?>", re.I | re.S)
 _HTML_DOCTYPE_RE = re.compile(r"^<!doctype\s+html(?:\s|>)", re.I)
 _ROOT_OPEN_TAG_RE = re.compile(r"^<([A-Za-z_][\w:.-]*)([^>]*)>", re.S)
+_B64_PROBE_BYTES_RE = re.compile(rb";base64,", re.I)
+_B64_DATA_URI_BYTES_RE = re.compile(
+    rb"data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,[A-Za-z0-9+/=]{64,}", re.I
+)
+_B64_PROBE_STR_RE = re.compile(r";base64,", re.I)
+_B64_DATA_URI_STR_RE = re.compile(
+    r"data:[a-zA-Z0-9/+.-]+(?:;[a-zA-Z0-9=._-]+)*;base64,[A-Za-z0-9+/=]{64,}", re.I
+)
 
 _CSS_COMMENT_RE = re.compile(r"/\*[^*]*(?:\*(?!/)[^*]*)*\*/")
 _IMPORTANT_RE = re.compile(r"\s*!important\s*$", re.IGNORECASE)
@@ -270,6 +278,25 @@ def _skip_prolog_and_doctype(text: str) -> tuple[str, bool]:
     return (rest[trail.end() :] if trail else rest), (
         _HTML_DOCTYPE_RE.match(dt.group(0)) is not None
     )
+
+
+def strip_inline_base64_bytes(raw: bytes) -> tuple[bytes, bool]:
+    """Strip inline Base64 data URIs before decoding/parsing to avoid libxml2 node limits."""
+    if (
+        raw.startswith((b"\xff\xfe", b"\xfe\xff", b"\x00\x00\xfe\xff"))
+        or _B64_PROBE_BYTES_RE.search(raw) is None
+    ):
+        return raw, False
+    stripped, count = _B64_DATA_URI_BYTES_RE.subn(b"data:stripped", raw)
+    return stripped, count > 0
+
+
+def strip_inline_base64_str(text: str) -> tuple[str, bool]:
+    """Strip any remaining inline Base64 data URIs from decoded HTML text."""
+    if _B64_PROBE_STR_RE.search(text) is None:
+        return text, False
+    stripped, count = _B64_DATA_URI_STR_RE.subn("data:stripped", text)
+    return stripped, count > 0
 
 
 def prepare_html_source(text: str) -> str | tuple[HtmlDecodeErrorCode, str]:

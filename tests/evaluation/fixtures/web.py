@@ -514,6 +514,22 @@ def html_precutover_deep_dom_and_base64_prestrip() -> bytes:
     )
 
 
+def html_microscope_rowspan_sup_pua() -> bytes:
+    return (
+        b"<!doctype html><html><body>"
+        b"<table>"
+        b"<tr><th rowspan='2'>Segment</th><th rowspan='2'>Unit</th>"
+        b"<th colspan='2'>FY Results</th></tr>"
+        b"<tr><th>2024<sup>1</sup></th><th>2023<sup>2</sup></th></tr>"
+        b"<tr><td rowspan='2'>Core</td><td>Alpha</td><td>100</td><td>90</td></tr>"
+        b"<tr><td>Beta</td><td>200</td><td>180</td></tr>"
+        b"</table>"
+        b"<p>Metric 6.0<sup>3</sup> on the 2<sup>nd</sup> review.</p>"
+        + "<p>\uf0b7 Clean item\ue003\x02</p>".encode()
+        + b"</body></html>"
+    )
+
+
 WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_react_streaming_ssr": html_react_streaming_ssr,
     "html_unhydrated_ssr_shell": html_unhydrated_ssr_shell,
@@ -541,4 +557,5 @@ WEB_FIXTURES: dict[str, Callable[[], bytes]] = {
     "html_wave_a_colspan_ixbrl_nested_table": html_wave_a_colspan_ixbrl_nested_table,
     "html_wave_b_katex_article_precision": html_wave_b_katex_article_precision,
     "html_precutover_deep_dom_and_base64_prestrip": html_precutover_deep_dom_and_base64_prestrip,
+    "html_microscope_rowspan_sup_pua": html_microscope_rowspan_sup_pua,
 }

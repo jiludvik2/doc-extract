@@ -1156,6 +1156,70 @@ def pptx_wave_d_visual_order_groups() -> bytes:
     )
 
 
+def docx_microscope_gridspan_cell_numpr_sup() -> bytes:
+    ct = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        b'<Default Extension="xml" ContentType="application/xml"/>'
+        b'<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        b'<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>'
+        b"</Types>"
+    )
+    rels = (
+        f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{_REL_NS}">'
+        f'<Relationship Id="rNum" Type="{_OFFICE_DOC_REL}/numbering" Target="numbering.xml"/>'
+        "</Relationships>"
+    ).encode()
+    numbering = (
+        f'<w:numbering xmlns:w="{_W_NS}">'
+        '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0">'
+        '<w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1)"/>'
+        "</w:lvl></w:abstractNum>"
+        '<w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0">'
+        '<w:numFmt w:val="bullet"/><w:lvlText w:val="\uf0b7"/>'
+        "</w:lvl></w:abstractNum>"
+        '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>'
+        '<w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>'
+        "</w:numbering>"
+    ).encode()
+    doc_xml = (
+        f'<w:document xmlns:w="{_W_NS}"><w:body>'
+        "<w:tbl>"
+        "<w:tr><w:trPr><w:gridBefore w:val='1'/><w:gridAfter w:val='1'/></w:trPr>"
+        "<w:tc><w:tcPr><w:gridSpan w:val='2'/></w:tcPr>"
+        "<w:p><w:r><w:t>Summary</w:t></w:r></w:p></w:tc></w:tr>"
+        "<w:tr>"
+        "<w:tc><w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr></w:pPr></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>First item</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>100</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>200</w:t></w:r></w:p></w:tc>"
+        "</w:tr>"
+        "<w:tr>"
+        "<w:tc><w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr></w:pPr></w:p></w:tc>"
+        "<w:tc><w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='2'/></w:numPr></w:pPr>"
+        "<w:r><w:t>Nested point</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>150</w:t></w:r></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>250</w:t></w:r></w:p></w:tc>"
+        "</w:tr>"
+        "</w:tbl>"
+        "<w:p><w:r><w:t>Year 2020</w:t></w:r>"
+        "<w:r><w:rPr><w:vertAlign w:val='superscript'/></w:rPr><w:t>2</w:t></w:r>"
+        "<w:r><w:t xml:space='preserve'> and 3</w:t></w:r>"
+        "<w:r><w:rPr><w:vertAlign w:val='superscript'/></w:rPr><w:t>rd</w:t></w:r>"
+        "<w:r><w:t xml:space='preserve'> \uf0b7 clean\ue003</w:t></w:r></w:p>"
+        "</w:body></w:document>"
+    ).encode()
+    return build_zip_bytes(
+        [
+            ("[Content_Types].xml", ct),
+            ("word/document.xml", doc_xml),
+            ("word/_rels/document.xml.rels", rels),
+            ("word/numbering.xml", numbering),
+        ]
+    )
+
+
 OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "docx_two_sections_inverted_headers": docx_two_sections_inverted_headers,
     "docx_tracked_revisions": docx_tracked_revisions,
@@ -1183,4 +1247,5 @@ OFFICE_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pptx_adversarial_fallback_and_comments": pptx_adversarial_fallback_and_comments,
     "docx_wave_c_numbering_ptab_defs_hf": docx_wave_c_numbering_ptab_defs_hf,
     "pptx_wave_d_visual_order_groups": pptx_wave_d_visual_order_groups,
+    "docx_microscope_gridspan_cell_numpr_sup": docx_microscope_gridspan_cell_numpr_sup,
 }

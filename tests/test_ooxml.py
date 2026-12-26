@@ -1055,3 +1055,80 @@ def test_pptx_wave_d_visual_reading_order_and_group_transforms() -> None:
     res_nf = extract_pptx(deck_nonfinite)
     assert isinstance(res_nf, PptxDeck)
     assert res_nf.slides[0].body_blocks == ("NaN Shape", "Inf Shape", "Valid Shape")
+
+
+def test_docx_microscope_gridspan_cell_numpr_sup_and_pua() -> None:
+    from tests.evaluation.fixtures.office import docx_microscope_gridspan_cell_numpr_sup
+
+    doc = extract_docx(docx_microscope_gridspan_cell_numpr_sup())
+    assert isinstance(doc, DocxDocument)
+    assert len(doc.sections) == 1
+    assert doc.sections[0].tables == (
+        (
+            ("", "Summary", "", ""),
+            ("a)", "First item", "100", "200"),
+            ("b)", "- Nested point", "150", "250"),
+        ),
+    )
+    assert "Year 2020 2 and 3rd \u2022 clean" in doc.plain_reading_order
+    assert "20202" not in doc.plain_reading_order
+    assert "\uf0b7" not in doc.plain_reading_order
+    assert "\ue003" not in doc.plain_reading_order
+
+    w_ns = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    rel_ns = "http://schemas.openxmlformats.org/package/2006/relationships"
+    num_rel = (
+        "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering"
+    )
+    ct = (
+        b'<?xml version="1.0" encoding="UTF-8"?>'
+        b'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        b'<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        b'<Default Extension="xml" ContentType="application/xml"/>'
+        b'<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+        b'<Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>'
+        b"</Types>"
+    )
+    rels = (
+        f'<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="{rel_ns}">'
+        f'<Relationship Id="rNum" Type="{num_rel}" Target="numbering.xml"/></Relationships>'
+    ).encode()
+    numbering = (
+        f'<w:numbering xmlns:w="{w_ns}">'
+        '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0">'
+        '<w:start w:val="1"/><w:numFmt w:val="lowerLetter"/><w:lvlText w:val="%1)"/>'
+        '</w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num></w:numbering>'
+    ).encode()
+    doc_xml = (
+        f'<w:document xmlns:w="{w_ns}"><w:body>'
+        "<w:p><w:r><w:t>Ref 2020</w:t></w:r>"
+        "<w:r><w:rPr><w:vertAlign w:val='superscript'/></w:rPr><w:t>1</w:t></w:r>"
+        "<w:r><w:rPr><w:vertAlign w:val='superscript'/></w:rPr><w:t>2</w:t></w:r>"
+        "<w:r><w:t xml:space='preserve'> and 2021</w:t></w:r>"
+        "<w:ins><w:r><w:rPr><w:vertAlign w:val='superscript'/></w:rPr><w:t>3</w:t></w:r></w:ins></w:p>"
+        "<w:tbl>"
+        "<w:tr><w:tc><w:tcPr><w:vMerge w:val='restart'/></w:tcPr>"
+        "<w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr></w:pPr></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>Row1</w:t></w:r></w:p></w:tc></w:tr>"
+        "<w:tr><w:tc><w:tcPr><w:vMerge/></w:tcPr>"
+        "<w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr></w:pPr></w:p></w:tc>"
+        "<w:tc><w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr></w:pPr>"
+        "<w:del><w:r><w:delText>Gone</w:delText></w:r></w:del></w:p></w:tc></w:tr>"
+        "<w:tr><w:tc><w:p><w:pPr><w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr></w:pPr></w:p></w:tc>"
+        "<w:tc><w:p><w:r><w:t>Row3</w:t></w:r></w:p></w:tc></w:tr>"
+        "</w:tbl></w:body></w:document>"
+    ).encode()
+    edge = extract_docx(
+        build_zip_bytes(
+            [
+                ("[Content_Types].xml", ct),
+                ("word/document.xml", doc_xml),
+                ("word/_rels/document.xml.rels", rels),
+                ("word/numbering.xml", numbering),
+            ]
+        )
+    )
+    assert isinstance(edge, DocxDocument)
+    assert "Ref 2020 12 and 2021 3" in edge.plain_reading_order
+    assert "2020 1 2" not in edge.plain_reading_order
+    assert edge.sections[0].tables == ((("a)", "Row1"), ("", ""), ("b)", "Row3")),)

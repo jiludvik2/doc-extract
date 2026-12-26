@@ -12,7 +12,7 @@ from typing import Final
 from doc_extract._pdf.layout import TextFrag
 
 _NUMERIC_CELL_RE: Final = re.compile(
-    r"^(?:[-\u2013\u2014\u00fc\u2713\u2714]+|[£$€¥₦]?\(?\d[\d,.\s]*\)?%?[A-Za-z*†‡]{0,3}|[£$€¥₦][A-Za-z]?|%|n/a|Note|\u2018000\u2019|\(000\)|'000'|\(\d+%\)|<\s*[-+]?\d[\d.]*%?)$",
+    r"^(?:[-\u2013\u2014\u00fc\u2713\u2714]+%?|[£$€¥₦]?\(?\d[\d,.\s]*\)?%?[A-Za-z*†‡]{0,3}|[£$€¥₦][A-Za-z]?|%|n/a|Note|\u2018000\u2019|\(000\)|'000'|\(\d+%\)|<\s*[-+]?\d[\d.]*%?)$",
     re.IGNORECASE,
 )
 _CONTINUATION_END_RE: Final = re.compile(

@@ -29,6 +29,7 @@ from doc_extract._html.scan import (
     _buf_append_table_row,
     _buf_append_text,
     _buf_break_line,
+    _clean_html_glyphs,
     _collect_raw_text,
     _decode_cfemail_hex,
     _eval_visibility,
@@ -172,6 +173,7 @@ class HtmlDocument:
 
 
 _MAX_COLSPAN = 64
+_MAX_ROWSPAN = 64
 _MAX_TABLE_COLS = 256
 
 
@@ -535,6 +537,32 @@ def _append_continuations(
         cont_id = _attrs_dict(cont_node).get("continuedat")
 
 
+def _buf_ends_with_digit(buf: _LineBuf) -> bool:
+    for part in reversed(buf.line_parts):
+        if part:
+            return part[-1].isdigit()
+    return False
+
+
+def _first_nonempty_char(node: lxml_html.HtmlElement) -> str:
+    stack: list[tuple[bool, lxml_html.HtmlElement]] = [(True, node)]
+    while stack:
+        entering, el = stack.pop()
+        if not entering:
+            if el is not node and el.tail and (s := el.tail.lstrip()):
+                return s[0]
+            continue
+        if not isinstance(el.tag, str):
+            if el is not node and el.tail and (s := el.tail.lstrip()):
+                return s[0]
+            continue
+        if el.text and (s := el.text.lstrip()):
+            return s[0]
+        stack.append((False, el))
+        stack.extend((True, ch) for ch in reversed(list(el)))
+    return ""
+
+
 def _push_standard_element(
     node: lxml_html.HtmlElement,
     tag_and_cont: tuple[str, str | None],
@@ -552,6 +580,12 @@ def _push_standard_element(
     if is_block and not ctx.vis.is_hidden:
         _buf_break_line(buf)
     if not ctx.vis.is_hidden:
+        if (
+            tag == "sup"
+            and _buf_ends_with_digit(buf)
+            and _first_nonempty_char(node).isdigit()
+        ):
+            _buf_append_text(buf, " ")
         _buf_append_text(buf, node.text)
         if is_block:
             stack.append(("break", child_ctx, True))
@@ -840,30 +874,57 @@ def _closest_ancestor(
     )
 
 
-def _parse_colspan(raw: str | None) -> int:
+def _parse_span(raw: str | None, limit: int) -> int:
     if not raw:
         return 1
     try:
         val = int(raw.strip())
     except ValueError:
         return 1
-    return min(max(val, 1), _MAX_COLSPAN)
+    return min(max(val, 1), limit)
+
+
+def _consume_rowspan_slots(
+    row_cells: list[str], pending: dict[int, int], col: int
+) -> int:
+    while col in pending and len(row_cells) < _MAX_TABLE_COLS:
+        row_cells.append("")
+        rem = pending[col] - 1
+        if rem > 0:
+            pending[col] = rem
+        else:
+            del pending[col]
+        col += 1
+    return col
 
 
 def _extract_table_row_cells(
-    tr: lxml_html.HtmlElement, cell_ctx: _RenderContext
+    tr: lxml_html.HtmlElement, cell_ctx: _RenderContext, pending: dict[int, int]
 ) -> list[str]:
     row_cells: list[str] = []
+    col = 0
     for c in tr:
         if _local_tag(c.tag) not in ("td", "th"):
             continue
+        col = _consume_rowspan_slots(row_cells, pending, col)
         remain = _MAX_TABLE_COLS - len(row_cells)
         if remain <= 0:
             break
-        eff_span = min(_parse_colspan(c.attrib.get("colspan")), remain)
+        cs = min(_parse_span(c.attrib.get("colspan"), _MAX_COLSPAN), remain)
+        rs = _parse_span(c.attrib.get("rowspan"), _MAX_ROWSPAN)
         row_cells.append(_render_cell_text(c, cell_ctx))
-        if eff_span > 1:
-            row_cells.extend([""] * (eff_span - 1))
+        if cs > 1:
+            row_cells.extend([""] * (cs - 1))
+        if rs > 1:
+            for dc in range(cs):
+                pending[col + dc] = max(pending.get(col + dc, 0), rs - 1)
+        col += cs
+    for pcol in [k for k in sorted(pending) if k >= col]:
+        rem = pending[pcol] - 1
+        if rem > 0:
+            pending[pcol] = rem
+        else:
+            del pending[pcol]
     return row_cells
 
 
@@ -875,7 +936,8 @@ def _extract_tables(
         tbl_hard_hidden, _ = _node_visibility(tbl, scan)
         if tbl_hard_hidden:
             continue
-        rows: list[tuple[str, ...]] = []
+        raw_rows: list[list[str]] = []
+        pending: dict[int, int] = {}
         for tr in _find_matching(tbl, lambda n: _local_tag(n.tag) == "tr"):
             if _closest_ancestor(tr, ("table",)) is not tbl:
                 continue
@@ -885,11 +947,12 @@ def _extract_tables(
             cell_ctx = _RenderContext(
                 scan=scan, in_table_cell=True, record_gaps=False, vis=tr_vis
             )
-            row_cells = _extract_table_row_cells(tr, cell_ctx)
+            row_cells = _extract_table_row_cells(tr, cell_ctx, pending)
             if any(row_cells):
-                rows.append(tuple(row_cells))
-        if rows:
-            tables.append(tuple(rows))
+                raw_rows.append(row_cells)
+        if raw_rows:
+            max_w = max(len(r) for r in raw_rows)
+            tables.append(tuple(tuple(r + [""] * (max_w - len(r))) for r in raw_rows))
     return tuple(tables)
 
 
@@ -1211,7 +1274,9 @@ def _append_pre_visible(
     parts: list[str], text: str | None, ctx: _RenderContext
 ) -> None:
     if text and not ctx.vis.is_hidden:
-        parts.append(text)
+        cleaned = _clean_html_glyphs(text)
+        if cleaned:
+            parts.append(cleaned)
 
 
 def _walk_pre_child(
@@ -1261,19 +1326,18 @@ def _walk_pre_node(
     while stack:
         entering, el, ctx, is_root = stack.pop()
         if not entering:
-            if not is_root and not ctx.vis.is_hidden:
-                parts.append(el.tail or "")
+            if not is_root:
+                _append_pre_visible(parts, el.tail, ctx)
             continue
         if _local_tag(el.tag) == "#comment":
-            if not is_root and el.tail and not ctx.vis.is_hidden:
-                parts.append(el.tail)
+            if not is_root:
+                _append_pre_visible(parts, el.tail, ctx)
             continue
         if not is_root and _walk_pre_child(el, parts, ctx):
             continue
         _, next_vis = _eval_visibility(_attrs_dict(el), ctx.scan, ctx.vis)
         el_ctx = replace(ctx, vis=next_vis) if next_vis != ctx.vis else ctx
-        if not next_vis.is_hidden:
-            parts.append(el.text or "")
+        _append_pre_visible(parts, el.text, el_ctx)
         stack.append((False, el, ctx, is_root))
         stack.extend((True, ch, el_ctx, False) for ch in reversed(list(el)))
 

@@ -695,45 +695,141 @@ def _chars_to_frags(
     )
 
 
-def _assemble_char_frags(chars: list[tuple[str, _Box]]) -> list[_TextFrag]:
-    frags: list[_TextFrag] = []
-    cur_text: list[str] = []
+_PDF_BAD_GLYPH_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ue000-\uf8ff]")
+_PDF_PUA_BULLETS = {
+    "\uf0b7": "\u2022",
+    "\uf0a7": "\u2022",
+    "\uf076": "\u2022",
+    "\uf0d8": "\u2022",
+    "\uf0fc": "\u2713",
+}
+
+
+def _clean_pdf_glyphs(text: str) -> str:
+    if _PDF_BAD_GLYPH_RE.search(text) is None:
+        return text
+    return _PDF_BAD_GLYPH_RE.sub(lambda m: _PDF_PUA_BULLETS.get(m.group(0), ""), text)
+
+
+def _is_pdf_superscript_digit(prev_ch: str, ch: str, ub1: _Box, ub2: _Box) -> bool:
+    if not (prev_ch.isdigit() and ch.isdigit()):
+        return False
+    ph = ub1[3] - ub1[1]
+    h = ub2[3] - ub2[1]
+    return (
+        ph > 2.0
+        and 0.3 < h < 0.66 * ph
+        and ub2[1] > ub1[1] + 0.36 * ph
+        and ub2[3] > ub1[3] + 0.02 * ph
+        and -0.2 * ph <= (ub2[0] - ub1[2]) <= 0.8 * ph
+    )
+
+
+def _norm_frag_text(raw: str) -> str:
+    return " ".join(_clean_pdf_glyphs(raw.replace("\ufffe", "-")).split())
+
+
+def _char_breaks_frag(prev_b: _Box, box: _Box, b: _Box) -> bool:
+    same_lig = all(abs(b[k] - prev_b[k]) <= 0.1 for k in range(4))
+    if same_lig:
+        return False
+    if _wide_raw_gap(prev_b, b) or (b[0] - prev_b[2]) < -4.0:
+        return True
+    ref_h = max(b[3] - b[1], box[3] - box[1], 0.0)
+    same_y = (
+        (b[1] >= box[1] - 2.5 and b[3] <= box[3] + 2.5)
+        or abs((b[1] + b[3] - box[1] - box[3]) * 0.5) <= max(4.0, ref_h * 0.45)
+        or abs(b[1] - box[1]) <= max(2.5, ref_h * 0.30)
+    )
+    return not same_y
+
+
+@dataclass(slots=True)
+class _CharFragAcc:
+    frags: list[_TextFrag] = field(default_factory=list)
+    cur_text: list[str] = field(default_factory=list)
+    sub_text: list[str] = field(default_factory=list)
+    cur_subs: list[tuple[str, float, float]] = field(default_factory=list)
     box: _Box | None = None
+    sub_box: _Box | None = None
 
-    def _flush() -> None:
-        nonlocal box
-        if box is not None and (
-            txt := " ".join("".join(cur_text).replace("\ufffe", "-").split())
-        ):
-            frags.append(_TextFrag(txt, *box))
-        cur_text.clear()
-        box = None
+    def flush_sub(self) -> None:
+        if self.sub_box is not None and (st := _norm_frag_text("".join(self.sub_text))):
+            self.cur_subs.append((st, self.sub_box[0], self.sub_box[2]))
+        self.sub_text.clear()
+        self.sub_box = None
 
-    prev_r = 0.0
+    def flush(self) -> None:
+        if self.cur_subs:
+            self.flush_sub()
+        if self.box is not None and (txt := _norm_frag_text("".join(self.cur_text))):
+            self.frags.append(_TextFrag(txt, *self.box, tuple(self.cur_subs)))
+        self.cur_text.clear()
+        self.sub_text.clear()
+        self.cur_subs.clear()
+        self.box = None
+        self.sub_box = None
+
+    def push_char(self, ch: str, b: _Box) -> None:
+        self.box = b if self.box is None else _merge_boxes(self.box, b)
+        self.sub_box = b if self.sub_box is None else _merge_boxes(self.sub_box, b)
+        self.cur_text.append(ch)
+        self.sub_text.append(ch)
+
+    def push_space(self) -> None:
+        self.cur_text.append(" ")
+        self.sub_text.append(" ")
+
+
+def _assemble_char_frags(chars: list[tuple[str, _Box]]) -> list[_TextFrag]:
+    acc = _CharFragAcc()
     prev_b: _Box | None = None
+    prev_ch = ""
+    pending_space = False
     for ch, b in chars:
         if ch in ("\r", "\n"):
-            _flush()
-            prev_b = None
+            acc.flush()
+            prev_b, prev_ch, pending_space = None, "", False
             continue
-        if box is not None and prev_b is not None:
-            same_lig = all(abs(b[k] - prev_b[k]) <= 0.1 for k in range(4))
-            ref_h = max(b[3] - b[1], box[3] - box[1], 0.0)
-            same_y = (
-                (b[1] >= box[1] - 2.5 and b[3] <= box[3] + 2.5)
-                or abs((b[1] + b[3] - box[1] - box[3]) * 0.5) <= max(4.0, ref_h * 0.45)
-                or abs(b[1] - box[1]) <= max(2.5, ref_h * 0.30)
-            )
-            if not same_lig and (
-                not same_y or (b[0] - prev_r) > 12.0 or (b[0] - prev_r) < -4.0
-            ):
-                _flush()
-        box = b if box is None else _merge_boxes(box, b)
-        cur_text.append(ch)
-        prev_r = max(b[2], b[0])
-        prev_b = b
-    _flush()
-    return frags
+        if ch.isspace():
+            pending_space = pending_space or (acc.box is not None)
+            continue
+        if acc.box is not None and prev_b is not None:
+            if _char_breaks_frag(prev_b, acc.box, b):
+                acc.flush()
+                pending_space = False
+            elif pending_space:
+                if _is_sub_frag_gap(prev_ch, ch, prev_b, b):
+                    acc.flush_sub()
+                acc.push_space()
+                pending_space = False
+            elif _is_pdf_superscript_digit(prev_ch, ch, prev_b, b):
+                acc.push_space()
+        acc.push_char(ch, b)
+        prev_b, prev_ch = b, ch
+    acc.flush()
+    return acc.frags
+
+
+def _separate_line_sup_digits(
+    read_box: Callable[[int], _Box],
+    segment: str,
+    seg_off: int,
+    rot: int,
+) -> str:
+    if len(segment) < 2:
+        return segment
+    out: list[str] = [segment[0]]
+    for idx in range(1, len(segment)):
+        ch = segment[idx]
+        prev_ch = segment[idx - 1]
+        if ch.isdigit() and prev_ch.isdigit():
+            ub1 = _rotate_box_upright(read_box(seg_off + idx - 1), rot)
+            ub2 = _rotate_box_upright(read_box(seg_off + idx), rot)
+            if _is_pdf_superscript_digit(prev_ch, ch, ub1, ub2):
+                out.append(" ")
+        out.append(ch)
+    return "".join(out)
 
 
 def _append_frag(
@@ -743,7 +839,7 @@ def _append_frag(
     rot: int,
     sub_frags: tuple[tuple[str, float, float], ...] = (),
 ) -> None:
-    if txt := " ".join(raw.replace("\ufffe", "-").split()):
+    if txt := _norm_frag_text(raw):
         frags.append(_TextFrag(txt, *_rotate_box_upright(span_box, rot), sub_frags))
 
 
@@ -754,7 +850,7 @@ def _flush_sub_seg(
     box_b: _Box,
     rot: int,
 ) -> None:
-    if txt := " ".join(raw.replace("\ufffe", "-").split()):
+    if txt := _norm_frag_text(raw):
         ub = _rotate_box_upright(_merge_boxes(box_a, box_b), rot)
         subs.append((txt, ub[0], ub[2]))
 
@@ -785,24 +881,58 @@ def _extract_line_row(
                 _axis_y_jump(b1, b2) and _axis_y_jump(ub1, ub2)
             ):
                 if cur_subs:
-                    _flush_sub_seg(cur_subs, line[sub_start:sp], sub_rbox, b1, rot)
+                    _flush_sub_seg(
+                        cur_subs,
+                        _separate_line_sup_digits(
+                            read_box, line[sub_start:sp], base_off + sub_start, rot
+                        ),
+                        sub_rbox,
+                        b1,
+                        rot,
+                    )
                 _append_frag(
-                    frags, line[cstart:sp], _merge_boxes(rbox, b1), rot, tuple(cur_subs)
+                    frags,
+                    _separate_line_sup_digits(
+                        read_box, line[cstart:sp], base_off + cstart, rot
+                    ),
+                    _merge_boxes(rbox, b1),
+                    rot,
+                    tuple(cur_subs),
                 )
                 cur_subs = []
                 cstart, rbox = nxt, b2
                 sub_start, sub_rbox = nxt, b2
             else:
                 if _is_sub_frag_gap(line[sp - 1], line[nxt], ub1, ub2):
-                    _flush_sub_seg(cur_subs, line[sub_start:sp], sub_rbox, b1, rot)
+                    _flush_sub_seg(
+                        cur_subs,
+                        _separate_line_sup_digits(
+                            read_box, line[sub_start:sp], base_off + sub_start, rot
+                        ),
+                        sub_rbox,
+                        b1,
+                        rot,
+                    )
                     sub_start, sub_rbox = nxt, b2
                 rbox = _merge_boxes(rbox, b2)
         pos = nxt
     end_box = read_box(base_off + e - 1)
     if cur_subs:
-        _flush_sub_seg(cur_subs, line[sub_start:e], sub_rbox, end_box, rot)
+        _flush_sub_seg(
+            cur_subs,
+            _separate_line_sup_digits(
+                read_box, line[sub_start:e], base_off + sub_start, rot
+            ),
+            sub_rbox,
+            end_box,
+            rot,
+        )
     _append_frag(
-        frags, line[cstart:e], _merge_boxes(rbox, end_box), rot, tuple(cur_subs)
+        frags,
+        _separate_line_sup_digits(read_box, line[cstart:e], base_off + cstart, rot),
+        _merge_boxes(rbox, end_box),
+        rot,
+        tuple(cur_subs),
     )
     frags.sort(key=lambda f: f.x0)
     return frags
@@ -966,6 +1096,23 @@ def _extract_unit_qualifiers(context_lines: list[str]) -> tuple[str, ...]:
     return tuple(found)
 
 
+_PAGE_NUM_CELL_RE = re.compile(
+    r"^(?:page\s+\d{1,4}|(?!19\d{2}$|20\d{2}$)\d{1,4})$",
+    re.IGNORECASE,
+)
+
+
+def _is_running_footer_row(row: tuple[str, ...]) -> bool:
+    non_empty = [c.strip() for c in row if c.strip()]
+    if len(non_empty) != 2:
+        return False
+    a, b = non_empty
+    return bool(
+        (_PAGE_NUM_CELL_RE.match(a) and not _PAGE_NUM_CELL_RE.match(b))
+        or (_PAGE_NUM_CELL_RE.match(b) and not _PAGE_NUM_CELL_RE.match(a))
+    )
+
+
 def _extract_page_tables(
     lines_cells: list[list[str]],
     line_boxes: list[PdfBox | None],
@@ -987,7 +1134,10 @@ def _extract_page_tables(
             if (b := line_boxes[idx]) is not None:
                 tbl_boxes.append(b)
             idx += 1
-        if len(tbl_rows) >= 2 or (start <= 1 and pno > 1) or idx == n_lines:
+        is_bottom_non_footer = idx == n_lines and not _is_running_footer_row(
+            tbl_rows[0]
+        )
+        if len(tbl_rows) >= 2 or (start <= 1 and pno > 1) or is_bottom_non_footer:
             quals = _extract_unit_qualifiers(preceding_plain)
             tables.append(
                 _TableCandidate(
@@ -1032,10 +1182,25 @@ def _merge_cross_page_tables(candidates: list[_TableCandidate]) -> tuple[PdfTabl
                 c.bbox,
             )
         )
-    return tuple(
-        PdfTable(a.table_id, tuple(a.pages), tuple(a.rows), tuple(a.qualifiers), a.bbox)
-        for a in accs
-    )
+    out: list[PdfTable] = []
+    for a in accs:
+        if len(a.rows) < 2:
+            continue
+        max_w = max(len(r) for r in a.rows)
+        norm_rows = tuple(
+            r if len(r) == max_w else (*r, *("" for _ in range(max_w - len(r))))
+            for r in a.rows
+        )
+        out.append(
+            PdfTable(
+                f"tbl-{len(out) + 1}",
+                tuple(a.pages),
+                norm_rows,
+                tuple(a.qualifiers),
+                a.bbox,
+            )
+        )
+    return tuple(out)
 
 
 def _attach_split_continuation_rows(

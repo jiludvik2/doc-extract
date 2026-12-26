@@ -1242,6 +1242,49 @@ def pdf_precutover_short_filter_aliases_and_xml_crypt() -> bytes:
     )
 
 
+def pdf_microscope_cropbox_subfrags_table_barrier_sup() -> bytes:
+    stream = (
+        b"BT /F1 10 Tf "
+        b"1 0 0 1 60 730 Tm (Subject to the terms of this circular, holders of ordinary shares may elect cash.) Tj "
+        b"1 0 0 1 60 714 Tm (The board considered the proposal in year 2020) Tj "
+        b"/F1 6 Tf 1 0 0 1 273 718 Tm (2) Tj "
+        b"/F1 10 Tf 1 0 0 1 280 714 Tm (on the 3) Tj "
+        b"/F1 6 Tf 1 0 0 1 317 718 Tm (rd) Tj "
+        b"/F1 10 Tf 1 0 0 1 327 714 Tm (meeting date.) Tj "
+        b"/F1 9 Tf "
+        b"1 0 0 1 60 660 Tm (Division) Tj 1 0 0 1 255 660 Tm (2025) Tj 1 0 0 1 320 660 Tm (2024) Tj "
+        b"1 0 0 1 385 660 Tm (2023) Tj 1 0 0 1 450 660 Tm (Change) Tj "
+        b"1 0 0 1 60 644 Tm (North Region) Tj 1 0 0 1 255 644 Tm (19,150) Tj 1 0 0 1 320 644 Tm (18,240) Tj "
+        b"1 0 0 1 385 644 Tm (17,110) Tj 1 0 0 1 450 644 Tm (5.0%) Tj "
+        b"1 0 0 1 60 628 Tm (South Region) Tj 1 0 0 1 255 628 Tm (24,310) Tj 1 0 0 1 320 628 Tm (22,900) Tj "
+        b"1 0 0 1 385 628 Tm (21,450) Tj 1 0 0 1 450 628 Tm (-%) Tj "
+        b"1 0 0 1 60 612 Tm (Total Group) Tj 1 0 0 1 255 612 Tm (43,460) Tj 1 0 0 1 320 612 Tm (41,140) Tj "
+        b"1 0 0 1 385 612 Tm (38,560) Tj 1 0 0 1 450 612 Tm (5.6%) Tj "
+        b"/F1 9 Tf "
+        b"1 0 0 1 60 540 Tm (Left narrative opens with context) Tj "
+        b"1 0 0 1 60 526 Tm (and continues down the left side) Tj "
+        b"1 0 0 1 60 512 Tm (for several consecutive lines here) Tj "
+        b"1 0 0 1 60 498 Tm (before wrapping cleanly at the end.) Tj "
+        b"1 0 0 1 320 540 Tm (Right narrative explains the basis) Tj "
+        b"1 0 0 1 320 526 Tm (of preparation across both columns) Tj "
+        b"1 0 0 1 320 512 Tm (without slicing the full-width table) Tj "
+        b"1 0 0 1 320 498 Tm (that appears directly above it.) Tj "
+        b"/F1 8 Tf "
+        b"1 0 0 1 60 40 Tm (Annual Report and Accounts 2026) Tj "
+        b"1 0 0 1 495 40 Tm (Page 14) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/CropBox[10 10 602 782]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(stream),
+        ]
+    )
+
+
 PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_two_column_summary": pdf_two_column_summary,
     "pdf_split_table_multipage": pdf_split_table_multipage,
@@ -1281,4 +1324,5 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_ebrd_kv_wave3_and_justified_prose": pdf_ebrd_kv_wave3_and_justified_prose,
     "pdf_justified_bullet_margin_tails": pdf_justified_bullet_margin_tails,
     "pdf_precutover_short_filter_aliases_and_xml_crypt": pdf_precutover_short_filter_aliases_and_xml_crypt,
+    "pdf_microscope_cropbox_subfrags_table_barrier_sup": pdf_microscope_cropbox_subfrags_table_barrier_sup,
 }

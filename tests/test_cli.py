@@ -605,3 +605,19 @@ def test_cli_base_stdlib_only_environment_without_extras(tmp_path: Path) -> None
         assert proc.stdout == "", f"{fmt} polluted stdout: {proc.stdout!r}"
         assert "missing_optional_dependency" in proc.stderr
         assert f"doc-extract[{fmt}]" in proc.stderr
+
+
+def test_cli_pdf_json_serializes_bbox_and_outlines(tmp_path: Path) -> None:
+    pdf_path = tmp_path / "split.pdf"
+    pdf_path.write_bytes(build_synthetic_fixture("pdf_split_table_multipage"))
+    proc = _run_subprocess(
+        [_doc_extract_bin(), "--format", "pdf", "--view", "json", str(pdf_path)]
+    )
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout)
+    res = payload["result"]
+    assert "outlines" in res
+    assert isinstance(res["outlines"], list)
+    assert res["tables"]
+    assert isinstance(res["tables"][0]["bbox"], list)
+    assert len(res["tables"][0]["bbox"]) == 4

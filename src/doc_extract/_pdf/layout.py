@@ -63,6 +63,7 @@ class _KvEntry:
     val_parts: list[str]
     val_box: Box | None
     last_y0: float
+    last_key_y0: float
     last_val_y0: float | None
 
 
@@ -167,7 +168,10 @@ def _same_row(
     ov = min(frag.y1, anchor_y1) - max(frag.y0, anchor_y0)
     min_h = min(max(frag.y1 - frag.y0, 0.5), max(anchor_y1 - anchor_y0, 0.5))
     max_h = max(frag.y1 - frag.y0, anchor_y1 - anchor_y0, 1.0)
-    return ov >= 0.40 * min_h and abs(f_mid_y - cur_mid_y) <= max(5.5, 0.75 * max_h)
+    min_ov_ratio = 0.55 if abs(f_mid_y - cur_mid_y) > 4.0 else 0.40
+    return ov >= min_ov_ratio * min_h and abs(f_mid_y - cur_mid_y) <= max(
+        5.5, 0.75 * max_h
+    )
 
 
 def group_rows(frags: list[TextFrag]) -> list[list[TextFrag]]:
@@ -455,6 +459,70 @@ def _is_justified_wide_gap(
     )
 
 
+_JUSTIFIED_TAIL_WORDS = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "are",
+        "as",
+        "at",
+        "be",
+        "by",
+        "for",
+        "from",
+        "in",
+        "into",
+        "is",
+        "its",
+        "of",
+        "on",
+        "or",
+        "over",
+        "per",
+        "that",
+        "the",
+        "their",
+        "to",
+        "under",
+        "upon",
+        "via",
+        "which",
+        "who",
+        "with",
+    }
+)
+
+
+def _is_justified_margin_tail(
+    row: list[TextFrag],
+    prev: TextFrag,
+    frag: TextFrag,
+    right_xs: list[float],
+    x0_xs: list[float],
+) -> bool:
+    if prev.text.rstrip().endswith(":"):
+        return False
+    prev_toks = prev.text.split()
+    frag_toks = frag.text.split()
+    if not prev_toks or not frag_toks or len(frag_toks) > 2:
+        return False
+    if _is_numeric_or_unit_cell(prev_toks[-1]) or _is_numeric_or_unit_cell(
+        frag_toks[0]
+    ):
+        return False
+    if not (
+        frag.text[0].islower()
+        and any(c.isalpha() for c in prev_toks[-1])
+        and len(prev_toks[-1]) >= 3
+        and not any(c.isdigit() for c in frag.text)
+    ):
+        return False
+    if frag_toks[0] not in _JUSTIFIED_TAIL_WORDS and _has_near(x0_xs, frag.x0, 4):
+        return False
+    return _has_near(right_xs, row[-1].x1, 4)
+
+
 def merge_unaligned_prose_gaps(rows: list[list[TextFrag]]) -> list[list[TextFrag]]:
     """Merge non-tabular wide inline gaps while preserving aligned table columns."""
     rx0 = [sorted(f.x0 for f in r[1:]) if len(r) >= 2 else [] for r in rows]
@@ -471,17 +539,21 @@ def merge_unaligned_prose_gaps(rows: list[list[TextFrag]]) -> list[list[TextFrag
         merged, last_i = [row[0]], len(row) - 1
         for col_i, frag in enumerate(row[1:], start=1):
             prev = merged[-1]
-            aligned = (
+            global_aligned = (
                 (len(row) == 2 and prev.text.rstrip().endswith(":"))
-                or _nbr_col_aligned(rows, nbr_xs, idx, col_i, prev)
                 or _has_near(x0_xs, frag.x0, 4)
                 or _has_near(x1_xs, prev.x1, 4)
                 or (col_i < last_i and _has_near(ix1_xs, frag.x1, 4))
             )
+            aligned = global_aligned or _nbr_col_aligned(rows, nbr_xs, idx, col_i, prev)
             wide = (frag.x0 - prev.x1) >= 22.0
-            if aligned or (
-                wide and not _is_justified_wide_gap(row, prev, frag, right_xs)
-            ):
+            if (
+                aligned
+                and not (
+                    (col_i == last_i or not global_aligned)
+                    and _is_justified_margin_tail(row, prev, frag, right_xs, x0_xs)
+                )
+            ) or (wide and not _is_justified_wide_gap(row, prev, frag, right_xs)):
                 merged.append(frag)
                 continue
             box = merge_boxes(_frag_box(prev), _frag_box(frag))
@@ -538,24 +610,45 @@ def _starts_kv_entry(left: list[TextFrag], right: list[TextFrag]) -> bool:
     )
 
 
+def _is_kv_marker(text: str) -> bool:
+    stripped = text.strip()
+    return bool(
+        stripped in {"\u2022", "\u00b7", "-", "\u2013", "\u25aa", "\u25e6", "*"}
+        or stripped.rstrip(".").isdigit()
+        or _LIST_CLAUSE_RE.match(stripped)
+    )
+
+
+def _split_kv_left(left: list[TextFrag]) -> tuple[list[TextFrag], list[TextFrag]]:
+    idx = 0
+    while idx < len(left) - 1 and _is_kv_marker(left[idx].text):
+        idx += 1
+    return left[:idx], left[idx:]
+
+
 def _new_kv_entry(left: list[TextFrag], right: list[TextFrag]) -> _KvEntry:
-    leading = left[:-1]
-    key_frag = left[-1]
+    leading, key_frags = _split_kv_left(left)
+    key_box = _frag_box(key_frags[0])
+    for f in key_frags[1:]:
+        key_box = merge_boxes(key_box, _frag_box(f))
+    key_parts = [f.text for f in key_frags]
     val_parts = [f.text for f in right]
     val_box = _frag_box(right[0]) if right else None
     for f in right[1:]:
         val_box = merge_boxes(val_box, _frag_box(f)) if val_box else _frag_box(f)
     last_y0 = min(f.y0 for f in left + right)
+    last_key_y0 = min(f.y0 for f in key_frags)
     last_val_y0 = min(f.y0 for f in right) if right else None
     return _KvEntry(
         leading=leading,
-        key_parts=[key_frag.text],
-        key_box=_frag_box(key_frag),
-        key_closed=key_frag.text.rstrip().endswith(":"),
-        key_x0=key_frag.x0,
+        key_parts=key_parts,
+        key_box=key_box,
+        key_closed=key_frags[-1].text.rstrip().endswith(":"),
+        key_x0=key_frags[0].x0,
         val_parts=val_parts,
         val_box=val_box,
         last_y0=last_y0,
+        last_key_y0=last_key_y0,
         last_val_y0=last_val_y0,
     )
 
@@ -587,9 +680,11 @@ def _fold_kv_row(
     right: list[TextFrag],
 ) -> bool:
     all_nxt = left + right
-    if not all_nxt or entry.last_y0 - max(f.y1 for f in all_nxt) > 9.0:
+    if not all_nxt:
         return False
     if left:
+        if entry.last_key_y0 - max(f.y1 for f in left) > 10.0:
+            return False
         left_txt = " ".join(f.text for f in left)
         if (
             entry.key_closed
@@ -600,19 +695,62 @@ def _fold_kv_row(
         entry.key_parts.extend(f.text for f in left)
         for f in left:
             entry.key_box = merge_boxes(entry.key_box, _frag_box(f))
+        entry.last_key_y0 = min(f.y0 for f in left)
         if left_txt.rstrip().endswith(":"):
             entry.key_closed = True
     else:
         ref_y0 = entry.last_val_y0 if entry.last_val_y0 is not None else entry.last_y0
+        aligned_val = entry.val_box is not None and (
+            abs(right[0].x0 - entry.val_box[0]) <= 6.0
+        )
+        max_gap = 17.0 if aligned_val else 9.0
         if (
             not right
             or _SUBLIST_START_RE.match(right[0].text)
-            or ref_y0 - max(f.y1 for f in right) > 9.0
+            or ref_y0 - max(f.y1 for f in right) > max_gap
         ):
             return False
     _append_kv_right(entry, right)
     entry.last_y0 = min(f.y0 for f in all_nxt)
     return True
+
+
+def _split_row_at_kv_x(row: list[TextFrag], split_x: float) -> list[TextFrag] | None:
+    out: list[TextFrag] = []
+    for f in row:
+        if not (f.x0 < split_x - 2.0 and f.x1 > split_x + 2.0):
+            out.append(f)
+            continue
+        if len(f.sub_frags) < 2 or _is_caps_banner(f.text):
+            return None
+        left_sub = [s for s in f.sub_frags if (s[1] + s[2]) * 0.5 <= split_x]
+        right_sub = [s for s in f.sub_frags if (s[1] + s[2]) * 0.5 > split_x]
+        if (
+            not left_sub
+            or not right_sub
+            or right_sub[0][1] - left_sub[-1][2] < 10.0
+            or abs(right_sub[0][1] - split_x) > 4.0
+        ):
+            return None
+        out.append(
+            TextFrag(
+                " ".join(s[0] for s in left_sub),
+                left_sub[0][1],
+                f.y0,
+                left_sub[-1][2],
+                f.y1,
+            )
+        )
+        out.append(
+            TextFrag(
+                " ".join(s[0] for s in right_sub),
+                right_sub[0][1],
+                f.y0,
+                right_sub[-1][2],
+                f.y1,
+            )
+        )
+    return out
 
 
 def coalesce_wrapped_kv_rows(rows: list[list[TextFrag]]) -> list[list[TextFrag]]:
@@ -623,14 +761,17 @@ def coalesce_wrapped_kv_rows(rows: list[list[TextFrag]]) -> list[list[TextFrag]]
     out: list[list[TextFrag]] = []
     active: _KvEntry | None = None
     for row in rows:
+        work_row: list[TextFrag] | None = row
         if any(f.x0 < split_x - 2.0 and f.x1 > split_x + 2.0 for f in row):
+            work_row = _split_row_at_kv_x(row, split_x)
+        if work_row is None:
             if active is not None:
                 out.append(_flush_kv_entry(active))
                 active = None
             out.append(row)
             continue
-        left = [f for f in row if (f.x0 + f.x1) * 0.5 <= split_x]
-        right = [f for f in row if (f.x0 + f.x1) * 0.5 > split_x]
+        left = [f for f in work_row if (f.x0 + f.x1) * 0.5 <= split_x]
+        right = [f for f in work_row if (f.x0 + f.x1) * 0.5 > split_x]
         if active is not None and _fold_kv_row(active, left, right):
             continue
         if active is not None:
@@ -639,7 +780,7 @@ def coalesce_wrapped_kv_rows(rows: list[list[TextFrag]]) -> list[list[TextFrag]]
         if _starts_kv_entry(left, right):
             active = _new_kv_entry(left, right)
         else:
-            out.append(row)
+            out.append(work_row)
     if active is not None:
         out.append(_flush_kv_entry(active))
     return out

@@ -1890,3 +1890,334 @@ def test_pdf_wave2_review_regressions(monkeypatch: pytest.MonkeyPatch) -> None:
         )
         assert tags == [f"p.{i + 1}" for i in range(4)]
         assert all(len(r) == 1 for r in kept)
+
+
+def _pdf_with_outlines_variants() -> bytes:
+    """Build 3-page PDF testing nested /Outlines, /Dest, /A /GoTo, /Dests, /Names/Dests, /URI, /JS."""
+    p1_stream = _stream_obj(b"BT /F1 10 Tf 1 0 0 1 72 720 Tm (Page One) Tj ET")
+    p2_stream = _stream_obj(b"BT /F1 10 Tf 1 0 0 1 72 720 Tm (Page Two) Tj ET")
+    p3_stream = _stream_obj(b"BT /F1 10 Tf 1 0 0 1 72 720 Tm (Page Three) Tj ET")
+    objs = [
+        b"<</Type/Catalog/Pages 2 0 R/Outlines 10 0 R"
+        b"/Dests<</sec3[5 0 R /Fit]>>"
+        b"/Names<</Dests<</Names[(sec2)[4 0 R /Fit]]>>>>>>",
+        b"<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 6 0 R>>>>/Contents 7 0 R>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 6 0 R>>>>/Contents 8 0 R>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 6 0 R>>>>/Contents 9 0 R>>",
+        _font_obj(),
+        p1_stream,
+        p2_stream,
+        p3_stream,
+        b"<</Type/Outlines/First 11 0 R/Last 15 0 R/Count 5>>",
+        b"<</Title(Chapter  1)/Parent 10 0 R/First 12 0 R/Last 12 0 R/Next 13 0 R/Dest[3 0 R /Fit]>>",
+        b"<</Title(Section 1.1)/Parent 11 0 R/A<</S/GoTo/D(sec2)>>>>",
+        b"<</Title(Chapter 2)/Parent 10 0 R/Prev 11 0 R/Next 14 0 R/Dest/sec3>>",
+        b"<</Title(External Link)/Parent 10 0 R/Prev 13 0 R/Next 15 0 R/A<</S/URI/URI(https://example.invalid)>>>>",
+        b"<</Title(Script Item)/Parent 10 0 R/Prev 14 0 R/A<</S/JavaScript/JS(app.alert(1))>>>>",
+    ]
+    return build_pdf(objs)
+
+
+def _pdf_with_cyclic_outlines() -> bytes:
+    objs = [
+        b"<</Type/Catalog/Pages 2 0 R/Outlines 5 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 7 0 R>>",
+        _font_obj(),
+        b"<</Type/Outlines/First 6 0 R>>",
+        b"<</Title(Loop Node)/Parent 5 0 R/First 6 0 R/Next 6 0 R/Dest[3 0 R /Fit]>>",
+        _stream_obj(b"BT /F1 10 Tf 1 0 0 1 72 720 Tm (Loop body) Tj ET"),
+    ]
+    return build_pdf(objs)
+
+
+def _pdf_four_pages_for_selection() -> bytes:
+    objs: list[bytes] = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R]/Count 4>>",
+    ]
+    for idx in range(4):
+        stream_id = 8 + idx
+        objs.append(
+            f"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 7 0 R>>>>/Contents {stream_id} 0 R>>".encode(
+                "ascii"
+            )
+        )
+    objs.append(_font_obj())
+    p1 = b"BT /F1 10 Tf 1 0 0 1 72 720 Tm (Intro page one) Tj ET"
+    p2 = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 72 700 Tm (Metric) Tj 1 0 0 1 300 700 Tm (Value) Tj "
+        b"1 0 0 1 72 684 Tm (Alpha) Tj 1 0 0 1 300 684 Tm (100) Tj "
+        b"1 0 0 1 72 668 Tm (Beta) Tj 1 0 0 1 300 668 Tm (200) Tj ET"
+    )
+    p3 = (
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 72 700 Tm (Gamma) Tj 1 0 0 1 300 700 Tm (300) Tj "
+        b"1 0 0 1 72 684 Tm (Delta) Tj 1 0 0 1 300 684 Tm (400) Tj ET"
+    )
+    p4 = b"BT /F1 10 Tf 1 0 0 1 72 720 Tm (Closing page four) Tj ET"
+    objs.extend(_stream_obj(s) for s in (p1, p2, p3, p4))
+    return build_pdf(objs)
+
+
+def _pdf_malicious_page2_disallowed_filter() -> bytes:
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 6 0 R>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 5 0 R>>>>/Contents 7 0 R>>",
+            _font_obj(),
+            _stream_obj(b"BT /F1 10 Tf 1 0 0 1 72 720 Tm (Safe p1) Tj ET"),
+            b"<</Filter/JBIG2Decode/Length 4>>\nstream\n0000\nendstream",
+        ]
+    )
+
+
+def test_pdf_table_and_gap_bboxes_upright() -> None:
+    from tests.evaluation.fixtures.pdf import (
+        pdf_broken_tounicode_cmap_mojibake,
+        pdf_rotated_270_horizontal_table_and_ortho_tabs,
+        pdf_stacked_headers_wrapped_labels_and_boxed_grid,
+    )
+
+    doc_tbl = extract_pdf(pdf_stacked_headers_wrapped_labels_and_boxed_grid())
+    assert isinstance(doc_tbl, PdfDocument)
+    assert len(doc_tbl.tables) >= 1
+    for tbl in doc_tbl.tables:
+        assert tbl.bbox is not None
+        x0, y0, x1, y1 = tbl.bbox
+        assert 0.0 <= x0 < x1 <= 612.0
+        assert 0.0 <= y0 < y1 <= 792.0
+    assert doc_tbl.tables[0].bbox is not None
+    assert doc_tbl.tables[0].bbox[0] == 50.0
+    assert doc_tbl.tables[0].bbox[2] == 530.0
+    assert doc_tbl.tables[0].bbox[3] == 730.0
+
+    doc_rot = extract_pdf(pdf_rotated_270_horizontal_table_and_ortho_tabs())
+    assert isinstance(doc_rot, PdfDocument)
+    assert doc_rot.tables and doc_rot.tables[0].bbox is not None
+    rx0, ry0, rx1, ry1 = doc_rot.tables[0].bbox
+    assert 0.0 <= rx0 < rx1 <= 842.0
+    assert 0.0 <= ry0 < ry1 <= 595.0
+
+    doc_mp = extract_pdf(pdf_split_table_multipage())
+    assert isinstance(doc_mp, PdfDocument)
+    assert doc_mp.tables and doc_mp.tables[0].page_numbers == (1, 2)
+    assert doc_mp.tables[0].bbox is not None
+
+    shifted = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[100 200 712 992]/CropBox[100 200 712 992]"
+            b"/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(
+                b"BT /F1 9 Tf "
+                b"1 0 0 1 150 900 Tm (ColA) Tj 1 0 0 1 350 900 Tm (ColB) Tj "
+                b"1 0 0 1 150 880 Tm (10) Tj 1 0 0 1 350 880 Tm (20) Tj ET"
+            ),
+        ]
+    )
+    doc_sh = extract_pdf(shifted)
+    assert isinstance(doc_sh, PdfDocument)
+    assert doc_sh.tables and doc_sh.tables[0].bbox is not None
+    sx0, sy0, sx1, sy1 = doc_sh.tables[0].bbox
+    assert 40.0 <= sx0 < sx1 <= 300.0
+    assert 670.0 <= sy0 < sy1 <= 720.0
+
+    for fixture_bytes, expected_code in (
+        (pdf_inline_raster_formula(), "inline_raster_omission"),
+        (pdf_letterhead_scan(), "image_dominated"),
+        (pdf_tiled_signatures(), "suppression_summary"),
+        (pdf_strikeout_annotation(), "strikeout_annotation"),
+        (pdf_broken_tounicode_cmap_mojibake(), "broken_text_encoding"),
+    ):
+        gdoc = extract_pdf(fixture_bytes)
+        assert isinstance(gdoc, PdfDocument)
+        matched = [g for g in gdoc.gaps if g.code == expected_code]
+        assert matched, f"missing gap {expected_code}"
+        assert matched[0].bbox is not None
+        gx0, gy0, gx1, gy1 = matched[0].bbox
+        assert 0.0 <= gx0 < gx1 <= 612.0
+        assert 0.0 <= gy0 < gy1 <= 792.0
+
+    att_doc = extract_pdf(pdf_embedded_attachment())
+    assert isinstance(att_doc, PdfDocument)
+    assert any(
+        g.code == "embedded_document_not_expanded" and g.bbox is None
+        for g in att_doc.gaps
+    )
+    empty_doc = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R>>",
+                _stream_obj(b""),
+            ]
+        )
+    )
+    assert isinstance(empty_doc, PdfDocument)
+    assert any(g.code == "empty_static" and g.bbox is None for g in empty_doc.gaps)
+
+
+def test_pdf_selective_page_numbers_and_security() -> None:
+    pdf_bytes = _pdf_four_pages_for_selection()
+    full = extract_pdf(pdf_bytes)
+    assert isinstance(full, PdfDocument)
+
+    sel = extract_pdf(pdf_bytes, options=PdfOptions(page_numbers=(4, 2, 4)))
+    assert isinstance(sel, PdfDocument)
+    assert [p.page_number for p in sel.pages] == [2, 4]
+    full_by_p = {p.page_number: p for p in full.pages}
+    for pg in sel.pages:
+        assert pg.plain_text == full_by_p[pg.page_number].plain_text
+        assert pg.digital_char_count == full_by_p[pg.page_number].digital_char_count
+    assert "[Page 2]" in sel.canonical_structured
+    assert "[Page 4]" in sel.canonical_structured
+    assert "[Page 1]" not in sel.canonical_structured
+    assert "[Page 3]" not in sel.canonical_structured
+
+    sel_consec = extract_pdf(pdf_bytes, options=PdfOptions(page_numbers=(2, 3)))
+    assert isinstance(sel_consec, PdfDocument)
+    assert len(sel_consec.tables) == 1
+    assert sel_consec.tables[0].page_numbers == (2, 3)
+
+    for bad in ((), (0,), (-1,), (True,), (5,)):
+        with pytest.raises(ValueError):
+            extract_pdf(pdf_bytes, options=PdfOptions(page_numbers=bad))
+
+    bad_p2 = _pdf_malicious_page2_disallowed_filter()
+    res_bad = extract_pdf(bad_p2, options=PdfOptions(page_numbers=(1,)))
+    assert isinstance(res_bad, PdfFailure)
+    assert res_bad.error_code == "disallowed_pdf_filter"
+
+
+def test_pdf_outlines_resolution_cycles_and_limits() -> None:
+    raw = _pdf_with_outlines_variants()
+    doc1 = extract_pdf(raw)
+    doc2 = extract_pdf(raw)
+    assert isinstance(doc1, PdfDocument) and isinstance(doc2, PdfDocument)
+    assert doc1.outlines == doc2.outlines
+    assert [(e.title, e.page_number, e.level) for e in doc1.outlines] == [
+        ("Chapter 1", 1, 0),
+        ("Section 1.1", 2, 1),
+        ("Chapter 2", 3, 0),
+        ("External Link", None, 0),
+        ("Script Item", None, 0),
+    ]
+
+    cyc = extract_pdf(_pdf_with_cyclic_outlines())
+    assert isinstance(cyc, PdfDocument)
+    assert [(e.title, e.page_number, e.level) for e in cyc.outlines] == [
+        ("Loop Node", 1, 0)
+    ]
+
+    cap_entries = extract_pdf(raw, options=PdfOptions(max_outline_entries=2))
+    assert isinstance(cap_entries, PdfDocument)
+    assert len(cap_entries.outlines) == 2
+    cap_depth = extract_pdf(raw, options=PdfOptions(max_outline_depth=1))
+    assert isinstance(cap_depth, PdfDocument)
+    assert all(e.level == 0 for e in cap_depth.outlines)
+    assert len(cap_depth.outlines) == 4
+
+
+def test_wave3_review_regressions_guarded() -> None:
+    from doc_extract._pdf.layout import TextFrag, merge_unaligned_prose_gaps
+
+    labeled_parts = [
+        b"BT /F1 8 Tf "
+        b"1 0 0 1 30 714 Tm (Series) Tj 1 0 0 1 130 714 Tm (Year) Tj "
+        b"1 0 0 1 180 714 Tm (Jan) Tj 1 0 0 1 225 714 Tm (Feb) Tj "
+        b"1 0 0 1 270 714 Tm (Mar) Tj 1 0 0 1 315 714 Tm (Apr) Tj "
+        b"1 0 0 1 360 714 Tm (May) Tj 1 0 0 1 405 714 Tm (Jun) Tj "
+        b"1 0 0 1 455 714 Tm (YTD) Tj "
+    ]
+    names = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Eta"]
+    for idx, name in enumerate(names):
+        y = 700 - idx * 14
+        yr = 2014 + idx
+        labeled_parts.append(
+            f"1 0 0 1 30 {y} Tm (Fund {name}) Tj 1 0 0 1 130 {y} Tm ({yr}) Tj "
+            f"1 0 0 1 180 {y} Tm (1.{idx}) Tj 1 0 0 1 225 {y} Tm (2.{idx}) Tj "
+            f"1 0 0 1 270 {y} Tm (0.{idx}) Tj 1 0 0 1 315 {y} Tm (-0.{idx}) Tj "
+            f"1 0 0 1 360 {y} Tm (1.5) Tj 1 0 0 1 405 {y} Tm (0.9) Tj "
+            f"1 0 0 1 455 {y} Tm (5.{idx}) Tj ".encode("ascii")
+        )
+    labeled_parts.append(b"ET")
+    labeled_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(b"".join(labeled_parts)),
+        ]
+    )
+    labeled_doc = extract_pdf(labeled_pdf)
+    assert isinstance(labeled_doc, PdfDocument)
+    assert any(
+        ln.startswith("Fund Alpha\t2014\t")
+        for ln in labeled_doc.plain_reading_order.splitlines()
+    )
+    assert any(
+        ln.startswith("Series\tYear\t")
+        for ln in labeled_doc.plain_reading_order.splitlines()
+    )
+
+    status_stream = (
+        b"BT /F1 8 Tf "
+        b"1 0 0 1 72 720 Tm (Check description) Tj 1 0 0 1 160 720 Tm (Result) Tj "
+        b"1 0 0 1 72 706 Tm (Ingress filter rules) Tj 1 0 0 1 160 706 Tm (pass) Tj "
+        b"1 0 0 1 72 692 Tm (Storage rule check) Tj 1 0 0 1 160 692 Tm (pass) Tj "
+        b"1 0 0 1 72 678 Tm (Audit trail check) Tj 1 0 0 1 160 678 Tm (pass) Tj "
+        b"1 0 0 1 72 664 Tm (Daily job capture) Tj 1 0 0 1 160 664 Tm (pass) Tj "
+        b"ET"
+    )
+    status_pdf = build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+            _font_obj(),
+            _stream_obj(status_stream),
+        ]
+    )
+    status_doc = extract_pdf(status_pdf)
+    assert isinstance(status_doc, PdfDocument)
+    for prefix in (
+        "Ingress filter rules\tpass",
+        "Storage rule check\tpass",
+        "Audit trail check\tpass",
+        "Daily job capture\tpass",
+    ):
+        assert prefix in status_doc.plain_reading_order
+
+    three_col = [
+        [
+            TextFrag("Alpha service", 72.0, 700.0, 140.0, 708.0),
+            TextFrag("active", 155.0, 700.0, 180.0, 708.0),
+            TextFrag("10.0", 220.0, 700.0, 240.0, 708.0),
+        ],
+        [
+            TextFrag("Bravo service", 72.0, 686.0, 140.0, 694.0),
+            TextFrag("closed", 155.0, 686.0, 180.0, 694.0),
+            TextFrag("20.0", 220.0, 686.0, 240.0, 694.0),
+        ],
+        [
+            TextFrag("Charlie task", 72.0, 672.0, 140.0, 680.0),
+            TextFrag("paused", 155.0, 672.0, 180.0, 680.0),
+            TextFrag("30.0", 220.0, 672.0, 240.0, 680.0),
+        ],
+        [
+            TextFrag("Delta worker", 72.0, 658.0, 140.0, 666.0),
+            TextFrag("active", 155.0, 658.0, 180.0, 666.0),
+            TextFrag("40.0", 220.0, 658.0, 240.0, 666.0),
+        ],
+    ]
+    merged_3 = merge_unaligned_prose_gaps(three_col)
+    assert all(len(r) == 3 for r in merged_3)

@@ -936,3 +936,45 @@ def test_html_wave_b_katex_article_precision_and_aria_hidden_chrome() -> None:
     res_px = extract_html(prefixed_xhtml, options=HtmlOptions(include_markdown=True))
     assert isinstance(res_px, HtmlDocument)
     assert "| Cell1 | Cell2 |" in (res_px.markdown or "")
+
+
+def test_html_precutover_deep_nesting_and_oversized_base64_prestrip() -> None:
+    conts = b"".join(
+        f'<ix:continuation id="c{i}" continuedAt="c{i + 1}"><span></span></ix:continuation>'.encode()
+        for i in range(400)
+    )
+    deep = (
+        b'<!doctype html><html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"><body>'
+        + (b"<div>" * 240)
+        + b'<ix:nonNumeric name="x:t" contextRef="r1" continuedAt="c0">START</ix:nonNumeric>'
+        + b"<p>DEEP_SURVIVOR_TOKEN</p>"
+        + (b"</div>" * 240)
+        + conts
+        + b'<ix:continuation id="c400"><p>CONT_CHAIN_END</p></ix:continuation>'
+        + b"<pre>"
+        + (b"<span>" * 220)
+        + b"DEEP_PRE_LINE"
+        + (b"</span>" * 220)
+        + b"</pre></body></html>"
+    )
+    res_deep = extract_html(deep, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_deep, HtmlDocument)
+    assert "DEEP_SURVIVOR_TOKEN" in res_deep.plain_reading_order
+    assert "CONT_CHAIN_END" in res_deep.plain_reading_order
+    assert "DEEP_SURVIVOR_TOKEN" in (res_deep.markdown or "")
+    assert "CONT_CHAIN_END" in (res_deep.markdown or "")
+    assert "DEEP_PRE_LINE" in (res_deep.markdown or "")
+
+    huge_b64 = (
+        b'<!doctype html><html><head><style>@font-face{src:url("data:font/woff2;base64,'
+        + (b"A" * 11_000_000)
+        + b'")}</style></head><body><img src="data:image/png;base64,'
+        + (b"B" * 2_000_000)
+        + b'"/><p>POST_BASE64_BODY_FACT 123,456,789</p></body></html>'
+    )
+    res_b64 = extract_html(huge_b64, options=HtmlOptions(include_markdown=True))
+    assert isinstance(res_b64, HtmlDocument)
+    assert res_b64.outcome == "partial"
+    assert any(g.code == "stripped_data_uri_assets" for g in res_b64.gaps)
+    assert "POST_BASE64_BODY_FACT 123,456,789" in res_b64.plain_reading_order
+    assert "POST_BASE64_BODY_FACT 123,456,789" in (res_b64.markdown or "")

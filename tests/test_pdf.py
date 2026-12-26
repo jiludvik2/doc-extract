@@ -2402,3 +2402,22 @@ def test_pdf_precutover_short_filter_aliases_xml_crypt_and_vector_scan() -> None
     import logging
 
     assert logging.getLogger("pypdf").propagate is True
+
+
+def test_pdf_microscope_cropbox_subfrags_table_barrier_footer_and_sup() -> None:
+    from tests.evaluation.fixtures.pdf import (
+        pdf_microscope_cropbox_subfrags_table_barrier_sup,
+    )
+
+    doc = extract_pdf(pdf_microscope_cropbox_subfrags_table_barrier_sup())
+    assert isinstance(doc, PdfDocument)
+    assert len(doc.tables) == 1
+    assert doc.tables[0].rows == (
+        ("Division", "2025", "2024", "2023", "Change"),
+        ("North Region", "19,150", "18,240", "17,110", "5.0%"),
+        ("South Region", "24,310", "22,900", "21,450", "-%"),
+        ("Total Group", "43,460", "41,140", "38,560", "5.6%"),
+    )
+    assert "year 2020 2 on the 3rd meeting date." in doc.plain_reading_order
+    assert "20202" not in doc.plain_reading_order
+    assert "Annual Report and Accounts 2026" in doc.plain_reading_order

@@ -1051,3 +1051,22 @@ def test_html_precutover_deep_nesting_and_oversized_base64_prestrip() -> None:
     wrap_gaps = [g for g in res_wrap.gaps if g.code == "stripped_data_uri_assets"]
     assert len(wrap_gaps) == 1
     assert wrap_gaps[0].count == 6
+
+
+def test_html_microscope_rowspan_sup_and_pua_cleanup() -> None:
+    from tests.evaluation.fixtures.web import html_microscope_rowspan_sup_pua
+
+    doc = extract_html(html_microscope_rowspan_sup_pua())
+    assert isinstance(doc, HtmlDocument)
+    assert doc.tables == (
+        (
+            ("Segment", "Unit", "FY Results", ""),
+            ("", "", "2024 1", "2023 2"),
+            ("Core", "Alpha", "100", "90"),
+            ("", "Beta", "200", "180"),
+        ),
+    )
+    assert "Metric 6.0 3 on the 2nd review." in doc.plain_reading_order
+    assert "\u2022 Clean item" in doc.plain_reading_order
+    assert "\ue003" not in doc.plain_reading_order
+    assert "\x02" not in doc.plain_reading_order

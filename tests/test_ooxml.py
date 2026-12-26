@@ -1055,3 +1055,22 @@ def test_pptx_wave_d_visual_reading_order_and_group_transforms() -> None:
     res_nf = extract_pptx(deck_nonfinite)
     assert isinstance(res_nf, PptxDeck)
     assert res_nf.slides[0].body_blocks == ("NaN Shape", "Inf Shape", "Valid Shape")
+
+
+def test_docx_microscope_gridspan_cell_numpr_sup_and_pua() -> None:
+    from tests.evaluation.fixtures.office import docx_microscope_gridspan_cell_numpr_sup
+
+    doc = extract_docx(docx_microscope_gridspan_cell_numpr_sup())
+    assert isinstance(doc, DocxDocument)
+    assert len(doc.sections) == 1
+    assert doc.sections[0].tables == (
+        (
+            ("", "Summary", "", ""),
+            ("a)", "First item", "100", "200"),
+            ("b)", "- Nested point", "150", "250"),
+        ),
+    )
+    assert "Year 2020 2 and 3rd \u2022 clean" in doc.plain_reading_order
+    assert "20202" not in doc.plain_reading_order
+    assert "\uf0b7" not in doc.plain_reading_order
+    assert "\ue003" not in doc.plain_reading_order

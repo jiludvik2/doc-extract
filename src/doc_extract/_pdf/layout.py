@@ -353,8 +353,16 @@ def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
         or rfc[len(rfc) // 2] > 2
     ):
         return False
-    unm = _right_unmatched_y_count(lf_rows, rf_rows)
-    desync_y = unm >= 6 and unm * 2 >= len(rf_rows)
+    unm_r = _right_unmatched_y_count(lf_rows, rf_rows)
+    unm_l = _right_unmatched_y_count(rf_rows, lf_rows)
+    lo_n, hi_n = min(len(lf_rows), len(rf_rows)), max(len(lf_rows), len(rf_rows))
+    desync_y = (
+        unm_r >= 6
+        and unm_r * 2 >= len(rf_rows)
+        and unm_l >= 3
+        and unm_l * 3 >= len(lf_rows)
+        and hi_n * 2 <= 3 * lo_n
+    )
     if not desync_y and (
         _side_has_aligned_columns(lf_rows) or _side_has_aligned_columns(rf_rows)
     ):
@@ -362,7 +370,6 @@ def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
     left_all = [" ".join(f.text for f in lr) for lr in lf_rows]
     right_all = [" ".join(f.text for f in rr) for rr in rf_rows]
     colon_cnt = sum(1 for t in left_all if t.rstrip().endswith(":"))
-    lo_n, hi_n = min(len(lf_rows), len(rf_rows)), max(len(lf_rows), len(rf_rows))
     unbalanced = colon_cnt > 0 and hi_n * 2 > 3 * lo_n
     kv_like = colon_cnt * 3 >= len(left_all) or (
         left_all[-1].rstrip().endswith(":")
@@ -545,6 +552,7 @@ def _detect_panel_fold(
     *,
     page_x0: float,
     page_width: float,
+    page_y_span: tuple[float, float],
     hlines: tuple[tuple[float, float, float], ...] = (),
 ) -> float | None:
     all_frags = [f for r in rows for f in r]
@@ -552,10 +560,11 @@ def _detect_panel_fold(
         return None
     min_y = min(f.y0 for f in all_frags)
     max_y = max(f.y1 for f in all_frags)
-    y_span = max_y - min_y
-    if y_span <= 100.0:
+    if max_y - min_y <= 100.0:
         return None
-    body_y = (min_y + 0.08 * y_span, max_y - 0.10 * y_span)
+    py0, py1 = page_y_span
+    page_h = py1 - py0
+    body_y = (py0 + 0.08 * page_h, py0 + 0.88 * page_h)
     body = [f for f in all_frags if body_y[0] <= f.y0 and f.y1 <= body_y[1]]
     if len(body) < 16:
         return None
@@ -587,7 +596,7 @@ def detect_two_page_fold(
     page_height: float,
     hlines: tuple[tuple[float, float, float], ...] = (),
 ) -> float | None:
-    """Return vertical fold X coordinate when a wide landscape sheet splits into panels."""
+    """Return a non-numeric-leading fold X coordinate inside a landscape sheet, or None."""
     if (
         len(rows) < 6
         or page_width < 720.0
@@ -595,8 +604,14 @@ def detect_two_page_fold(
         or page_width <= page_height * 1.25
     ):
         return None
+    min_y = min(f.y0 for r in rows for f in r)
+    py0 = 0.0 if 0.0 <= min_y <= page_height else min_y
     return _detect_panel_fold(
-        rows, page_x0=page_x0, page_width=page_width, hlines=hlines
+        rows,
+        page_x0=page_x0,
+        page_width=page_width,
+        page_y_span=(py0, py0 + page_height),
+        hlines=hlines,
     )
 
 
@@ -605,13 +620,18 @@ def detect_subpanel_fold(
     *,
     page_x0: float,
     page_width: float,
+    page_y_span: tuple[float, float] = (0.0, 595.0),
     hlines: tuple[tuple[float, float, float], ...] = (),
 ) -> float | None:
-    """Return recursive vertical fold X coordinate inside an already-split landscape panel."""
+    """Return an interior fold X coordinate when a sub-panel meets width and gutter invariants."""
     if len(rows) < 6 or page_width < 460.0:
         return None
     return _detect_panel_fold(
-        rows, page_x0=page_x0, page_width=page_width, hlines=hlines
+        rows,
+        page_x0=page_x0,
+        page_width=page_width,
+        page_y_span=page_y_span,
+        hlines=hlines,
     )
 
 

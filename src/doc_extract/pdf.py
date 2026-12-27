@@ -1144,7 +1144,11 @@ def _layout_spread_recursive(
         p_rules = _clip_page_rules(eff_rules, px0, px1)
         sub_fold = (
             _detect_subpanel_fold(
-                p_rows, page_x0=px0, page_width=px1 - px0, hlines=p_rules.hlines
+                p_rows,
+                page_x0=px0,
+                page_width=px1 - px0,
+                page_y_span=(ucbox[1], ucbox[3]),
+                hlines=p_rules.hlines,
             )
             if depth < 3 and (px1 - px0) >= 460.0
             else None
@@ -1350,12 +1354,13 @@ def _starts_distinct_table_width(
     tbl_rows: list[tuple[str, ...]],
     lines_cells: list[list[str]],
     idx: int,
+    *,
+    uniform_width: bool,
 ) -> bool:
-    if len(tbl_rows) < 3:
+    if not uniform_width or len(tbl_rows) < 3:
         return False
-    w1 = len(tbl_rows[0])
     w2 = len(lines_cells[idx])
-    if abs(w2 - w1) < 2 or any(len(r) != w1 for r in tbl_rows):
+    if abs(w2 - len(tbl_rows[0])) < 2:
         return False
     return idx + 2 < len(lines_cells) and all(
         len(lines_cells[j]) == w2 for j in range(idx, idx + 3)
@@ -1379,10 +1384,16 @@ def _extract_page_tables(
         start = idx
         tbl_rows: list[tuple[str, ...]] = []
         raw_boxes: list[_Box | None] = []
+        uniform_width = True
         while idx < n_lines and len(lines_cells[idx]) >= 2:
-            if _starts_distinct_table_width(tbl_rows, lines_cells, idx):
+            if _starts_distinct_table_width(
+                tbl_rows, lines_cells, idx, uniform_width=uniform_width
+            ):
                 break
-            tbl_rows.append(tuple(lines_cells[idx]))
+            cur_t = tuple(lines_cells[idx])
+            if tbl_rows and len(cur_t) != len(tbl_rows[0]):
+                uniform_width = False
+            tbl_rows.append(cur_t)
             raw_boxes.append(line_boxes[idx])
             idx += 1
         peeled_rows, peeled_boxes, at_top, at_bottom = _peel_edge_chrome(

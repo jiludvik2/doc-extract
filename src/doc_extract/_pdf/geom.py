@@ -117,6 +117,8 @@ def axis_y_jump(b1: Box, b2: Box) -> bool:
 def is_sub_frag_gap(prev_ch: str, nxt_ch: str, ub1: Box, ub2: Box) -> bool:
     """Return True when an inline gap warrants a finer table-grid sub-fragment split."""
     char_h = max(ub1[3] - ub1[1], ub2[3] - ub2[1], 1.0)
+    if prev_ch == "%" and nxt_ch.isdigit():
+        return (ub2[0] - ub1[2]) >= max(2.5, 0.45 * char_h)
     is_prose_join = (nxt_ch.islower() and (prev_ch.isalnum() or prev_ch in "),.")) or (
         prev_ch == "1" and nxt_ch.isalpha()
     )

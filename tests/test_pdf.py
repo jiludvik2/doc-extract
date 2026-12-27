@@ -2859,3 +2859,26 @@ def test_pdf_wave5_financial_validity_regressions() -> None:
     assert isinstance(gloss_res, PdfDocument)
     plain_g = gloss_res.plain_reading_order
     assert 0 <= plain_g.find("KPI") < plain_g.find("LTIP") < plain_g.find("YOY")
+
+    # Tight ~3.5pt gap between adjacent percentage cells splits cleanly across columns.
+    pct_stream = (
+        b"BT /F1 6 Tf "
+        b"1 0 0 1 50 720 Tm (Metric) Tj 1 0 0 1 130 720 Tm (2023) Tj 1 0 0 1 154 720 Tm (2022) Tj 1 0 0 1 178 720 Tm (2021) Tj "
+        b"1 0 0 1 50 708 Tm (Salary) Tj 1 0 0 1 130 708 Tm (947k) Tj 1 0 0 1 154 708 Tm (496k) Tj 1 0 0 1 178 708 Tm (733k) Tj "
+        b"1 0 0 1 50 696 Tm (Bonus) Tj 1 0 0 1 128 696 Tm (31.5%) Tj 1 0 0 1 158 696 Tm (0%) Tj 1 0 0 1 171 696 Tm (33.9%) Tj "
+        b"ET"
+    )
+    pct_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(pct_stream),
+            ]
+        )
+    )
+    assert isinstance(pct_res, PdfDocument)
+    assert len(pct_res.tables) == 1
+    assert ("Bonus", "31.5%", "0%", "33.9%") in pct_res.tables[0].rows

@@ -297,11 +297,29 @@ def _side_has_aligned_columns(side_rows: list[list[TextFrag]]) -> bool:
     return max(best_x0, best_x1) >= 4 and max(best_x0, best_x1) * 5 >= multi_n * 2
 
 
-def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
-    lf_rows = [lr for r in band if (lr := [f for f in r if (f.x0 + f.x1) * 0.5 <= mid])]
-    rf_rows = [rr for r in band if (rr := [f for f in r if (f.x0 + f.x1) * 0.5 > mid])]
-    if len(lf_rows) < 4 or len(rf_rows) < 4:
+def _is_narrow_prose_columns(
+    lf_ov: list[list[TextFrag]],
+    rf_ov: list[list[TextFrag]],
+    lwc: list[int],
+    rwc: list[int],
+) -> bool:
+    if len(lf_ov) < 6 or len(rf_ov) < 6:
         return False
+    if any(len(r) > 1 for r in lf_ov) or any(len(r) > 1 for r in rf_ov):
+        return False
+    l_w = max(f.x1 for r in lf_ov for f in r) - min(f.x0 for r in lf_ov for f in r)
+    r_w = max(f.x1 for r in rf_ov for f in r) - min(f.x0 for r in rf_ov for f in r)
+    return (
+        l_w <= 155.0
+        and r_w <= 155.0
+        and lwc[len(lwc) // 2] >= 3
+        and rwc[len(rwc) // 2] >= 3
+    )
+
+
+def _gutter_overlap_rows(
+    lf_rows: list[list[TextFrag]], rf_rows: list[list[TextFrag]]
+) -> tuple[list[list[TextFrag]], list[list[TextFrag]]]:
     ov_lo = (
         max(
             min(f.y0 for r in lf_rows for f in r), min(f.y0 for r in rf_rows for f in r)
@@ -314,15 +332,32 @@ def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
         )
         + 16.0
     )
-    lf_ov = [r for r in lf_rows if r[0].y1 >= ov_lo and r[0].y0 <= ov_hi]
-    rf_ov = [r for r in rf_rows if r[0].y1 >= ov_lo and r[0].y0 <= ov_hi]
-    if len(lf_ov) < 3 or len(rf_ov) < 3:
+    return (
+        [r for r in lf_rows if r[0].y1 >= ov_lo and r[0].y0 <= ov_hi],
+        [r for r in rf_rows if r[0].y1 >= ov_lo and r[0].y0 <= ov_hi],
+    )
+
+
+def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
+    lf_rows = [lr for r in band if (lr := [f for f in r if (f.x0 + f.x1) * 0.5 <= mid])]
+    rf_rows = [rr for r in band if (rr := [f for f in r if (f.x0 + f.x1) * 0.5 > mid])]
+    if len(lf_rows) < 4 or len(rf_rows) < 4:
         return False
+    lf_ov, rf_ov = _gutter_overlap_rows(lf_rows, rf_rows)
     lfc = sorted(len(lr) for lr in lf_rows)
     rfc = sorted(len(rr) for rr in rf_rows)
-    if lfc[len(lfc) // 2] > 2 or rfc[len(rfc) // 2] > 2:
+    if (
+        len(lf_ov) < 3
+        or len(rf_ov) < 3
+        or lfc[len(lfc) // 2] > 2
+        or rfc[len(rfc) // 2] > 2
+    ):
         return False
-    if _side_has_aligned_columns(lf_rows) or _side_has_aligned_columns(rf_rows):
+    unm = _right_unmatched_y_count(lf_rows, rf_rows)
+    desync_y = unm >= 6 and unm * 2 >= len(rf_rows)
+    if not desync_y and (
+        _side_has_aligned_columns(lf_rows) or _side_has_aligned_columns(rf_rows)
+    ):
         return False
     left_all = [" ".join(f.text for f in lr) for lr in lf_rows]
     right_all = [" ".join(f.text for f in rr) for rr in rf_rows]
@@ -335,11 +370,12 @@ def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
     )
     if unbalanced or kv_like or _has_numeric_heavy_side(left_all, right_all):
         return False
-    left_ov = [" ".join(f.text for f in lr) for lr in lf_ov]
-    right_ov = [" ".join(f.text for f in rr) for rr in rf_ov]
-    lwc = sorted(len(t.split()) for t in left_ov)
-    rwc = sorted(len(t.split()) for t in right_ov)
-    return lwc[len(lwc) // 2] >= 5 and rwc[len(rwc) // 2] >= 5
+    lwc = sorted(len(" ".join(f.text for f in lr).split()) for lr in lf_ov)
+    rwc = sorted(len(" ".join(f.text for f in rr).split()) for rr in rf_ov)
+    min_w = 4 if desync_y else 5
+    return (
+        lwc[len(lwc) // 2] >= min_w and rwc[len(rwc) // 2] >= min_w
+    ) or _is_narrow_prose_columns(lf_ov, rf_ov, lwc, rwc)
 
 
 def _is_alpha_text(text: str) -> bool:

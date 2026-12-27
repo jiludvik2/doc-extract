@@ -510,28 +510,32 @@ def _bucket_row_by_cuts(
     return buckets
 
 
+def _flush_panel_groups(
+    out: list[list[list[TextFrag]]],
+    panels: list[list[list[TextFrag]]],
+) -> list[list[list[TextFrag]]]:
+    if any(panels):
+        out.extend(p for p in panels if p)
+        return [[] for _ in panels]
+    return panels
+
+
 def _split_by_cuts(
     rows: list[list[TextFrag]], cuts: list[float]
 ) -> list[list[list[TextFrag]]]:
-    n_panels = len(cuts) + 1
     out: list[list[list[TextFrag]]] = []
-    panels: list[list[list[TextFrag]]] = [[] for _ in range(n_panels)]
+    panels: list[list[list[TextFrag]]] = [[] for _ in range(len(cuts) + 1)]
     plain: list[list[TextFrag]] = []
-
-    def _flush_panels() -> None:
-        nonlocal panels
-        if any(panels):
-            out.extend(p for p in panels if p)
-            panels = [[] for _ in range(n_panels)]
-
+    prev_panel_y0: float | None = None
     for row in rows:
+        if prev_panel_y0 is not None and prev_panel_y0 - max(f.y1 for f in row) > 28.0:
+            panels = _flush_panel_groups(out, panels)
+            prev_panel_y0 = None
         buckets = _bucket_row_by_cuts(expand_row_sub_frags(row), cuts)
-        if buckets is None:
-            _flush_panels()
-            plain.append(row)
-            continue
-        populated = sum(1 for b in buckets if b)
-        if plain and not any(panels) and populated <= 1:
+        if buckets is None or (not any(panels) and sum(1 for b in buckets if b) <= 1):
+            if buckets is None:
+                panels = _flush_panel_groups(out, panels)
+                prev_panel_y0 = None
             plain.append(row)
             continue
         if plain:
@@ -540,7 +544,8 @@ def _split_by_cuts(
         for p_idx, b in enumerate(buckets):
             if b:
                 panels[p_idx].append(b)
-    _flush_panels()
+        prev_panel_y0 = min(f.y0 for f in row)
+    _flush_panel_groups(out, panels)
     if plain:
         out.append(plain)
     return out or [rows]
@@ -1296,27 +1301,28 @@ _FOOTNOTE_LEAD_RE: Final = re.compile(r"^(?:notes?|\d{1,2}|[*†‡§])$", re.IG
 
 
 def _is_footnote_prose_row(row: list[TextFrag]) -> bool:
-    if len(row) != 2:
+    exp = expand_row_sub_frags(row)
+    if len(exp) != 2:
         return False
-    lead = row[0].text.strip()
+    lead = exp[0].text.strip()
     if not _FOOTNOTE_LEAD_RE.match(lead):
         return False
-    tail = row[1]
+    tail = exp[1]
     txt = tail.text.strip()
     words = txt.split()
     alpha_words = sum(1 for w in words if any(c.isalpha() for c in w))
     if lead.lower() in ("note", "notes"):
         return (
-            tail.x1 - row[0].x0 >= 150.0
+            tail.x1 - exp[0].x0 >= 150.0
             and len(words) >= 6
             and alpha_words >= 5
             and txt.endswith(".")
         )
+    min_span = 180.0 if txt.endswith(".") else 380.0
     if (
-        tail.x1 - row[0].x0 < 280.0
+        tail.x1 - exp[0].x0 < min_span
         or len(words) < 7
         or (not txt.endswith(".") and _CONTINUATION_END_RE.search(txt))
-        or (not txt.endswith(".") and tail.x1 - row[0].x0 < 380.0)
     ):
         return False
     return alpha_words >= 6

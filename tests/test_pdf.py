@@ -3359,3 +3359,82 @@ def test_pdf_wave5_review_counterexamples() -> None:
     assert any(
         "410,500" in r and "25,900" in r and "87" in r for r in lv_res.tables[0].rows
     )
+
+    rep_centered_body = [
+        b"1 0 0 1 82 740 Tm (No.) Tj 1 0 0 1 102 740 Tm (Beneficiary) Tj "
+        b"1 0 0 1 251 740 Tm (No.) Tj 1 0 0 1 271 740 Tm (Beneficiary) Tj "
+        b"1 0 0 1 420 740 Tm (No.) Tj 1 0 0 1 440 740 Tm (Beneficiary) Tj ",
+    ]
+    for idx in range(8):
+        y = 724 - idx * 14
+        rep_centered_body.append(
+            f"1 0 0 1 64 {y} Tm ({101 + idx}) Tj 1 0 0 1 102 {y} Tm (Holder Alpha {idx}) Tj "
+            f"1 0 0 1 233 {y} Tm ({201 + idx}) Tj 1 0 0 1 271 {y} Tm (Holder Beta {idx}) Tj "
+            f"1 0 0 1 402 {y} Tm ({301 + idx}) Tj 1 0 0 1 440 {y} Tm (Holder Gamma {idx}) Tj ".encode(
+                "ascii"
+            )
+        )
+    for pre_line, expected_tok, expected_units in (
+        (
+            b"1 0 0 1 248 762 Tm (Principal Shareholders) Tj ",
+            "Principal Shareholders",
+            (),
+        ),
+        (b"1 0 0 1 450 762 Tm ((GBP m)) Tj ", "(GBP m)", ("GBP m",)),
+    ):
+        stream = b"".join(
+            [
+                b"BT /F1 8 Tf ",
+                pre_line,
+                *rep_centered_body,
+                b"1 0 0 1 235 560 Tm (Annual Report 2025) Tj 1 0 0 1 445 560 Tm (Page 271) Tj ET",
+            ]
+        )
+        rc_res = extract_pdf(
+            build_pdf(
+                [
+                    b"<</Type/Catalog/Pages 2 0 R>>",
+                    b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                    b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                    _font_obj(),
+                    _stream_obj(stream),
+                ]
+            )
+        )
+        assert isinstance(rc_res, PdfDocument)
+        assert len(rc_res.tables) == 1
+        assert len(rc_res.tables[0].rows) == 27
+        assert rc_res.tables[0].unit_qualifiers == expected_units
+        p_rc = rc_res.plain_reading_order
+        assert (
+            p_rc.find(expected_tok)
+            < p_rc.find("Holder Alpha 0")
+            < p_rc.find("Holder Beta 0")
+            < p_rc.find("Holder Gamma 7")
+            < p_rc.find("Annual Report 2025")
+        )
+
+    short_fn_stream = (
+        b"BT /F1 8 Tf "
+        b"1 0 0 1 57 740 Tm (Director) Tj 1 0 0 1 200 740 Tm (Granted) Tj 1 0 0 1 290 740 Tm (Vested) Tj 1 0 0 1 380 740 Tm (Lapsed) Tj "
+        b"1 0 0 1 57 726 Tm (A. Smith) Tj 1 0 0 1 200 726 Tm (209,551) Tj 1 0 0 1 290 726 Tm (148,989) Tj 1 0 0 1 380 726 Tm (31,654) Tj "
+        b"1 0 0 1 57 712 Tm (Total) Tj 1 0 0 1 200 712 Tm (684,764) Tj 1 0 0 1 290 712 Tm (372,197) Tj 1 0 0 1 380 712 Tm (181,880) Tj "
+        b"1 0 0 1 57 696 Tm (1) Tj 1 0 0 1 70 696 Tm (The share price on the dealing day immediately preceding the grant date.) Tj "
+        b"ET"
+    )
+    sf_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(short_fn_stream),
+            ]
+        )
+    )
+    assert isinstance(sf_res, PdfDocument)
+    assert len(sf_res.tables) == 1
+    assert len(sf_res.tables[0].rows) == 3
+    assert not any("dealing day" in " ".join(r) for r in sf_res.tables[0].rows)
+    assert "dealing day immediately preceding" in sf_res.plain_reading_order

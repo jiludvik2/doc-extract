@@ -2726,3 +2726,136 @@ def test_pdf_wave4_spread_wide_table_boundaries_dot_leaders_and_mixed_cmap() -> 
         ("Corrugated Packaging", "47.9", "41.2"),
         ("Cash", "13.0", "9.4"),
     )
+
+
+def test_pdf_wave5_financial_validity_regressions() -> None:
+    """Verify Wave 5 fixes: tight sub-cols, wrapped 2-col rows, partial zebra grids, asymmetric/recursive spreads, and glossaries."""
+    from tests.evaluation.fixtures.pdf import (
+        pdf_wave5_asymmetric_spreads_and_glossary_panels,
+        pdf_wave5_tight_subcols_wrapped_rows_and_units,
+    )
+
+    doc137 = extract_pdf(pdf_wave5_tight_subcols_wrapped_rows_and_units())
+    assert isinstance(doc137, PdfDocument)
+    assert len(doc137.tables) == 3
+    t_div, t_sites, t_appc = doc137.tables
+    assert t_div.unit_qualifiers == ()
+    assert len(t_div.rows) == 5
+    assert ("Regional ExCo", "11", "3", "27% 2", "8", "73%", "9", "2") in t_div.rows
+    assert not any("statutory reporting" in " ".join(r) for r in t_div.rows)
+    assert len(t_sites.rows[0]) == 6
+    assert (
+        "Buckshaw Clinic",
+        "Buckshaw Village",
+        "2021",
+        "2,415",
+        "10,200",
+        "91%",
+    ) in t_sites.rows
+    assert len(t_appc.rows[0]) == 10
+    assert t_appc.rows[1][0] == "North" and t_appc.rows[1][-1] == "195.5"
+
+    doc138 = extract_pdf(pdf_wave5_asymmetric_spreads_and_glossary_panels())
+    assert isinstance(doc138, PdfDocument)
+    p1_tbls = [t for t in doc138.tables if t.page_numbers == (1,)]
+    assert len(p1_tbls) == 2
+    assert len(p1_tbls[0].rows[0]) == 4 and len(p1_tbls[1].rows[0]) == 4
+    assert ("Goodwill", "(12)", "2,970.6", "2,993.1") in p1_tbls[0].rows
+    assert ("Share capital", "(24)", "1,785.2", "1,099.4") in p1_tbls[1].rows
+    p2_tbls = [t for t in doc138.tables if t.page_numbers == (2,)]
+    assert len(p2_tbls) == 2
+    assert any(
+        "Profit after tax" in r
+        and "64.7" in r
+        and "(142.0)" in r
+        and "206.7" in r
+        and "159.6" in r
+        and "(40.6)" in r
+        and "200.2" in r
+        for r in p2_tbls[1].rows
+    )
+    p3_tbls = [t for t in doc138.tables if t.page_numbers == (3,)]
+    assert len(p3_tbls) == 1
+    assert len(p3_tbls[0].rows) == 27
+    assert all(len(r) == 2 for r in p3_tbls[0].rows)
+
+    # Partial zebra-shading grid missing outer column 0 must not tear rows out of a wider voting table.
+    zebra_stream = (
+        b"q 0.5 w "
+        b"92 500 m 92 552 l S 290 500 m 290 552 l S 420 500 m 420 552 l S 560 500 m 560 552 l S "
+        b"92 552 m 560 552 l S 92 526 m 560 526 l S 92 500 m 560 500 l S Q "
+        b"BT /F1 8 Tf "
+        b"1 0 0 1 72 570 Tm (No) Tj 1 0 0 1 100 570 Tm (Resolution) Tj 1 0 0 1 300 570 Tm (For) Tj 1 0 0 1 430 570 Tm (Against) Tj 1 0 0 1 500 570 Tm (Total) Tj "
+        b"1 0 0 1 72 540 Tm (1.) Tj 1 0 0 1 100 540 Tm (Annual report) Tj 1 0 0 1 300 540 Tm (436,268) Tj 1 0 0 1 430 540 Tm (4,237) Tj 1 0 0 1 500 540 Tm (440,505) Tj "
+        b"1 0 0 1 72 514 Tm (2.) Tj 1 0 0 1 100 514 Tm (Remuneration) Tj 1 0 0 1 300 514 Tm (432,954) Tj 1 0 0 1 430 514 Tm (3,533) Tj 1 0 0 1 500 514 Tm (436,487) Tj "
+        b"1 0 0 1 72 488 Tm (3.) Tj 1 0 0 1 100 488 Tm (Audit appointment) Tj 1 0 0 1 300 488 Tm (435,100) Tj 1 0 0 1 430 488 Tm (1,200) Tj 1 0 0 1 500 488 Tm (436,300) Tj "
+        b"ET"
+    )
+    zebra_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 650 620]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(zebra_stream),
+            ]
+        )
+    )
+    assert isinstance(zebra_res, PdfDocument)
+    assert len(zebra_res.tables) == 1
+    assert ("1.", "Annual report", "436,268", "4,237", "440,505") in zebra_res.tables[
+        0
+    ].rows
+
+    # Desynchronized 2-column financial glossary emits left column completely before right column.
+    gloss_lines = [b"BT /F1 8 Tf "]
+    left_terms = [
+        ("AGM", "Annual general meeting of shareholders"),
+        ("CAPEX", "Capital expenditure on fixed assets"),
+        ("EBITDA", "Earnings before interest and tax"),
+        ("EPS", "Earnings per ordinary share"),
+        ("GAAP", "Generally accepted accounting rules"),
+        ("GHG", "Greenhouse gas emissions scope"),
+        ("IFRS", "International financial reporting"),
+        ("KPI", "Key performance indicator metric"),
+    ]
+    right_terms = [
+        ("LTIP", "Long term incentive plan awards"),
+        ("NAV", "Net asset value per share basis"),
+        ("OEM", "Original equipment manufacturer"),
+        ("ROCE", "Return on capital employed ratio"),
+        ("RNS", "Regulatory news service release"),
+        ("TSR", "Total shareholder return measure"),
+        ("WAULT", "Weighted average unexpired lease"),
+        ("YOY", "Year on year comparative change"),
+    ]
+    for idx, (term, desc) in enumerate(left_terms):
+        y = 740 - idx * 24
+        gloss_lines.append(
+            f"1 0 0 1 50 {y} Tm ({term}) Tj 1 0 0 1 110 {y} Tm ({desc}) Tj ".encode(
+                "ascii"
+            )
+        )
+    for idx, (term, desc) in enumerate(right_terms):
+        y = 728 - idx * 24
+        gloss_lines.append(
+            f"1 0 0 1 315 {y} Tm ({term}) Tj 1 0 0 1 375 {y} Tm ({desc}) Tj ".encode(
+                "ascii"
+            )
+        )
+    gloss_lines.append(b"ET")
+    gloss_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(b"".join(gloss_lines)),
+            ]
+        )
+    )
+    assert isinstance(gloss_res, PdfDocument)
+    plain_g = gloss_res.plain_reading_order
+    assert 0 <= plain_g.find("KPI") < plain_g.find("LTIP") < plain_g.find("YOY")

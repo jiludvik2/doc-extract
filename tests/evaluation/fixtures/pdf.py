@@ -1353,6 +1353,238 @@ def pdf_wave4_dot_leaders_table() -> bytes:
     )
 
 
+def pdf_wave5_tight_subcols_wrapped_rows_and_units() -> bytes:
+    p1 = (
+        b"q 0.5 w "
+        b"162 560 m 162 670 l S 194 560 m 194 670 l S 225 560 m 225 670 l S "
+        b"256 560 m 256 670 l S 288 560 m 288 670 l S Q "
+        b"BT /F1 9 Tf "
+        b"1 0 0 1 45 705 Tm (Comparative disclosure (2024: $1.7 million) precedes the schedule.) Tj "
+        b"1 0 0 1 45 660 Tm (Committee) Tj 1 0 0 1 120 660 Tm (Total) Tj "
+        b"1 0 0 1 170 660 Tm (NO.) Tj 1 0 0 1 204 660 Tm (%) Tj "
+        b"1 0 0 1 232 660 Tm (NO.) Tj 1 0 0 1 266 660 Tm (%) Tj "
+        b"1 0 0 1 300 660 Tm (Male) Tj 1 0 0 1 345 660 Tm (Female) Tj "
+        b"1 0 0 1 45 640 Tm (Group Board) Tj 1 0 0 1 125 640 Tm (12) Tj "
+        b"1 0 0 1 175 640 Tm (2 Board members of diverse background) Tj "
+        b"1 0 0 1 305 640 Tm (8) Tj 1 0 0 1 350 640 Tm (4) Tj "
+        b"1 0 0 1 45 620 Tm (Group ExCo) Tj 1 0 0 1 125 620 Tm (10) Tj "
+        b"1 0 0 1 218 620 Tm (n/a) Tj "
+        b"1 0 0 1 305 620 Tm (9) Tj 1 0 0 1 350 620 Tm (1) Tj "
+        b"1 0 0 1 45 600 Tm (Regional ExCo) Tj 1 0 0 1 125 600 Tm (11) Tj "
+        b"1 0 0 1 175 600 Tm (3) Tj 1 0 0 1 199 600 Tm (27%) Tj "
+        b"/F1 5 Tf 1 0 0 1 218 604 Tm (2) Tj /F1 9 Tf "
+        b"1 0 0 1 236 600 Tm (8) Tj 1 0 0 1 262 600 Tm (73%) Tj "
+        b"1 0 0 1 305 600 Tm (9) Tj 1 0 0 1 350 600 Tm (2) Tj "
+        b"1 0 0 1 45 580 Tm (Division ExCo) Tj 1 0 0 1 125 580 Tm (10) Tj "
+        b"1 0 0 1 218 580 Tm (n/a) Tj "
+        b"1 0 0 1 305 580 Tm (6) Tj 1 0 0 1 350 580 Tm (4) Tj "
+        b"1 0 0 1 45 562 Tm (2) Tj "
+        b"1 0 0 1 60 562 Tm (In this context the footnote describes statutory reporting definitions across regional committees.) Tj "
+        b"ET"
+    )
+    p2 = (
+        b"BT /F1 8 Tf "
+        b"1 0 0 1 40 740 Tm (Site Name) Tj 1 0 0 1 180 740 Tm (Town) Tj "
+        b"1 0 0 1 260 740 Tm (Year) Tj 1 0 0 1 310 740 Tm (Area) Tj "
+        b"1 0 0 1 370 740 Tm (Patients) Tj 1 0 0 1 430 740 Tm (Rent) Tj "
+        b"1 0 0 1 40 724 Tm (Bonnyrigg Centre) Tj 1 0 0 1 180 724 Tm (Bonnyrigg) Tj "
+        b"1 0 0 1 260 724 Tm (2005) Tj 1 0 0 1 310 724 Tm (4,083) Tj "
+        b"1 0 0 1 370 724 Tm (22,977) Tj 1 0 0 1 430 724 Tm (97%) Tj "
+        b"1 0 0 1 40 710 Tm (Buckshaw Clinic) Tj 1 0 0 1 180 710 Tm (Buckshaw) Tj "
+        b"1 0 0 1 180 700 Tm (Village) Tj 1 0 0 1 260 700 Tm (2021) Tj "
+        b"1 0 0 1 310 700 Tm (2,415) Tj 1 0 0 1 370 700 Tm (10,200) Tj "
+        b"1 0 0 1 430 700 Tm (91%) Tj "
+        b"1 0 0 1 40 684 Tm (Harrogate Clinic) Tj 1 0 0 1 180 684 Tm (Harrogate) Tj "
+        b"1 0 0 1 260 684 Tm (2010) Tj 1 0 0 1 310 684 Tm (3,978) Tj "
+        b"1 0 0 1 370 684 Tm (18,500) Tj 1 0 0 1 430 684 Tm (88%) Tj "
+        b"1 0 0 1 40 668 Tm (Appendix C) Tj "
+        b"1 0 0 1 40 652 Tm (Region) Tj 1 0 0 1 120 652 Tm (Count) Tj "
+        b"1 0 0 1 165 652 Tm (Rent) Tj 1 0 0 1 210 652 Tm (WAULT) Tj "
+        b"1 0 0 1 260 652 Tm (Floor) Tj 1 0 0 1 310 652 Tm (Value) Tj "
+        b"1 0 0 1 360 652 Tm (Small) Tj 1 0 0 1 405 652 Tm (Mid) Tj "
+        b"1 0 0 1 445 652 Tm (Large) Tj 1 0 0 1 495 652 Tm (Mega) Tj "
+        b"1 0 0 1 40 638 Tm (North) Tj 1 0 0 1 120 638 Tm (140) Tj "
+        b"1 0 0 1 165 638 Tm (35.1) Tj 1 0 0 1 210 638 Tm (11.6) Tj "
+        b"1 0 0 1 260 638 Tm (163,707) Tj 1 0 0 1 310 638 Tm (602.0) Tj "
+        b"1 0 0 1 360 638 Tm (8.4) Tj 1 0 0 1 405 638 Tm (260.9) Tj "
+        b"1 0 0 1 445 638 Tm (137.2) Tj 1 0 0 1 495 638 Tm (195.5) Tj "
+        b"1 0 0 1 40 624 Tm (Midlands) Tj 1 0 0 1 120 624 Tm (106) Tj "
+        b"1 0 0 1 165 624 Tm (32.9) Tj 1 0 0 1 210 624 Tm (13.1) Tj "
+        b"1 0 0 1 260 624 Tm (144,867) Tj 1 0 0 1 310 624 Tm (584.2) Tj "
+        b"1 0 0 1 360 624 Tm (2.7) Tj 1 0 0 1 405 624 Tm (190.6) Tj "
+        b"1 0 0 1 445 624 Tm (169.4) Tj 1 0 0 1 495 624 Tm (221.5) Tj "
+        b"1 0 0 1 40 610 Tm (South) Tj 1 0 0 1 120 610 Tm (116) Tj "
+        b"1 0 0 1 165 610 Tm (31.9) Tj 1 0 0 1 210 610 Tm (13.8) Tj "
+        b"1 0 0 1 260 610 Tm (133,053) Tj 1 0 0 1 310 610 Tm (570.3) Tj "
+        b"1 0 0 1 360 610 Tm (7.9) Tj 1 0 0 1 405 610 Tm (207.2) Tj "
+        b"1 0 0 1 445 610 Tm (156.3) Tj 1 0 0 1 495 610 Tm (198.9) Tj "
+        b"ET"
+    )
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 6 0 R>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 5 0 R>>>>/Contents 7 0 R>>",
+            _font_obj(),
+            _stream_obj(p1),
+            _stream_obj(p2),
+        ]
+    )
+
+
+def pdf_wave5_asymmetric_spreads_and_glossary_panels() -> bytes:
+    bs_lines = [
+        b"BT /F1 8 Tf ",
+        b"1 0 0 1 178 548 Tm (Consolidated Balance Sheet Assets) Tj "
+        b"1 0 0 1 608 548 Tm (Consolidated Balance Sheet Equity) Tj "
+        b"1 0 0 1 178 525 Tm (EURm) Tj 1 0 0 1 450 525 Tm (Notes) Tj "
+        b"1 0 0 1 490 525 Tm (30 Sep 2025) Tj 1 0 0 1 552 525 Tm (30 Sep 2024) Tj "
+        b"1 0 0 1 608 525 Tm (EURm) Tj 1 0 0 1 880 525 Tm (Notes) Tj "
+        b"1 0 0 1 920 525 Tm (30 Sep 2025) Tj 1 0 0 1 982 525 Tm (30 Sep 2024) Tj ",
+    ]
+    left_bs = [
+        ("Goodwill", "(12)", "2,970.6", "2,993.1"),
+        ("Intangibles", "(13)", "507.6", "498.6"),
+        ("Equipment", "(14)", "3,400.9", "3,159.3"),
+        ("Lease assets", "(15)", "2,971.5", "3,009.2"),
+        ("Receivables", "(16)", "131.6", "308.7"),
+        ("Tax assets", "(17)", "17.2", "9.6"),
+        ("Cash balance", "(18)", "812.0", "740.5"),
+    ]
+    right_bs = [
+        ("Share capital", "(24)", "1,785.2", "1,099.4"),
+        ("Capital reserve", "(25)", "6,085.9", "5,249.6"),
+        ("Revenue reserve", "(26)", "-8,432.7", "-8,525.7"),
+        ("Minority equity", "(27)", "787.3", "667.3"),
+        ("Pension debt", "(28)", "568.2", "901.9"),
+        ("Other debt", "(29)", "755.0", "763.6"),
+        ("Trade payables", "(30)", "1,323.2", "1,665.5"),
+        ("Accrued items", "(31)", "410.0", "390.0"),
+        ("Tax payable", "(32)", "95.0", "88.0"),
+        ("Total equity", "(33)", "3,377.1", "2,299.6"),
+    ]
+    for idx, (lbl, nt, v1, v2) in enumerate(left_bs):
+        y = 505 - idx * 14
+        bs_lines.append(
+            f"1 0 0 1 178 {y} Tm ({lbl}) Tj 1 0 0 1 455 {y} Tm ({nt}) Tj "
+            f"1 0 0 1 502 {y} Tm ({v1}) Tj 1 0 0 1 564 {y} Tm ({v2}) Tj ".encode(
+                "ascii"
+            )
+        )
+    for idx, (lbl, nt, v1, v2) in enumerate(right_bs):
+        y = 505 - idx * 14
+        bs_lines.append(
+            f"1 0 0 1 608 {y} Tm ({lbl}) Tj 1 0 0 1 885 {y} Tm ({nt}) Tj "
+            f"1 0 0 1 932 {y} Tm ({v1}) Tj 1 0 0 1 994 {y} Tm ({v2}) Tj ".encode(
+                "ascii"
+            )
+        )
+    bs_lines.append(b"ET")
+
+    asym_lines = [
+        b"BT /F1 8 Tf ",
+        b"1 0 0 1 50 545 Tm (Finance review summary) Tj "
+        b"1 0 0 1 305 545 Tm (Profit and margin summary) Tj "
+        b"1 0 0 1 50 510 Tm (Regional Sales) Tj 1 0 0 1 150 510 Tm (FY25) Tj 1 0 0 1 215 510 Tm (Q425) Tj ",
+        b"1 0 0 1 305 510 Tm (Profit and Margin) Tj 1 0 0 1 535 510 Tm (2025) Tj 1 0 0 1 700 510 Tm (2024) Tj ",
+        b"1 0 0 1 495 496 Tm (IFRS) Tj 1 0 0 1 545 496 Tm (Adjustments) Tj 1 0 0 1 610 496 Tm (Adjusted) Tj "
+        b"1 0 0 1 665 496 Tm (IFRS) Tj 1 0 0 1 715 496 Tm (Adjustments) Tj 1 0 0 1 775 496 Tm (Adjusted) Tj ",
+    ]
+    for idx, (reg, f1, f2) in enumerate(
+        [
+            ("EMEA", "9%", "7%"),
+            ("North America", "6%", "4%"),
+            ("Latin America", "3%", "2%"),
+            ("Asia Pacific", "11%", "8%"),
+            ("Total Region", "8%", "6%"),
+            ("Core Sales", "7%", "5%"),
+            ("Other Sales", "2%", "1%"),
+        ]
+    ):
+        y = 480 - idx * 18
+        asym_lines.append(
+            f"1 0 0 1 50 {y} Tm ({reg}) Tj 1 0 0 1 150 {y} Tm ({f1}) Tj 1 0 0 1 215 {y} Tm ({f2}) Tj ".encode(
+                "ascii"
+            )
+        )
+    for idx, (m, a, b, c, d, e, f) in enumerate(
+        [
+            ("Sales", "1,699.4", "-", "1,699.4", "1,628.1", "-", "1,628.1"),
+            ("Cost of sales", "(953.7)", "-", "(953.7)", "(894.2)", "-", "(894.2)"),
+            ("Gross profit", "745.7", "-", "745.7", "733.9", "-", "733.9"),
+            (
+                "Operating profit",
+                "110.1",
+                "(185.2)",
+                "295.3",
+                "227.5",
+                "(52.2)",
+                "279.7",
+            ),
+            ("Finance cost", "(29.5)", "-", "(29.5)", "(20.0)", "-", "(20.0)"),
+            (
+                "Profit before tax",
+                "80.6",
+                "(185.2)",
+                "265.8",
+                "207.5",
+                "(52.2)",
+                "259.7",
+            ),
+            (
+                "Profit after tax",
+                "64.7",
+                "(142.0)",
+                "206.7",
+                "159.6",
+                "(40.6)",
+                "200.2",
+            ),
+            ("Net margin", "3.8%", "-8.4%", "12.2%", "9.8%", "-2.5%", "12.3%"),
+        ]
+    ):
+        y = 474 - idx * 15
+        asym_lines.append(
+            f"1 0 0 1 305 {y} Tm ({m}) Tj 1 0 0 1 495 {y} Tm ({a}) Tj "
+            f"1 0 0 1 555 {y} Tm ({b}) Tj 1 0 0 1 610 {y} Tm ({c}) Tj "
+            f"1 0 0 1 665 {y} Tm ({d}) Tj 1 0 0 1 725 {y} Tm ({e}) Tj "
+            f"1 0 0 1 775 {y} Tm ({f}) Tj ".encode("ascii")
+        )
+    asym_lines.append(b"ET")
+
+    rep_lines = [
+        b"BT /F1 8 Tf ",
+        b"1 0 0 1 64 740 Tm (S/No) Tj 1 0 0 1 92 740 Tm (Beneficiary) Tj "
+        b"1 0 0 1 233 740 Tm (S/No) Tj 1 0 0 1 261 740 Tm (Beneficiary) Tj "
+        b"1 0 0 1 402 740 Tm (S/No) Tj 1 0 0 1 430 740 Tm (Beneficiary) Tj ",
+    ]
+    for idx in range(8):
+        y = 724 - idx * 14
+        rep_lines.append(
+            f"1 0 0 1 64 {y} Tm ({101 + idx}) Tj 1 0 0 1 92 {y} Tm (Holder Alpha {idx}) Tj "
+            f"1 0 0 1 233 {y} Tm ({201 + idx}) Tj 1 0 0 1 261 {y} Tm (Holder Beta {idx}) Tj "
+            f"1 0 0 1 402 {y} Tm ({301 + idx}) Tj 1 0 0 1 430 {y} Tm (Holder Gamma {idx}) Tj ".encode(
+                "ascii"
+            )
+        )
+    rep_lines.append(b"ET")
+
+    return build_pdf(
+        [
+            b"<</Type/Catalog/Pages 2 0 R>>",
+            b"<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R]/Count 3>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 1058 595]/Resources<</Font<</F1 6 0 R>>>>/Contents 7 0 R>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 842 595]/Resources<</Font<</F1 6 0 R>>>>/Contents 8 0 R>>",
+            b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 6 0 R>>>>/Contents 9 0 R>>",
+            _font_obj(),
+            _stream_obj(b"".join(bs_lines)),
+            _stream_obj(b"".join(asym_lines)),
+            _stream_obj(b"".join(rep_lines)),
+        ]
+    )
+
+
 PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_two_column_summary": pdf_two_column_summary,
     "pdf_split_table_multipage": pdf_split_table_multipage,
@@ -1395,4 +1627,6 @@ PDF_FIXTURES: dict[str, Callable[[], bytes]] = {
     "pdf_microscope_cropbox_subfrags_table_barrier_sup": pdf_microscope_cropbox_subfrags_table_barrier_sup,
     "pdf_wave4_spread_and_wide_table_integrity": pdf_wave4_spread_and_wide_table_integrity,
     "pdf_wave4_dot_leaders_table": pdf_wave4_dot_leaders_table,
+    "pdf_wave5_tight_subcols_wrapped_rows_and_units": pdf_wave5_tight_subcols_wrapped_rows_and_units,
+    "pdf_wave5_asymmetric_spreads_and_glossary_panels": pdf_wave5_asymmetric_spreads_and_glossary_panels,
 }

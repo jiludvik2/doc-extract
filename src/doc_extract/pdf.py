@@ -1468,6 +1468,7 @@ def _attach_split_continuation_rows(
             len(pl) >= 2
             and len(pl[0]) == 1
             and not nxt.at_top
+            and len(cur.rows[-1]) == len(nxt.rows[0])
             and pl[1] in [list(r) for r in nxt.rows]
         ):
             cur.rows.append(

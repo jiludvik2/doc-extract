@@ -920,6 +920,13 @@ def _is_text_continuation_row(prev: list[str], cur: list[str]) -> bool:
     )
 
 
+def _is_text_prefix_row(cells: list[str]) -> bool:
+    if not cells or not cells[0]:
+        return False
+    non_empty = [c for c in cells if c]
+    return len(non_empty) <= 2 and not any(is_numeric_cell(c) for c in non_empty)
+
+
 def _fold_label_above_data(
     grid_rows: list[list[str]],
     row_ys: list[tuple[float, float]],
@@ -928,7 +935,9 @@ def _fold_label_above_data(
 ) -> tuple[list[str], tuple[float, float], Box | None, int]:
     cur, cur_y, cur_b = grid_rows[idx], row_ys[idx], boxes[idx]
     nxt = list(grid_rows[idx + 1])
-    nxt[0] = cur[0]
+    for c_idx, val in enumerate(cur):
+        if val:
+            nxt[c_idx] = f"{val} {nxt[c_idx]}" if nxt[c_idx] else val
     nxt_y = (row_ys[idx + 1][0], cur_y[1])
     nxt_b = _union_opt_box(cur_b, boxes[idx + 1])
     next_idx = idx + 2
@@ -964,7 +973,7 @@ def _bind_wrapped_table_rows(
         cur, cur_y, cur_b = list(grid_rows[i]), row_ys[i], boxes[i]
         if (
             i + 1 < n
-            and _is_row_label_only(cur)
+            and _is_text_prefix_row(cur)
             and _is_empty_label_data_row(grid_rows[i + 1])
             and cur_y[0] - row_ys[i + 1][1] <= 18.0
         ):
@@ -1060,7 +1069,9 @@ def _is_valid_single_frag_header(
     row: list[TextFrag], joined: str, grid_lo: float, tracks: list[tuple[float, float]]
 ) -> bool:
     rx0, _, rx1, _ = _row_bounds(row)
-    if rx0 <= grid_lo + 15.0 and _SECTION_HEADING_RE.match(joined):
+    if rx0 <= grid_lo + 15.0 and (
+        _SECTION_HEADING_RE.match(joined) or _STRUCTURAL_BREAK_RE.match(joined)
+    ):
         return False
     if len(row) != 1 or row[0].sub_frags:
         return True
@@ -1168,6 +1179,9 @@ def _reconstruct_unboxed_run(
 
 
 _YEAR_RE: Final = re.compile(r"^(?:19|20)\d{2}[*†‡]?$")
+_STRUCTURAL_BREAK_RE: Final = re.compile(
+    r"^(?:appendix|schedule|section|table|part)\s+[a-z0-9]+$", re.IGNORECASE
+)
 
 
 def _is_subtable_header_break(row: list[TextFrag]) -> bool:
@@ -1176,6 +1190,8 @@ def _is_subtable_header_break(row: list[TextFrag]) -> bool:
         return True
     if 1 <= len(row) <= 3:
         joined = " ".join(f.text for f in row).strip()
+        if len(row) == 1 and _STRUCTURAL_BREAK_RE.match(joined):
+            return True
         letters = [c for c in joined if c.isalpha()]
         if (
             len(letters) >= 8

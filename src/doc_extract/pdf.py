@@ -1323,6 +1323,22 @@ def _peel_edge_chrome(
     return rows_out, [b for b in boxes_out if b is not None], eff_top, eff_bottom
 
 
+def _starts_distinct_table_width(
+    tbl_rows: list[tuple[str, ...]],
+    lines_cells: list[list[str]],
+    idx: int,
+) -> bool:
+    if len(tbl_rows) < 3:
+        return False
+    w1 = len(tbl_rows[0])
+    w2 = len(lines_cells[idx])
+    if abs(w2 - w1) < 2 or any(len(r) != w1 for r in tbl_rows):
+        return False
+    return idx + 2 < len(lines_cells) and all(
+        len(lines_cells[j]) == w2 for j in range(idx, idx + 3)
+    )
+
+
 def _extract_page_tables(
     lines_cells: list[list[str]],
     line_boxes: list[PdfBox | None],
@@ -1337,9 +1353,12 @@ def _extract_page_tables(
             preceding_plain.append(row[0])
             idx += 1
             continue
-        start, tbl_rows = idx, []
+        start = idx
+        tbl_rows: list[tuple[str, ...]] = []
         raw_boxes: list[_Box | None] = []
         while idx < n_lines and len(lines_cells[idx]) >= 2:
+            if _starts_distinct_table_width(tbl_rows, lines_cells, idx):
+                break
             tbl_rows.append(tuple(lines_cells[idx]))
             raw_boxes.append(line_boxes[idx])
             idx += 1

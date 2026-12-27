@@ -49,6 +49,7 @@ _axis_y_jump = _pdf_geom.axis_y_jump
 _coalesce_wrapped_kv_rows = _pdf_layout.coalesce_wrapped_kv_rows
 _detect_broken_text_encoding = _pdf_triage.detect_broken_text_encoding
 _detect_page_angles = _pdf_geom.detect_page_angles
+_detect_subpanel_fold = _pdf_layout.detect_subpanel_fold
 _detect_two_page_fold = _pdf_layout.detect_two_page_fold
 _extract_page_rules = _pdf_geom.extract_page_rules
 _filter_offpage_rows = _pdf_geom.filter_offpage_rows
@@ -1109,6 +1110,19 @@ def _layout_two_page_spread(
     ucbox: _Box,
     eff_rules: _PageRules,
 ) -> tuple[list[list[str]], list[_TableCandidate], list[str]]:
+    return _layout_spread_recursive(
+        rows, pno, fold_x, (ucbox, (ucbox[0], ucbox[2]), eff_rules), 0
+    )
+
+
+def _layout_spread_recursive(
+    rows: list[list[_TextFrag]],
+    pno: int,
+    fold_x: float,
+    geo: tuple[_Box, tuple[float, float], _PageRules],
+    depth: int,
+) -> tuple[list[list[str]], list[_TableCandidate], list[str]]:
+    ucbox, (p_lo, p_hi), eff_rules = geo
     all_frags = [f for r in rows for f in r]
     mid_y = (
         (min(f.y0 for f in all_frags) + max(f.y1 for f in all_frags)) * 0.5
@@ -1122,18 +1136,27 @@ def _layout_two_page_spread(
     has_left = bool(left_rows)
     has_right = bool(right_rows)
     for is_left, p_rows, px0, px1 in (
-        (True, left_rows, ucbox[0], fold_x),
-        (False, right_rows, fold_x, ucbox[2]),
+        (True, left_rows, p_lo, fold_x),
+        (False, right_rows, fold_x, p_hi),
     ):
         if not p_rows:
             continue
-        p_lines, p_tbls, p_tags = _layout_panel_rows(
-            p_rows,
-            pno,
-            ucbox=ucbox,
-            panel_x=(px0, px1),
-            rules=_clip_page_rules(eff_rules, px0, px1),
+        p_rules = _clip_page_rules(eff_rules, px0, px1)
+        sub_fold = (
+            _detect_subpanel_fold(
+                p_rows, page_x0=px0, page_width=px1 - px0, hlines=p_rules.hlines
+            )
+            if depth < 3 and (px1 - px0) >= 460.0
+            else None
         )
+        if sub_fold is not None:
+            p_lines, p_tbls, p_tags = _layout_spread_recursive(
+                p_rows, pno, sub_fold, (ucbox, (px0, px1), p_rules), depth + 1
+            )
+        else:
+            p_lines, p_tbls, p_tags = _layout_panel_rows(
+                p_rows, pno, ucbox=ucbox, panel_x=(px0, px1), rules=p_rules
+            )
         if is_left and has_right:
             p_tbls = [
                 _TableCandidate(

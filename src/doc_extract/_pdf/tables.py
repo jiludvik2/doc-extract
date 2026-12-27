@@ -276,7 +276,7 @@ def _find_spread_gutter(
         all_frags, min_x, span
     ):
         frac = (mid - min_x) / span
-        if page_width >= 720.0 and 0.38 <= frac <= 0.62:
+        if page_width >= 720.0 and 0.25 <= frac <= 0.75:
             rank = _dual_split_rank(rows, mid, frac)
             if rank[0] > 0 and (best_dual is None or rank > best_dual[0]):
                 best_dual = (rank, mid)
@@ -330,10 +330,136 @@ def _flush_spread_band(
     band.clear()
 
 
+def _group_header_segments(
+    exp: list[TextFrag], *, min_gap: float = 10.0
+) -> list[tuple[str, float, float]]:
+    if not exp:
+        return []
+    segs: list[tuple[str, float, float]] = []
+    cur_txt = [exp[0].text.strip()]
+    cur_x0, cur_x1 = exp[0].x0, exp[0].x1
+    for f in exp[1:]:
+        if f.x0 - cur_x1 >= min_gap:
+            segs.append((" ".join(cur_txt).lower(), cur_x0, cur_x1))
+            cur_txt = [f.text.strip()]
+            cur_x0, cur_x1 = f.x0, f.x1
+        else:
+            cur_txt.append(f.text.strip())
+            cur_x1 = max(cur_x1, f.x1)
+    segs.append((" ".join(cur_txt).lower(), cur_x0, cur_x1))
+    return segs
+
+
+def _panels_have_independent_labels(
+    rows: list[list[TextFrag]], cuts: list[float]
+) -> bool:
+    n_panels = len(cuts) + 1
+    panel_rows = [0] * n_panels
+    panel_alpha = [0] * n_panels
+    for r in rows:
+        exp = expand_row_sub_frags(r)
+        if any(any(f.x0 < cx - 0.5 and f.x1 > cx + 0.5 for f in exp) for cx in cuts):
+            continue
+        seen_p: set[int] = set()
+        alpha_p: set[int] = set()
+        for f in exp:
+            p = bisect.bisect_right(cuts, (f.x0 + f.x1) * 0.5)
+            seen_p.add(p)
+            if _is_alpha_label_frag(f.text):
+                alpha_p.add(p)
+        for p in seen_p:
+            panel_rows[p] += 1
+        for p in alpha_p:
+            panel_alpha[p] += 1
+    return all(
+        panel_rows[p] >= 6 and panel_alpha[p] * 10 >= panel_rows[p] * 6
+        for p in range(n_panels)
+    )
+
+
+def _row_repeating_cuts(
+    rows: list[list[TextFrag]], segs: list[tuple[str, float, float]]
+) -> list[float] | None:
+    n = len(segs)
+    texts = [s[0] for s in segs]
+    for k in range(1, n // 2 + 1):
+        if n % k != 0 or n // k < 2:
+            continue
+        unit = texts[:k]
+        if any(not t or is_numeric_cell(t) for t in unit) or (
+            k == 1 and len(unit[0].split()) < 2
+        ):
+            continue
+        if not all(texts[i : i + k] == unit for i in range(k, n, k)):
+            continue
+        cuts = [segs[i][1] - 3.0 for i in range(k, n, k)]
+        clean = all(
+            sum(
+                1
+                for r in rows
+                if any(
+                    f.x0 < cx - 0.5 and f.x1 > cx + 0.5 for f in expand_row_sub_frags(r)
+                )
+            )
+            <= 1
+            for cx in cuts
+        )
+        if clean and _panels_have_independent_labels(rows, cuts):
+            return cuts
+    return None
+
+
+def _find_repeating_panel_cuts(rows: list[list[TextFrag]]) -> list[float] | None:
+    if len(rows) < 8:
+        return None
+    body_min_x = min(f.x0 for r in rows for f in expand_row_sub_frags(r))
+    for row in rows[:6]:
+        exp = expand_row_sub_frags(row)
+        if not exp or exp[0].x0 > body_min_x + 25.0:
+            continue
+        segs = _group_header_segments(exp)
+        if len(segs) >= 2 and (cuts := _row_repeating_cuts(rows, segs)) is not None:
+            return cuts
+    return None
+
+
+def _split_by_cuts(
+    rows: list[list[TextFrag]], cuts: list[float]
+) -> list[list[list[TextFrag]]]:
+    n_panels = len(cuts) + 1
+    top_span: list[list[TextFrag]] = []
+    bot_span: list[list[TextFrag]] = []
+    panels: list[list[list[TextFrag]]] = [[] for _ in range(n_panels)]
+    seen_panel = False
+    for row in rows:
+        exp = expand_row_sub_frags(row)
+        if any(any(f.x0 < cx - 0.5 and f.x1 > cx + 0.5 for f in exp) for cx in cuts):
+            (bot_span if seen_panel else top_span).append(row)
+            continue
+        seen_panel = True
+        buckets: list[list[TextFrag]] = [[] for _ in range(n_panels)]
+        for f in exp:
+            idx = bisect.bisect_right(cuts, (f.x0 + f.x1) * 0.5)
+            buckets[idx].append(f)
+        for p_idx, b in enumerate(buckets):
+            if b:
+                panels[p_idx].append(b)
+    out: list[list[list[TextFrag]]] = []
+    if top_span:
+        out.append(top_span)
+    out.extend(p for p in panels if p)
+    if bot_span:
+        out.append(bot_span)
+    return out or [rows]
+
+
 def split_panel_spreads(
     rows: list[list[TextFrag]], *, page_width: float
 ) -> list[list[list[TextFrag]]]:
-    """Split landscape dual-table spreads and sidebar+table spreads into sequential panels."""
+    """Split landscape dual-table spreads, repeating-header panels, and sidebar+table spreads."""
+    rep_cuts = _find_repeating_panel_cuts(rows)
+    if rep_cuts is not None:
+        return _split_by_cuts(rows, rep_cuts)
     found = _find_spread_gutter(rows, page_width=page_width)
     if found is None:
         return [rows]

@@ -201,7 +201,9 @@ def _should_tight_merge(prev: TextFrag, frag: TextFrag) -> bool:
     gap = frag.x0 - prev.x1
     if gap < -1.5 or gap > 1.2 or not prev.text or not frag.text:
         return False
-    if prev.text[-1].isdigit() and frag.text[0].isdigit():
+    if (prev.text[-1].isdigit() or prev.text[-1] in ("%", ")")) and frag.text[
+        0
+    ].isdigit():
         return False
     if prev.text[-1].isdigit() and _ORDINAL_START_RE.match(frag.text):
         return True
@@ -300,25 +302,43 @@ def _is_gutter_band(band: list[list[TextFrag]], mid: float) -> bool:
     rf_rows = [rr for r in band if (rr := [f for f in r if (f.x0 + f.x1) * 0.5 > mid])]
     if len(lf_rows) < 4 or len(rf_rows) < 4:
         return False
+    ov_lo = (
+        max(
+            min(f.y0 for r in lf_rows for f in r), min(f.y0 for r in rf_rows for f in r)
+        )
+        - 16.0
+    )
+    ov_hi = (
+        min(
+            max(f.y1 for r in lf_rows for f in r), max(f.y1 for r in rf_rows for f in r)
+        )
+        + 16.0
+    )
+    lf_ov = [r for r in lf_rows if r[0].y1 >= ov_lo and r[0].y0 <= ov_hi]
+    rf_ov = [r for r in rf_rows if r[0].y1 >= ov_lo and r[0].y0 <= ov_hi]
+    if len(lf_ov) < 3 or len(rf_ov) < 3:
+        return False
     lfc = sorted(len(lr) for lr in lf_rows)
     rfc = sorted(len(rr) for rr in rf_rows)
     if lfc[len(lfc) // 2] > 2 or rfc[len(rfc) // 2] > 2:
         return False
     if _side_has_aligned_columns(lf_rows) or _side_has_aligned_columns(rf_rows):
         return False
-    left = [" ".join(f.text for f in lr) for lr in lf_rows]
-    right = [" ".join(f.text for f in rr) for rr in rf_rows]
-    colon_cnt = sum(1 for t in left if t.rstrip().endswith(":"))
+    left_all = [" ".join(f.text for f in lr) for lr in lf_rows]
+    right_all = [" ".join(f.text for f in rr) for rr in rf_rows]
+    colon_cnt = sum(1 for t in left_all if t.rstrip().endswith(":"))
     lo_n, hi_n = min(len(lf_rows), len(rf_rows)), max(len(lf_rows), len(rf_rows))
     unbalanced = colon_cnt > 0 and hi_n * 2 > 3 * lo_n
-    kv_like = colon_cnt * 3 >= len(left) or (
-        left[-1].rstrip().endswith(":")
-        and any(t.strip() == "Not Applicable" for t in right)
+    kv_like = colon_cnt * 3 >= len(left_all) or (
+        left_all[-1].rstrip().endswith(":")
+        and any(t.strip() == "Not Applicable" for t in right_all)
     )
-    if unbalanced or kv_like or _has_numeric_heavy_side(left, right):
+    if unbalanced or kv_like or _has_numeric_heavy_side(left_all, right_all):
         return False
-    lwc = sorted(len(t.split()) for t in left)
-    rwc = sorted(len(t.split()) for t in right)
+    left_ov = [" ".join(f.text for f in lr) for lr in lf_ov]
+    right_ov = [" ".join(f.text for f in rr) for rr in rf_ov]
+    lwc = sorted(len(t.split()) for t in left_ov)
+    rwc = sorted(len(t.split()) for t in right_ov)
     return lwc[len(lwc) // 2] >= 5 and rwc[len(rwc) // 2] >= 5
 
 

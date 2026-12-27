@@ -676,21 +676,38 @@ def _merge_prose_intervals(
     return merged
 
 
+def _is_spanning_non_numeric_cell(frag: TextFrag) -> bool:
+    stripped = frag.text.strip().lower()
+    if stripped == "n/a":
+        return True
+    return (
+        not is_numeric_cell(frag.text)
+        and len(frag.text.split()) >= 3
+        and (frag.x1 - frag.x0) >= 45.0
+    )
+
+
 def _split_cuts_from_body_gaps(
     body_rows: list[list[TextFrag]], vlines_x: list[float]
 ) -> list[tuple[float, float]] | None:
     """Compute column tracks via X-projection plus zero-crossing numeric gap cuts."""
-    # Exclude wide non-numeric Col-0 row labels from X-projection so long descriptions
-    # on a single row (e.g. "Fresnillo Concentrates from Tailings Dam") cannot bridge
-    # adjacent right-aligned numeric columns across the rest of the table.
+    # Exclude wide non-numeric Col-0 row labels and interior spanning notes from
+    # X-projection so long descriptions cannot bridge adjacent numeric columns.
     proj_frags: list[TextFrag] = []
     label_frags: list[TextFrag] = []
     for r in body_rows:
+        num_cnt = sum(1 for f in r[1:] if is_numeric_cell(f.text))
         if r and not is_numeric_cell(r[0].text) and len(r) >= 2:
             label_frags.append(r[0])
-            proj_frags.extend(r[1:])
+            proj_frags.extend(
+                f
+                for f in r[1:]
+                if not (num_cnt >= 2 and _is_spanning_non_numeric_cell(f))
+            )
         else:
-            proj_frags.extend(r)
+            proj_frags.extend(
+                f for f in r if not (num_cnt >= 2 and _is_spanning_non_numeric_cell(f))
+            )
     raw_ivs = _x_projection_intervals(proj_frags)
     ivs = _merge_prose_intervals(raw_ivs, proj_frags)
     if label_frags and ivs:
@@ -790,12 +807,17 @@ def _refine_interval_by_gaps(
 ) -> list[tuple[float, float]]:
     if hi - lo < 28.0:
         return [(lo, hi)]
-    # Prefer interior vertical vector rules with zero crossing body fragments.
+    # Prefer interior vertical vector rules with zero crossing body fragments
+    # (ignoring wide spanning non-numeric note cells).
     cuts = [
         vx
         for vx in vlines_x
         if lo + 6.0 <= vx <= hi - 6.0
-        and not any(f.x0 < vx - 1.0 and f.x1 > vx + 1.0 for r in body_rows for f in r)
+        and not any(
+            f.x0 < vx - 1.0 and f.x1 > vx + 1.0 and not _is_spanning_non_numeric_cell(f)
+            for r in body_rows
+            for f in r
+        )
     ]
     if not cuts:
         cuts = _find_numeric_right_edge_cuts(body_rows, lo, hi)
@@ -992,23 +1014,46 @@ _CAPTION_SUBTITLE_RE: Final = re.compile(
 )
 
 
+_FOOTNOTE_LEAD_RE: Final = re.compile(r"^(?:notes?|\d{1,2}|[*†‡§])$", re.IGNORECASE)
+
+
+def _is_footnote_prose_row(row: list[TextFrag]) -> bool:
+    if len(row) != 2 or not _FOOTNOTE_LEAD_RE.match(row[0].text.strip()):
+        return False
+    tail = row[1]
+    words = tail.text.strip().split()
+    return (
+        tail.x1 - tail.x0 >= 140.0
+        and len(words) >= 6
+        and sum(1 for w in words if any(c.isalpha() for c in w)) >= 5
+    )
+
+
 def _is_prose_sentence_row(row: list[TextFrag]) -> bool:
-    if len(row) != 1:
+    if _is_footnote_prose_row(row):
+        return True
+    if len(row) != 1 or row[0].x1 - row[0].x0 < 280.0:
         return False
-    frag = row[0]
-    if frag.x1 - frag.x0 < 280.0:
-        return False
-    txt = frag.text.strip()
+    txt = row[0].text.strip()
     words = txt.split()
-    if len(words) < 7 or (len(words) < 9 and not txt.endswith(".")):
-        return False
-    if _CONTINUATION_END_RE.search(txt) and len(words) < 11:
+    if (
+        len(words) < 7
+        or (len(words) < 9 and not txt.endswith("."))
+        or (_CONTINUATION_END_RE.search(txt) and len(words) < 11)
+    ):
         return False
     exp = expand_row_sub_frags(row, strip_leaders=True)
-    if any(is_numeric_cell(f.text) for f in exp):
+    exp_check = (
+        exp[1:]
+        if len(exp) >= 2 and _FOOTNOTE_LEAD_RE.match(exp[0].text.strip())
+        else exp
+    )
+    if any(is_numeric_cell(f.text) for f in exp_check):
         return False
     alpha_words = sum(1 for w in words if any(c.isalpha() for c in w))
-    return alpha_words >= 6 and (len(exp) <= 4 or alpha_words * 10 >= len(words) * 7)
+    return alpha_words >= 6 and (
+        len(exp_check) <= 4 or alpha_words * 10 >= len(words) * 7
+    )
 
 
 def _is_valid_single_frag_header(
@@ -1150,13 +1195,22 @@ def _collect_boxed_matches(
     for grid in boxed_grids:
         y_bot, y_top = grid.y_walls[-1] - 2.0, grid.y_walls[0] + 2.0
         x_lo, x_hi = grid.x_walls[0] - 6.0, grid.x_walls[-1] + 6.0
-        matched_idx = [
+        in_y = [
             i
             for i, r in enumerate(rows)
-            if i not in consumed
-            and y_bot <= _row_mid_y(r) <= y_top
-            and _row_bounds(r)[0] >= x_lo
-            and _row_bounds(r)[2] <= x_hi
+            if i not in consumed and y_bot <= _row_mid_y(r) <= y_top
+        ]
+        if any(
+            (_row_bounds(rows[i])[0] < x_lo or _row_bounds(rows[i])[2] > x_hi)
+            and _row_bounds(rows[i])[2] > grid.x_walls[0] + 10.0
+            and _row_bounds(rows[i])[0] < grid.x_walls[-1] - 10.0
+            for i in in_y
+        ):
+            continue
+        matched_idx = [
+            i
+            for i in in_y
+            if _row_bounds(rows[i])[0] >= x_lo and _row_bounds(rows[i])[2] <= x_hi
         ]
         if len(matched_idx) >= 2:
             boxed, b_boxes = _assign_boxed_table([rows[i] for i in matched_idx], grid)

@@ -713,7 +713,7 @@ def _clean_pdf_glyphs(text: str) -> str:
 
 
 def _is_pdf_superscript_digit(prev_ch: str, ch: str, ub1: _Box, ub2: _Box) -> bool:
-    if not (prev_ch.isdigit() and ch.isdigit()):
+    if not (ch.isdigit() and (prev_ch.isdigit() or prev_ch in ("%", ")"))):
         return False
     ph = ub1[3] - ub1[1]
     h = ub2[3] - ub2[1]
@@ -824,7 +824,7 @@ def _separate_line_sup_digits(
     for idx in range(1, len(segment)):
         ch = segment[idx]
         prev_ch = segment[idx - 1]
-        if ch.isdigit() and prev_ch.isdigit():
+        if ch.isdigit() and (prev_ch.isdigit() or prev_ch in ("%", ")")):
             ub1 = _rotate_box_upright(read_box(seg_off + idx - 1), rot)
             ub2 = _rotate_box_upright(read_box(seg_off + idx), rot)
             if _is_pdf_superscript_digit(prev_ch, ch, ub1, ub2):
@@ -1211,6 +1211,9 @@ def _layout_page_lines(
     )
 
 
+_COMPARATIVE_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
 def _extract_unit_qualifiers(context_lines: list[str]) -> tuple[str, ...]:
     pat = r"\(([^)]{1,32})\)|\b(tCO2e|ktCO2e|MtCO2e|GBP\s*m|EUR\s*m|USD\s*m?)\b"
     found: list[str] = []
@@ -1218,6 +1221,8 @@ def _extract_unit_qualifiers(context_lines: list[str]) -> tuple[str, ...]:
         for m in re.finditer(pat, ln):
             if (
                 (tok := (m.group(1) or m.group(2) or "").strip())
+                and ":" not in tok
+                and not _COMPARATIVE_YEAR_RE.search(tok)
                 and _UNIT_QUALIFIER_RE.search(tok)
                 and tok not in found
             ):

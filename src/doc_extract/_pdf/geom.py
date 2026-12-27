@@ -121,7 +121,7 @@ def is_sub_frag_gap(prev_ch: str, nxt_ch: str, ub1: Box, ub2: Box) -> bool:
         ph = max(ub1[3] - ub1[1], 1.0)
         is_sup = (ub2[3] - ub2[1]) < 0.66 * ph and ub2[1] > ub1[1] + 0.36 * ph
         if not is_sup:
-            return (ub2[0] - ub1[2]) >= max(2.5, 0.45 * char_h)
+            return (ub2[0] - ub1[2]) >= max(3.4, 0.65 * char_h)
     is_prose_join = (nxt_ch.islower() and (prev_ch.isalnum() or prev_ch in "),.")) or (
         prev_ch == "1" and nxt_ch.isalpha()
     )

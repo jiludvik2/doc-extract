@@ -1202,7 +1202,6 @@ def _layout_page_lines(
 ) -> tuple[list[list[str]], list[_TableCandidate], str]:
     if not rows and not ortho_lines:
         return [], [], ""
-    page_x0, page_width = ucbox[0], ucbox[2] - ucbox[0]
     eff_rules = rules if rules is not None else _PageRules()
     lines_cells: list[list[str]] = []
     tables: list[_TableCandidate] = []
@@ -1211,9 +1210,7 @@ def _layout_page_lines(
         rows = _merge_tight_inline_frags(rows)
         fold_x = _detect_two_page_fold(
             rows,
-            page_x0=page_x0,
-            page_width=page_width,
-            page_height=ucbox[3] - ucbox[1],
+            page_box=ucbox,
             hlines=eff_rules.hlines,
         )
         if fold_x is not None:

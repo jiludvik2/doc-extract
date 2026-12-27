@@ -12,7 +12,10 @@ from typing import Final
 from doc_extract._pdf.layout import TextFrag
 
 _NUMERIC_CELL_RE: Final = re.compile(
-    r"^(?:[-\u2013\u2014\u00fc\u2713\u2714]+%?|[£$€¥₦]?\(?\d[\d,.\s]*\)?%?[A-Za-z*†‡]{0,3}|[£$€¥₦][A-Za-z]?|%|n/a|Note|\u2018000\u2019|\(000\)|'000'|\(\d+%\)|<\s*[-+]?\d[\d.]*%?)$",
+    r"^(?:[-\u2013\u2014\u00fc\u2713\u2714]+%?|"
+    r"[£$€¥₦]?[-+\u2013\u2014]?\(?\d[\d,.\s]*%?\)?%?[A-Za-z*†‡]{0,3}|"
+    r"[£$€¥₦]?[-+\u2013\u2014]?\(?\d[\d,.]*(?:%|\)%?|%\))\s+\d{1,2}|"
+    r"[£$€¥₦][A-Za-z]?|%|n/a|Note|\u2018000\u2019|\(000\)|'000'|<\s*[-+]?\d[\d.]*%?)$",
     re.IGNORECASE,
 )
 _CONTINUATION_END_RE: Final = re.compile(
@@ -377,15 +380,33 @@ def _panels_have_independent_labels(
     )
 
 
-def _widest_panel_gap(
+def _directory_band_rows(
     rows: list[list[TextFrag]],
     header_idx: int,
+    boundary_x: float,
+) -> list[list[TextFrag]]:
+    band: list[list[TextFrag]] = [rows[header_idx]]
+    for r in rows[header_idx + 1 :]:
+        if (
+            len(r) == 1
+            and r[0].x0 < boundary_x - 10.0
+            and r[0].x1 > boundary_x + 10.0
+            and len(r[0].text.split()) >= 5
+        ):
+            break
+        band.append(r)
+    return band
+
+
+def _widest_panel_gap(
+    dir_rows: list[list[TextFrag]],
     lo_x: float,
     hi_x: float,
 ) -> float | None:
     frags = [
         f
-        for r in rows[header_idx:]
+        for r in dir_rows
+        if len(r) >= 2 or not (r[0].x0 < lo_x - 20.0 and r[0].x1 > lo_x)
         for f in expand_row_sub_frags(r)
         if f.x1 >= lo_x - 20.0
         and f.x0 <= hi_x + 20.0
@@ -412,23 +433,27 @@ def _cuts_for_repeating_unit(
     segs: list[tuple[str, float, float]],
     k: int,
 ) -> list[float] | None:
+    boundary_x = (segs[k - 1][2] + segs[k][1]) * 0.5
+    dir_rows = _directory_band_rows(rows, header_idx, boundary_x)
+    if len(dir_rows) < 7:
+        return None
     n = len(segs)
     cuts: list[float] = []
     for i in range(k, n, k):
-        cx = _widest_panel_gap(rows, header_idx, segs[i - 1][2], segs[i][1] + 2.0)
+        cx = _widest_panel_gap(dir_rows, segs[i - 1][2], segs[i][1] + 2.0)
         if cx is None:
             return None
         cuts.append(cx)
     clean = all(
         sum(
             1
-            for r in rows[header_idx:]
+            for r in dir_rows
             if any(f.x0 < cx - 0.5 and f.x1 > cx + 0.5 for f in expand_row_sub_frags(r))
         )
         <= 1
         for cx in cuts
     )
-    if clean and _panels_have_independent_labels(rows[header_idx:], cuts):
+    if clean and _panels_have_independent_labels(dir_rows, cuts):
         return cuts
     return None
 
@@ -496,9 +521,6 @@ def _split_by_cuts(
     def _flush_panels() -> None:
         nonlocal panels
         if any(panels):
-            if plain:
-                out.append(list(plain))
-                plain.clear()
             out.extend(p for p in panels if p)
             panels = [[] for _ in range(n_panels)]
 
@@ -508,9 +530,13 @@ def _split_by_cuts(
             _flush_panels()
             plain.append(row)
             continue
-        if plain and sum(1 for b in buckets if b) <= 1:
+        populated = sum(1 for b in buckets if b)
+        if plain and not any(panels) and populated <= 1:
             plain.append(row)
             continue
+        if plain:
+            out.append(list(plain))
+            plain.clear()
         for p_idx, b in enumerate(buckets):
             if b:
                 panels[p_idx].append(b)
@@ -1289,8 +1315,8 @@ def _is_footnote_prose_row(row: list[TextFrag]) -> bool:
     if (
         tail.x1 - row[0].x0 < 280.0
         or len(words) < 7
-        or (len(words) < 11 and not txt.endswith("."))
-        or (_CONTINUATION_END_RE.search(txt) and len(words) < 11)
+        or (not txt.endswith(".") and _CONTINUATION_END_RE.search(txt))
+        or (not txt.endswith(".") and tail.x1 - row[0].x0 < 380.0)
     ):
         return False
     return alpha_words >= 6

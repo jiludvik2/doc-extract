@@ -2868,8 +2868,8 @@ def test_pdf_wave5_financial_validity_regressions() -> None:
         b"BT /F1 6 Tf "
         b"1 0 0 1 50 720 Tm (Metric) Tj 1 0 0 1 130 720 Tm (2023) Tj 1 0 0 1 154 720 Tm (2022) Tj 1 0 0 1 175 720 Tm (2021) Tj "
         b"1 0 0 1 50 708 Tm (Salary) Tj 1 0 0 1 130 708 Tm (947k) Tj 1 0 0 1 154 708 Tm (496k) Tj 1 0 0 1 175 708 Tm (733k) Tj "
-        b"1 0 0 1 50 696 Tm (Bonus) Tj 1 0 0 1 128 696 Tm (31.5%) Tj 1 0 0 1 159.5 696 Tm (0%) Tj 1 0 0 1 171 696 Tm (33.9%) Tj "
-        b"1 0 0 1 50 684 Tm (Delta) Tj 1 0 0 1 128 684 Tm (12.0%) Tj 1 0 0 1 159.5 684 Tm (0%) Tj 1 0 0 1 171 684 Tm ((4.5%)) Tj "
+        b"1 0 0 1 50 696 Tm (Bonus) Tj 1 0 0 1 128 696 Tm (31.5%) Tj 1 0 0 1 159.0 696 Tm (0%) Tj 1 0 0 1 171.2 696 Tm (33.9%) Tj "
+        b"1 0 0 1 50 684 Tm (Delta) Tj 1 0 0 1 128 684 Tm (12.0%) Tj 1 0 0 1 159.0 684 Tm (0%) Tj 1 0 0 1 171.2 684 Tm ((4.5%)) Tj "
         b"ET"
     )
     pct_res = extract_pdf(
@@ -3234,3 +3234,128 @@ def test_pdf_wave5_review_counterexamples() -> None:
         "100.0",
         "250.0",
     ) in cred_res.tables[0].rows
+
+    bond_stream = (
+        b"BT /F1 7.5 Tf "
+        b"1 0 0 1 40 740 Tm (Instrument) Tj 1 0 0 1 190 740 Tm (Currency) Tj "
+        b"1 0 0 1 250 740 Tm (Year) Tj 1 0 0 1 310 740 Tm (Fair value) Tj "
+        b"1 0 0 1 40 724 Tm (5.75% 375m bond) Tj 1 0 0 1 190 724 Tm (GBP) Tj "
+        b"1 0 0 1 250 724 Tm (2022) Tj 1 0 0 1 310 724 Tm (394.6) Tj "
+        b"1 0 0 1 40 708 Tm (3.25% 250m bond) Tj 1 0 0 1 190 708 Tm (GBP) Tj "
+        b"1 0 0 1 250 708 Tm (2029) Tj 1 0 0 1 310 708 Tm (261.2) Tj "
+        b"1 0 0 1 40 692 Tm (6.00% 150m note) Tj 1 0 0 1 190 692 Tm (EUR) Tj "
+        b"1 0 0 1 250 692 Tm (2031) Tj 1 0 0 1 310 692 Tm (155.8) Tj "
+        b"ET"
+    )
+    bond_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(bond_stream),
+            ]
+        )
+    )
+    assert isinstance(bond_res, PdfDocument)
+    assert len(bond_res.tables) == 1
+    assert ("5.75% 375m bond", "GBP", "2022", "394.6") in bond_res.tables[0].rows
+
+    rep_titled = [
+        b"BT /F1 8 Tf ",
+        b"1 0 0 1 64 762 Tm (Statutory Register of Principal Shareholders as at 31 December 2025) Tj ",
+        b"1 0 0 1 82 740 Tm (No.) Tj 1 0 0 1 102 740 Tm (Beneficiary) Tj "
+        b"1 0 0 1 251 740 Tm (No.) Tj 1 0 0 1 271 740 Tm (Beneficiary) Tj "
+        b"1 0 0 1 420 740 Tm (No.) Tj 1 0 0 1 440 740 Tm (Beneficiary) Tj ",
+    ]
+    for idx in range(8):
+        y = 724 - idx * 14
+        rep_titled.append(
+            f"1 0 0 1 64 {y} Tm ({101 + idx}) Tj 1 0 0 1 102 {y} Tm (Holder Alpha {idx}) Tj "
+            f"1 0 0 1 233 {y} Tm ({201 + idx}) Tj 1 0 0 1 271 {y} Tm (Holder Beta {idx}) Tj "
+            f"1 0 0 1 402 {y} Tm ({301 + idx}) Tj 1 0 0 1 440 {y} Tm (Holder Gamma {idx}) Tj ".encode(
+                "ascii"
+            )
+        )
+    rep_titled.append(
+        b"1 0 0 1 64 612 Tm (109) Tj 1 0 0 1 102 612 Tm (Holder Alpha 8) Tj "
+        b"1 0 0 1 64 585 Tm (All listed shareholdings are verified from the statutory register as of) Tj "
+        b"1 0 0 1 64 573 Tm (31 December 2025 by the Company Secretary.) Tj ET"
+    )
+    rt_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(b"".join(rep_titled)),
+            ]
+        )
+    )
+    assert isinstance(rt_res, PdfDocument)
+    p_rt = rt_res.plain_reading_order
+    assert (
+        p_rt.find("Statutory Register")
+        < p_rt.find("Holder Alpha 0")
+        < p_rt.find("Holder Alpha 8")
+        < p_rt.find("Holder Beta 0")
+        < p_rt.find("Holder Gamma 7")
+        < p_rt.find("31 December 2025 by the Company Secretary.")
+    )
+
+    sup_hdr = (
+        b"BT /F1 8 Tf "
+        b"1 0 0 1 50 740 Tm (Committee) Tj 1 0 0 1 200 740 Tm (Diverse Share) Tj 1 0 0 1 320 740 Tm (Target Share) Tj "
+        b"1 0 0 1 50 727 Tm (Group Board) Tj 1 0 0 1 200 727 Tm (27%) Tj /F1 4.5 Tf 1 0 0 1 217 730.5 Tm (1) Tj "
+        b"/F1 8 Tf 1 0 0 1 320 727 Tm (33%) Tj /F1 4.5 Tf 1 0 0 1 337 730.5 Tm (2) Tj "
+        b"/F1 8 Tf 1 0 0 1 50 714 Tm (Audit Comm) Tj 1 0 0 1 200 714 Tm ((4.5%)) Tj 1 0 0 1 320 714 Tm (-8.4%) Tj "
+        b"ET"
+    )
+    sh_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(sup_hdr),
+            ]
+        )
+    )
+    assert isinstance(sh_res, PdfDocument)
+    assert len(sh_res.tables) == 1
+    assert sh_res.tables[0].rows[0] == ("Committee", "Diverse Share", "Target Share")
+    assert sh_res.tables[0].rows[1] == ("Group Board", "27% 1", "33% 2")
+    assert sh_res.tables[0].rows[2] == ("Audit Comm", "(4.5%)", "-8.4%")
+    assert tbl.is_numeric_cell("(17%) 3") is True
+    assert tbl.is_numeric_cell("(4.5%) 1") is True
+
+    long_vote = (
+        b"BT /F1 8 Tf "
+        b"1 0 0 1 50 740 Tm (No) Tj 1 0 0 1 85 740 Tm (Resolution) Tj 1 0 0 1 360 740 Tm (For) Tj 1 0 0 1 430 740 Tm (Against) Tj 1 0 0 1 500 740 Tm (Withheld) Tj "
+        b"1 0 0 1 50 724 Tm (1) Tj 1 0 0 1 85 724 Tm (Approve annual report) Tj 1 0 0 1 360 724 Tm (436,268) Tj 1 0 0 1 430 724 Tm (4,237) Tj 1 0 0 1 500 724 Tm (120) Tj "
+        b"1 0 0 1 50 708 Tm (2) Tj 1 0 0 1 85 708 Tm (Approve remuneration) Tj 1 0 0 1 360 708 Tm (432,954) Tj 1 0 0 1 430 708 Tm (3,533) Tj 1 0 0 1 500 708 Tm (95) Tj "
+        b"1 0 0 1 50 692 Tm (14) Tj 1 0 0 1 85 692 Tm (To authorise the Directors pursuant to Section 570 of the Companies Act to) Tj "
+        b"1 0 0 1 85 680 Tm (allot equity securities up to aggregate nominal amount) Tj 1 0 0 1 360 680 Tm (410,500) Tj 1 0 0 1 430 680 Tm (25,900) Tj 1 0 0 1 500 680 Tm (87) Tj "
+        b"1 0 0 1 50 664 Tm (15) Tj 1 0 0 1 85 664 Tm (Re-appoint external auditors) Tj 1 0 0 1 360 664 Tm (435,100) Tj 1 0 0 1 430 664 Tm (1,200) Tj 1 0 0 1 500 664 Tm (44) Tj "
+        b"ET"
+    )
+    lv_res = extract_pdf(
+        build_pdf(
+            [
+                b"<</Type/Catalog/Pages 2 0 R>>",
+                b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+                b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</Font<</F1 4 0 R>>>>/Contents 5 0 R>>",
+                _font_obj(),
+                _stream_obj(long_vote),
+            ]
+        )
+    )
+    assert isinstance(lv_res, PdfDocument)
+    assert len(lv_res.tables) == 1
+    assert any("Section 570" in " ".join(r) for r in lv_res.tables[0].rows)
+    assert any(
+        "410,500" in r and "25,900" in r and "87" in r for r in lv_res.tables[0].rows
+    )

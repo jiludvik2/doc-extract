@@ -36,7 +36,10 @@ _SUBLIST_START_RE = re.compile(
     r"^(?:[\u2022\u00b7\-\u2013\u25aa\u25e6\u25cb\u25a0\u25a1*\u27a2\u27a4]\s|[a-z]\.\s|o\s|\([ivx0-9a-z]{1,4}\)\s)"
 )
 _NUMERIC_OR_UNIT_RE = re.compile(
-    r"^(?:[-\u2013\u2014]+%?|[£$€¥₦]?\(?\d[\d,.\s]*\)?%?[A-Za-z]{0,2}|[£$€¥₦][A-Za-z]?|%|Note|n/a)$",
+    r"^(?:[-\u2013\u2014]+%?|"
+    r"[£$€¥₦]?[-+\u2013\u2014]?\(?\d[\d,.\s]*%?\)?%?[A-Za-z]{0,2}|"
+    r"[£$€¥₦]?[-+\u2013\u2014]?\(?\d[\d,.]*(?:%|\)%?|%\))\s+\d{1,2}|"
+    r"[£$€¥₦][A-Za-z]?|%|Note|n/a)$",
     re.IGNORECASE,
 )
 
@@ -591,12 +594,13 @@ def _detect_panel_fold(
 def detect_two_page_fold(
     rows: list[list[TextFrag]],
     *,
-    page_x0: float,
-    page_width: float,
-    page_height: float,
+    page_box: Box,
     hlines: tuple[tuple[float, float, float], ...] = (),
 ) -> float | None:
     """Return a non-numeric-leading fold X coordinate inside a landscape sheet, or None."""
+    page_x0, page_y0, page_x1, page_y1 = page_box
+    page_width = page_x1 - page_x0
+    page_height = page_y1 - page_y0
     if (
         len(rows) < 6
         or page_width < 720.0
@@ -604,13 +608,11 @@ def detect_two_page_fold(
         or page_width <= page_height * 1.25
     ):
         return None
-    min_y = min(f.y0 for r in rows for f in r)
-    py0 = 0.0 if 0.0 <= min_y <= page_height else min_y
     return _detect_panel_fold(
         rows,
         page_x0=page_x0,
         page_width=page_width,
-        page_y_span=(py0, py0 + page_height),
+        page_y_span=(page_y0, page_y1),
         hlines=hlines,
     )
 

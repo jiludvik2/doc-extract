@@ -513,9 +513,14 @@ def _bucket_row_by_cuts(
 def _flush_panel_groups(
     out: list[list[list[TextFrag]]],
     panels: list[list[list[TextFrag]]],
+    panel_rows: list[list[TextFrag]],
 ) -> list[list[list[TextFrag]]]:
-    if any(panels):
-        out.extend(p for p in panels if p)
+    if panel_rows:
+        if len(panel_rows) == 1:
+            out.append(list(panel_rows))
+        else:
+            out.extend(p for p in panels if p)
+        panel_rows.clear()
         return [[] for _ in panels]
     return panels
 
@@ -525,16 +530,17 @@ def _split_by_cuts(
 ) -> list[list[list[TextFrag]]]:
     out: list[list[list[TextFrag]]] = []
     panels: list[list[list[TextFrag]]] = [[] for _ in range(len(cuts) + 1)]
+    panel_rows: list[list[TextFrag]] = []
     plain: list[list[TextFrag]] = []
     prev_panel_y0: float | None = None
     for row in rows:
         if prev_panel_y0 is not None and prev_panel_y0 - max(f.y1 for f in row) > 28.0:
-            panels = _flush_panel_groups(out, panels)
+            panels = _flush_panel_groups(out, panels, panel_rows)
             prev_panel_y0 = None
         buckets = _bucket_row_by_cuts(expand_row_sub_frags(row), cuts)
-        if buckets is None or (not any(panels) and sum(1 for b in buckets if b) <= 1):
+        if buckets is None or (not panel_rows and sum(1 for b in buckets if b) <= 1):
             if buckets is None:
-                panels = _flush_panel_groups(out, panels)
+                panels = _flush_panel_groups(out, panels, panel_rows)
                 prev_panel_y0 = None
             plain.append(row)
             continue
@@ -544,8 +550,9 @@ def _split_by_cuts(
         for p_idx, b in enumerate(buckets):
             if b:
                 panels[p_idx].append(b)
+        panel_rows.append(row)
         prev_panel_y0 = min(f.y0 for f in row)
-    _flush_panel_groups(out, panels)
+    _flush_panel_groups(out, panels, panel_rows)
     if plain:
         out.append(plain)
     return out or [rows]

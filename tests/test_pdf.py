@@ -3374,20 +3374,26 @@ def test_pdf_wave5_review_counterexamples() -> None:
                 "ascii"
             )
         )
-    for pre_line, expected_tok, expected_units in (
+    for pre_line, footer_line, expected_tok, expected_units in (
         (
             b"1 0 0 1 248 762 Tm (Principal Shareholders) Tj ",
+            b"1 0 0 1 235 560 Tm (Annual Report 2025) Tj 1 0 0 1 445 560 Tm (Page 271) Tj ET",
             "Principal Shareholders",
             (),
         ),
-        (b"1 0 0 1 450 762 Tm ((GBP m)) Tj ", "(GBP m)", ("GBP m",)),
+        (
+            b"1 0 0 1 450 762 Tm ((GBP m)) Tj ",
+            b"1 0 0 1 64 560 Tm (270) Tj 1 0 0 1 102 560 Tm (Acme plc) Tj 1 0 0 1 235 560 Tm (Annual Report 2025) Tj ET",
+            "(GBP m)",
+            ("GBP m",),
+        ),
     ):
         stream = b"".join(
             [
                 b"BT /F1 8 Tf ",
                 pre_line,
                 *rep_centered_body,
-                b"1 0 0 1 235 560 Tm (Annual Report 2025) Tj 1 0 0 1 445 560 Tm (Page 271) Tj ET",
+                footer_line,
             ]
         )
         rc_res = extract_pdf(
@@ -3404,6 +3410,7 @@ def test_pdf_wave5_review_counterexamples() -> None:
         assert isinstance(rc_res, PdfDocument)
         assert len(rc_res.tables) == 1
         assert len(rc_res.tables[0].rows) == 27
+        assert ("270", "Acme plc") not in rc_res.tables[0].rows
         assert rc_res.tables[0].unit_qualifiers == expected_units
         p_rc = rc_res.plain_reading_order
         assert (

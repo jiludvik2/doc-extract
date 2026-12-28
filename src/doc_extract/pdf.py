@@ -49,6 +49,7 @@ _axis_y_jump = _pdf_geom.axis_y_jump
 _coalesce_wrapped_kv_rows = _pdf_layout.coalesce_wrapped_kv_rows
 _detect_broken_text_encoding = _pdf_triage.detect_broken_text_encoding
 _detect_page_angles = _pdf_geom.detect_page_angles
+_detect_subpanel_fold = _pdf_layout.detect_subpanel_fold
 _detect_two_page_fold = _pdf_layout.detect_two_page_fold
 _extract_page_rules = _pdf_geom.extract_page_rules
 _filter_offpage_rows = _pdf_geom.filter_offpage_rows
@@ -713,7 +714,7 @@ def _clean_pdf_glyphs(text: str) -> str:
 
 
 def _is_pdf_superscript_digit(prev_ch: str, ch: str, ub1: _Box, ub2: _Box) -> bool:
-    if not (prev_ch.isdigit() and ch.isdigit()):
+    if not (ch.isdigit() and (prev_ch.isdigit() or prev_ch in ("%", ")"))):
         return False
     ph = ub1[3] - ub1[1]
     h = ub2[3] - ub2[1]
@@ -824,7 +825,7 @@ def _separate_line_sup_digits(
     for idx in range(1, len(segment)):
         ch = segment[idx]
         prev_ch = segment[idx - 1]
-        if ch.isdigit() and prev_ch.isdigit():
+        if ch.isdigit() and (prev_ch.isdigit() or prev_ch in ("%", ")")):
             ub1 = _rotate_box_upright(read_box(seg_off + idx - 1), rot)
             ub2 = _rotate_box_upright(read_box(seg_off + idx), rot)
             if _is_pdf_superscript_digit(prev_ch, ch, ub1, ub2):
@@ -1109,6 +1110,19 @@ def _layout_two_page_spread(
     ucbox: _Box,
     eff_rules: _PageRules,
 ) -> tuple[list[list[str]], list[_TableCandidate], list[str]]:
+    return _layout_spread_recursive(
+        rows, pno, fold_x, (ucbox, (ucbox[0], ucbox[2]), eff_rules), 0
+    )
+
+
+def _layout_spread_recursive(
+    rows: list[list[_TextFrag]],
+    pno: int,
+    fold_x: float,
+    geo: tuple[_Box, tuple[float, float], _PageRules],
+    depth: int,
+) -> tuple[list[list[str]], list[_TableCandidate], list[str]]:
+    ucbox, (p_lo, p_hi), eff_rules = geo
     all_frags = [f for r in rows for f in r]
     mid_y = (
         (min(f.y0 for f in all_frags) + max(f.y1 for f in all_frags)) * 0.5
@@ -1122,18 +1136,31 @@ def _layout_two_page_spread(
     has_left = bool(left_rows)
     has_right = bool(right_rows)
     for is_left, p_rows, px0, px1 in (
-        (True, left_rows, ucbox[0], fold_x),
-        (False, right_rows, fold_x, ucbox[2]),
+        (True, left_rows, p_lo, fold_x),
+        (False, right_rows, fold_x, p_hi),
     ):
         if not p_rows:
             continue
-        p_lines, p_tbls, p_tags = _layout_panel_rows(
-            p_rows,
-            pno,
-            ucbox=ucbox,
-            panel_x=(px0, px1),
-            rules=_clip_page_rules(eff_rules, px0, px1),
+        p_rules = _clip_page_rules(eff_rules, px0, px1)
+        sub_fold = (
+            _detect_subpanel_fold(
+                p_rows,
+                page_x0=px0,
+                page_width=px1 - px0,
+                page_y_span=(ucbox[1], ucbox[3]),
+                hlines=p_rules.hlines,
+            )
+            if depth < 3 and (px1 - px0) >= 460.0
+            else None
         )
+        if sub_fold is not None:
+            p_lines, p_tbls, p_tags = _layout_spread_recursive(
+                p_rows, pno, sub_fold, (ucbox, (px0, px1), p_rules), depth + 1
+            )
+        else:
+            p_lines, p_tbls, p_tags = _layout_panel_rows(
+                p_rows, pno, ucbox=ucbox, panel_x=(px0, px1), rules=p_rules
+            )
         if is_left and has_right:
             p_tbls = [
                 _TableCandidate(
@@ -1175,7 +1202,6 @@ def _layout_page_lines(
 ) -> tuple[list[list[str]], list[_TableCandidate], str]:
     if not rows and not ortho_lines:
         return [], [], ""
-    page_x0, page_width = ucbox[0], ucbox[2] - ucbox[0]
     eff_rules = rules if rules is not None else _PageRules()
     lines_cells: list[list[str]] = []
     tables: list[_TableCandidate] = []
@@ -1184,9 +1210,7 @@ def _layout_page_lines(
         rows = _merge_tight_inline_frags(rows)
         fold_x = _detect_two_page_fold(
             rows,
-            page_x0=page_x0,
-            page_width=page_width,
-            page_height=ucbox[3] - ucbox[1],
+            page_box=ucbox,
             hlines=eff_rules.hlines,
         )
         if fold_x is not None:
@@ -1211,6 +1235,9 @@ def _layout_page_lines(
     )
 
 
+_COMPARATIVE_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+
+
 def _extract_unit_qualifiers(context_lines: list[str]) -> tuple[str, ...]:
     pat = r"\(([^)]{1,32})\)|\b(tCO2e|ktCO2e|MtCO2e|GBP\s*m|EUR\s*m|USD\s*m?)\b"
     found: list[str] = []
@@ -1218,6 +1245,8 @@ def _extract_unit_qualifiers(context_lines: list[str]) -> tuple[str, ...]:
         for m in re.finditer(pat, ln):
             if (
                 (tok := (m.group(1) or m.group(2) or "").strip())
+                and ":" not in tok
+                and not _COMPARATIVE_YEAR_RE.search(tok)
                 and _UNIT_QUALIFIER_RE.search(tok)
                 and tok not in found
             ):
@@ -1318,6 +1347,23 @@ def _peel_edge_chrome(
     return rows_out, [b for b in boxes_out if b is not None], eff_top, eff_bottom
 
 
+def _starts_distinct_table_width(
+    tbl_rows: list[tuple[str, ...]],
+    lines_cells: list[list[str]],
+    idx: int,
+    *,
+    uniform_width: bool,
+) -> bool:
+    if not uniform_width or len(tbl_rows) < 3:
+        return False
+    w2 = len(lines_cells[idx])
+    if abs(w2 - len(tbl_rows[0])) < 2:
+        return False
+    return idx + 2 < len(lines_cells) and all(
+        len(lines_cells[j]) == w2 for j in range(idx, idx + 3)
+    )
+
+
 def _extract_page_tables(
     lines_cells: list[list[str]],
     line_boxes: list[PdfBox | None],
@@ -1332,10 +1378,19 @@ def _extract_page_tables(
             preceding_plain.append(row[0])
             idx += 1
             continue
-        start, tbl_rows = idx, []
+        start = idx
+        tbl_rows: list[tuple[str, ...]] = []
         raw_boxes: list[_Box | None] = []
+        uniform_width = True
         while idx < n_lines and len(lines_cells[idx]) >= 2:
-            tbl_rows.append(tuple(lines_cells[idx]))
+            if _starts_distinct_table_width(
+                tbl_rows, lines_cells, idx, uniform_width=uniform_width
+            ):
+                break
+            cur_t = tuple(lines_cells[idx])
+            if tbl_rows and len(cur_t) != len(tbl_rows[0]):
+                uniform_width = False
+            tbl_rows.append(cur_t)
             raw_boxes.append(line_boxes[idx])
             idx += 1
         peeled_rows, peeled_boxes, at_top, at_bottom = _peel_edge_chrome(
@@ -1421,6 +1476,7 @@ def _attach_split_continuation_rows(
             len(pl) >= 2
             and len(pl[0]) == 1
             and not nxt.at_top
+            and len(cur.rows[-1]) == len(nxt.rows[0])
             and pl[1] in [list(r) for r in nxt.rows]
         ):
             cur.rows.append(

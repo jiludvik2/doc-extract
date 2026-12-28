@@ -12,7 +12,10 @@ from typing import Final
 from doc_extract._pdf.layout import TextFrag
 
 _NUMERIC_CELL_RE: Final = re.compile(
-    r"^(?:[-\u2013\u2014\u00fc\u2713\u2714]+%?|[£$€¥₦]?\(?\d[\d,.\s]*\)?%?[A-Za-z*†‡]{0,3}|[£$€¥₦][A-Za-z]?|%|n/a|Note|\u2018000\u2019|\(000\)|'000'|\(\d+%\)|<\s*[-+]?\d[\d.]*%?)$",
+    r"^(?:[-\u2013\u2014\u00fc\u2713\u2714]+%?|"
+    r"[£$€¥₦]?[-+\u2013\u2014]?\(?\d[\d,.\s]*%?\)?%?[A-Za-z*†‡]{0,3}|"
+    r"[£$€¥₦]?[-+\u2013\u2014]?\(?\d[\d,.]*(?:%|\)%?|%\))\s+\d{1,2}|"
+    r"[£$€¥₦][A-Za-z]?|%|n/a|Note|\u2018000\u2019|\(000\)|'000'|<\s*[-+]?\d[\d.]*%?)$",
     re.IGNORECASE,
 )
 _CONTINUATION_END_RE: Final = re.compile(
@@ -276,7 +279,7 @@ def _find_spread_gutter(
         all_frags, min_x, span
     ):
         frac = (mid - min_x) / span
-        if page_width >= 720.0 and 0.38 <= frac <= 0.62:
+        if page_width >= 720.0 and 0.25 <= frac <= 0.75:
             rank = _dual_split_rank(rows, mid, frac)
             if rank[0] > 0 and (best_dual is None or rank > best_dual[0]):
                 best_dual = (rank, mid)
@@ -330,10 +333,238 @@ def _flush_spread_band(
     band.clear()
 
 
+def _group_header_segments(
+    exp: list[TextFrag], *, min_gap: float = 10.0
+) -> list[tuple[str, float, float]]:
+    if not exp:
+        return []
+    segs: list[tuple[str, float, float]] = []
+    cur_txt = [exp[0].text.strip()]
+    cur_x0, cur_x1 = exp[0].x0, exp[0].x1
+    for f in exp[1:]:
+        if f.x0 - cur_x1 >= min_gap:
+            segs.append((" ".join(cur_txt).lower(), cur_x0, cur_x1))
+            cur_txt = [f.text.strip()]
+            cur_x0, cur_x1 = f.x0, f.x1
+        else:
+            cur_txt.append(f.text.strip())
+            cur_x1 = max(cur_x1, f.x1)
+    segs.append((" ".join(cur_txt).lower(), cur_x0, cur_x1))
+    return segs
+
+
+def _panels_have_independent_labels(
+    rows: list[list[TextFrag]], cuts: list[float]
+) -> bool:
+    n_panels = len(cuts) + 1
+    panel_rows = [0] * n_panels
+    panel_alpha = [0] * n_panels
+    for r in rows:
+        exp = expand_row_sub_frags(r)
+        if any(any(f.x0 < cx - 0.5 and f.x1 > cx + 0.5 for f in exp) for cx in cuts):
+            continue
+        seen_p: set[int] = set()
+        alpha_p: set[int] = set()
+        for f in exp:
+            p = bisect.bisect_right(cuts, (f.x0 + f.x1) * 0.5)
+            seen_p.add(p)
+            if _is_alpha_label_frag(f.text):
+                alpha_p.add(p)
+        for p in seen_p:
+            panel_rows[p] += 1
+        for p in alpha_p:
+            panel_alpha[p] += 1
+    return all(
+        panel_rows[p] >= 6 and panel_alpha[p] * 10 >= panel_rows[p] * 6
+        for p in range(n_panels)
+    )
+
+
+def _directory_band_rows(
+    rows: list[list[TextFrag]],
+    header_idx: int,
+    boundary_x: float,
+) -> list[list[TextFrag]]:
+    band: list[list[TextFrag]] = [rows[header_idx]]
+    for r in rows[header_idx + 1 :]:
+        if (
+            len(r) == 1
+            and r[0].x0 < boundary_x - 10.0
+            and r[0].x1 > boundary_x + 10.0
+            and len(r[0].text.split()) >= 5
+        ):
+            break
+        band.append(r)
+    return band
+
+
+def _widest_panel_gap(
+    dir_rows: list[list[TextFrag]],
+    lo_x: float,
+    hi_x: float,
+) -> float | None:
+    frags = [
+        f
+        for r in dir_rows
+        if len(r) >= 2 or not (r[0].x0 < lo_x - 20.0 and r[0].x1 > lo_x)
+        for f in expand_row_sub_frags(r)
+        if f.x1 >= lo_x - 20.0
+        and f.x0 <= hi_x + 20.0
+        and (f.x1 - f.x0) < (hi_x - lo_x + 120.0)
+    ]
+    if not frags:
+        return None
+    ivs = sorted((f.x0, f.x1) for f in frags)
+    hi = ivs[0][1]
+    best: tuple[float, float] | None = None
+    for x0, x1 in ivs[1:]:
+        if x0 - hi >= 6.0:
+            mid = (hi + x0) * 0.5
+            if lo_x <= mid <= hi_x and (best is None or (x0 - hi) > best[0]):
+                best = (x0 - hi, mid)
+        if x1 > hi:
+            hi = x1
+    return None if best is None else best[1]
+
+
+def _cuts_for_repeating_unit(
+    rows: list[list[TextFrag]],
+    header_idx: int,
+    segs: list[tuple[str, float, float]],
+    k: int,
+) -> list[float] | None:
+    boundary_x = (segs[k - 1][2] + segs[k][1]) * 0.5
+    dir_rows = _directory_band_rows(rows, header_idx, boundary_x)
+    if len(dir_rows) < 7:
+        return None
+    n = len(segs)
+    cuts: list[float] = []
+    for i in range(k, n, k):
+        cx = _widest_panel_gap(dir_rows, segs[i - 1][2], segs[i][1] + 2.0)
+        if cx is None:
+            return None
+        cuts.append(cx)
+    clean = all(
+        sum(
+            1
+            for r in dir_rows
+            if any(f.x0 < cx - 0.5 and f.x1 > cx + 0.5 for f in expand_row_sub_frags(r))
+        )
+        <= 1
+        for cx in cuts
+    )
+    if clean and _panels_have_independent_labels(dir_rows, cuts):
+        return cuts
+    return None
+
+
+def _row_repeating_cuts(
+    rows: list[list[TextFrag]],
+    header_idx: int,
+    segs: list[tuple[str, float, float]],
+) -> list[float] | None:
+    n = len(segs)
+    texts = [s[0] for s in segs]
+    for k in range(1, n // 2 + 1):
+        if n % k != 0 or n // k < 2:
+            continue
+        unit = texts[:k]
+        if any(not t or is_numeric_cell(t) for t in unit) or (
+            k == 1 and len(unit[0].split()) < 2
+        ):
+            continue
+        if (
+            all(texts[i : i + k] == unit for i in range(k, n, k))
+            and (cuts := _cuts_for_repeating_unit(rows, header_idx, segs, k))
+            is not None
+        ):
+            return cuts
+    return None
+
+
+def _find_repeating_panel_cuts(rows: list[list[TextFrag]]) -> list[float] | None:
+    if len(rows) < 8:
+        return None
+    body_min_x = min(f.x0 for r in rows for f in expand_row_sub_frags(r))
+    for h_idx, row in enumerate(rows[:6]):
+        exp = expand_row_sub_frags(row)
+        if not exp or exp[0].x0 > body_min_x + 25.0:
+            continue
+        segs = _group_header_segments(exp)
+        if (
+            len(segs) >= 2
+            and (cuts := _row_repeating_cuts(rows, h_idx, segs)) is not None
+        ):
+            return cuts
+    return None
+
+
+def _bucket_row_by_cuts(
+    exp: list[TextFrag], cuts: list[float]
+) -> list[list[TextFrag]] | None:
+    if any(any(f.x0 < cx - 0.5 and f.x1 > cx + 0.5 for f in exp) for cx in cuts):
+        return None
+    buckets: list[list[TextFrag]] = [[] for _ in range(len(cuts) + 1)]
+    for f in exp:
+        buckets[bisect.bisect_right(cuts, (f.x0 + f.x1) * 0.5)].append(f)
+    return buckets
+
+
+def _flush_panel_groups(
+    out: list[list[list[TextFrag]]],
+    panels: list[list[list[TextFrag]]],
+    panel_rows: list[list[TextFrag]],
+) -> list[list[list[TextFrag]]]:
+    if panel_rows:
+        if len(panel_rows) == 1:
+            out.append(list(panel_rows))
+        else:
+            out.extend(p for p in panels if p)
+        panel_rows.clear()
+        return [[] for _ in panels]
+    return panels
+
+
+def _split_by_cuts(
+    rows: list[list[TextFrag]], cuts: list[float]
+) -> list[list[list[TextFrag]]]:
+    out: list[list[list[TextFrag]]] = []
+    panels: list[list[list[TextFrag]]] = [[] for _ in range(len(cuts) + 1)]
+    panel_rows: list[list[TextFrag]] = []
+    plain: list[list[TextFrag]] = []
+    prev_panel_y0: float | None = None
+    for row in rows:
+        if prev_panel_y0 is not None and prev_panel_y0 - max(f.y1 for f in row) > 28.0:
+            panels = _flush_panel_groups(out, panels, panel_rows)
+            prev_panel_y0 = None
+        buckets = _bucket_row_by_cuts(expand_row_sub_frags(row), cuts)
+        if buckets is None or (not panel_rows and sum(1 for b in buckets if b) <= 1):
+            if buckets is None:
+                panels = _flush_panel_groups(out, panels, panel_rows)
+                prev_panel_y0 = None
+            plain.append(row)
+            continue
+        if plain:
+            out.append(list(plain))
+            plain.clear()
+        for p_idx, b in enumerate(buckets):
+            if b:
+                panels[p_idx].append(b)
+        panel_rows.append(row)
+        prev_panel_y0 = min(f.y0 for f in row)
+    _flush_panel_groups(out, panels, panel_rows)
+    if plain:
+        out.append(plain)
+    return out or [rows]
+
+
 def split_panel_spreads(
     rows: list[list[TextFrag]], *, page_width: float
 ) -> list[list[list[TextFrag]]]:
-    """Split landscape dual-table spreads and sidebar+table spreads into sequential panels."""
+    """Partition multi-panel row bands into sequential non-overlapping reading segments."""
+    rep_cuts = _find_repeating_panel_cuts(rows)
+    if rep_cuts is not None:
+        return _split_by_cuts(rows, rep_cuts)
     found = _find_spread_gutter(rows, page_width=page_width)
     if found is None:
         return [rows]
@@ -676,21 +907,78 @@ def _merge_prose_intervals(
     return merged
 
 
+def _is_spanning_non_numeric_cell(frag: TextFrag) -> bool:
+    return (
+        not is_numeric_cell(frag.text)
+        and len(frag.text.split()) >= 3
+        and (frag.x1 - frag.x0) >= 45.0
+    )
+
+
+def _merge_x_spans(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    if not spans:
+        return []
+    ordered = sorted(spans)
+    merged = [ordered[0]]
+    for x0, x1 in ordered[1:]:
+        if x0 <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], x1))
+        else:
+            merged.append((x0, x1))
+    return merged
+
+
+def _overlaps_merged_spans(
+    frag: TextFrag,
+    merged: list[tuple[float, float]],
+    starts: list[float],
+) -> bool:
+    if not merged:
+        return False
+    idx = bisect.bisect_left(starts, frag.x1 - 1.0) - 1
+    return idx >= 0 and merged[idx][1] > frag.x0 + 1.0
+
+
 def _split_cuts_from_body_gaps(
     body_rows: list[list[TextFrag]], vlines_x: list[float]
 ) -> list[tuple[float, float]] | None:
     """Compute column tracks via X-projection plus zero-crossing numeric gap cuts."""
-    # Exclude wide non-numeric Col-0 row labels from X-projection so long descriptions
-    # on a single row (e.g. "Fresnillo Concentrates from Tailings Dam") cannot bridge
-    # adjacent right-aligned numeric columns across the rest of the table.
+    # Exclude wide non-numeric Col-0 row labels and interior spanning notes overlapping
+    # numeric columns from X-projection so long text cannot bridge adjacent numeric columns.
+    num_merged = _merge_x_spans(
+        [
+            (f.x0, f.x1)
+            for r in body_rows
+            for f in r[1:]
+            if is_numeric_cell(f.text) and f.text.strip().lower() != "n/a"
+        ]
+    )
+    num_starts = [s[0] for s in num_merged]
     proj_frags: list[TextFrag] = []
     label_frags: list[TextFrag] = []
     for r in body_rows:
+        num_cnt = sum(1 for f in r[1:] if is_numeric_cell(f.text))
         if r and not is_numeric_cell(r[0].text) and len(r) >= 2:
             label_frags.append(r[0])
-            proj_frags.extend(r[1:])
+            proj_frags.extend(
+                f
+                for f in r[1:]
+                if not (
+                    num_cnt >= 2
+                    and _is_spanning_non_numeric_cell(f)
+                    and _overlaps_merged_spans(f, num_merged, num_starts)
+                )
+            )
         else:
-            proj_frags.extend(r)
+            proj_frags.extend(
+                f
+                for f in r
+                if not (
+                    num_cnt >= 2
+                    and _is_spanning_non_numeric_cell(f)
+                    and _overlaps_merged_spans(f, num_merged, num_starts)
+                )
+            )
     raw_ivs = _x_projection_intervals(proj_frags)
     ivs = _merge_prose_intervals(raw_ivs, proj_frags)
     if label_frags and ivs:
@@ -790,12 +1078,18 @@ def _refine_interval_by_gaps(
 ) -> list[tuple[float, float]]:
     if hi - lo < 28.0:
         return [(lo, hi)]
-    # Prefer interior vertical vector rules with zero crossing body fragments.
     cuts = [
         vx
         for vx in vlines_x
         if lo + 6.0 <= vx <= hi - 6.0
-        and not any(f.x0 < vx - 1.0 and f.x1 > vx + 1.0 for r in body_rows for f in r)
+        and not any(
+            f.x0 < vx - 1.0
+            and f.x1 > vx + 1.0
+            and f.text.strip().lower() != "n/a"
+            and not _is_spanning_non_numeric_cell(f)
+            for r in body_rows
+            for f in r
+        )
     ]
     if not cuts:
         cuts = _find_numeric_right_edge_cuts(body_rows, lo, hi)
@@ -898,6 +1192,23 @@ def _is_text_continuation_row(prev: list[str], cur: list[str]) -> bool:
     )
 
 
+def _is_text_prefix_row(cells: list[str]) -> bool:
+    if not cells or not cells[0]:
+        return False
+    non_empty = [c for c in cells if c]
+    return len(non_empty) <= 2 and not any(is_numeric_cell(c) for c in non_empty)
+
+
+def _can_fold_prefix_into_data(cur: list[str], nxt: list[str]) -> bool:
+    if not _is_text_prefix_row(cur) or not _is_empty_label_data_row(nxt):
+        return False
+    return all(
+        bool(nxt[c_idx]) and not is_numeric_cell(nxt[c_idx])
+        for c_idx in range(1, len(cur))
+        if cur[c_idx]
+    )
+
+
 def _fold_label_above_data(
     grid_rows: list[list[str]],
     row_ys: list[tuple[float, float]],
@@ -906,7 +1217,9 @@ def _fold_label_above_data(
 ) -> tuple[list[str], tuple[float, float], Box | None, int]:
     cur, cur_y, cur_b = grid_rows[idx], row_ys[idx], boxes[idx]
     nxt = list(grid_rows[idx + 1])
-    nxt[0] = cur[0]
+    for c_idx, val in enumerate(cur):
+        if val:
+            nxt[c_idx] = f"{val} {nxt[c_idx]}" if nxt[c_idx] else val
     nxt_y = (row_ys[idx + 1][0], cur_y[1])
     nxt_b = _union_opt_box(cur_b, boxes[idx + 1])
     next_idx = idx + 2
@@ -942,8 +1255,7 @@ def _bind_wrapped_table_rows(
         cur, cur_y, cur_b = list(grid_rows[i]), row_ys[i], boxes[i]
         if (
             i + 1 < n
-            and _is_row_label_only(cur)
-            and _is_empty_label_data_row(grid_rows[i + 1])
+            and _can_fold_prefix_into_data(cur, grid_rows[i + 1])
             and cur_y[0] - row_ys[i + 1][1] <= 18.0
         ):
             nxt, nxt_y, nxt_b, i = _fold_label_above_data(grid_rows, row_ys, boxes, i)
@@ -992,30 +1304,68 @@ _CAPTION_SUBTITLE_RE: Final = re.compile(
 )
 
 
-def _is_prose_sentence_row(row: list[TextFrag]) -> bool:
-    if len(row) != 1:
+_FOOTNOTE_LEAD_RE: Final = re.compile(r"^(?:notes?|\d{1,2}|[*†‡§])$", re.IGNORECASE)
+
+
+def _is_footnote_prose_row(row: list[TextFrag]) -> bool:
+    exp = expand_row_sub_frags(row)
+    if len(exp) != 2:
         return False
-    frag = row[0]
-    if frag.x1 - frag.x0 < 280.0:
+    lead = exp[0].text.strip()
+    if not _FOOTNOTE_LEAD_RE.match(lead):
         return False
-    txt = frag.text.strip()
+    tail = exp[1]
+    txt = tail.text.strip()
     words = txt.split()
-    if len(words) < 7 or (len(words) < 9 and not txt.endswith(".")):
+    alpha_words = sum(1 for w in words if any(c.isalpha() for c in w))
+    if lead.lower() in ("note", "notes"):
+        return (
+            tail.x1 - exp[0].x0 >= 150.0
+            and len(words) >= 6
+            and alpha_words >= 5
+            and txt.endswith(".")
+        )
+    min_span = 180.0 if txt.endswith(".") else 380.0
+    if (
+        tail.x1 - exp[0].x0 < min_span
+        or len(words) < 7
+        or (not txt.endswith(".") and _CONTINUATION_END_RE.search(txt))
+    ):
         return False
-    if _CONTINUATION_END_RE.search(txt) and len(words) < 11:
+    return alpha_words >= 6
+
+
+def _is_prose_sentence_row(row: list[TextFrag]) -> bool:
+    if _is_footnote_prose_row(row):
+        return True
+    if len(row) != 1 or row[0].x1 - row[0].x0 < 280.0:
         return False
-    exp = expand_row_sub_frags(row, strip_leaders=True)
-    if any(is_numeric_cell(f.text) for f in exp):
+    txt = row[0].text.strip()
+    words = txt.split()
+    if (
+        len(words) < 7
+        or (len(words) < 9 and not txt.endswith("."))
+        or (_CONTINUATION_END_RE.search(txt) and len(words) < 11)
+    ):
+        return False
+    exp_check = expand_row_sub_frags(row, strip_leaders=True)
+    while len(exp_check) >= 2 and _FOOTNOTE_LEAD_RE.match(exp_check[0].text.strip()):
+        exp_check = exp_check[1:]
+    if any(is_numeric_cell(f.text) for f in exp_check):
         return False
     alpha_words = sum(1 for w in words if any(c.isalpha() for c in w))
-    return alpha_words >= 6 and (len(exp) <= 4 or alpha_words * 10 >= len(words) * 7)
+    return alpha_words >= 6 and (
+        len(exp_check) <= 4 or alpha_words * 10 >= len(words) * 7
+    )
 
 
 def _is_valid_single_frag_header(
     row: list[TextFrag], joined: str, grid_lo: float, tracks: list[tuple[float, float]]
 ) -> bool:
     rx0, _, rx1, _ = _row_bounds(row)
-    if rx0 <= grid_lo + 15.0 and _SECTION_HEADING_RE.match(joined):
+    if rx0 <= grid_lo + 15.0 and (
+        _SECTION_HEADING_RE.match(joined) or _STRUCTURAL_BREAK_RE.match(joined)
+    ):
         return False
     if len(row) != 1 or row[0].sub_frags:
         return True
@@ -1123,6 +1473,9 @@ def _reconstruct_unboxed_run(
 
 
 _YEAR_RE: Final = re.compile(r"^(?:19|20)\d{2}[*†‡]?$")
+_STRUCTURAL_BREAK_RE: Final = re.compile(
+    r"^(?:appendix|schedule|section|table|part)\s+[a-z0-9]+$", re.IGNORECASE
+)
 
 
 def _is_subtable_header_break(row: list[TextFrag]) -> bool:
@@ -1131,6 +1484,8 @@ def _is_subtable_header_break(row: list[TextFrag]) -> bool:
         return True
     if 1 <= len(row) <= 3:
         joined = " ".join(f.text for f in row).strip()
+        if len(row) == 1 and _STRUCTURAL_BREAK_RE.match(joined):
+            return True
         letters = [c for c in joined if c.isalpha()]
         if (
             len(letters) >= 8
@@ -1150,13 +1505,22 @@ def _collect_boxed_matches(
     for grid in boxed_grids:
         y_bot, y_top = grid.y_walls[-1] - 2.0, grid.y_walls[0] + 2.0
         x_lo, x_hi = grid.x_walls[0] - 6.0, grid.x_walls[-1] + 6.0
-        matched_idx = [
+        in_y = [
             i
             for i, r in enumerate(rows)
-            if i not in consumed
-            and y_bot <= _row_mid_y(r) <= y_top
-            and _row_bounds(r)[0] >= x_lo
-            and _row_bounds(r)[2] <= x_hi
+            if i not in consumed and y_bot <= _row_mid_y(r) <= y_top
+        ]
+        if any(
+            (_row_bounds(rows[i])[0] < x_lo or _row_bounds(rows[i])[2] > x_hi)
+            and _row_bounds(rows[i])[2] > grid.x_walls[0] + 10.0
+            and _row_bounds(rows[i])[0] < grid.x_walls[-1] - 10.0
+            for i in in_y
+        ):
+            continue
+        matched_idx = [
+            i
+            for i in in_y
+            if _row_bounds(rows[i])[0] >= x_lo and _row_bounds(rows[i])[2] <= x_hi
         ]
         if len(matched_idx) >= 2:
             boxed, b_boxes = _assign_boxed_table([rows[i] for i in matched_idx], grid)
@@ -1224,7 +1588,12 @@ def _append_plain_rows(
     out_boxes: list[Box | None],
     rows: list[list[TextFrag]],
 ) -> None:
-    out.extend([f.text for f in r] for r in rows)
+    out.extend(
+        [" ".join(f.text for f in r)]
+        if _is_prose_sentence_row(r)
+        else [f.text for f in r]
+        for r in rows
+    )
     out_boxes.extend(_row_bounds(r) if r else None for r in rows)
 
 
@@ -1284,24 +1653,6 @@ def _reconstruct_segment_tables(
     return out, out_boxes
 
 
-def _rows_in_boxed_grid(
-    rows: list[list[TextFrag]], boxed_grids: list[_BoxGrid]
-) -> bool:
-    for grid in boxed_grids:
-        y_bot, y_top = grid.y_walls[-1] - 2.0, grid.y_walls[0] + 2.0
-        x_lo, x_hi = grid.x_walls[0] - 6.0, grid.x_walls[-1] + 6.0
-        hits = sum(
-            1
-            for r in rows
-            if y_bot <= _row_mid_y(r) <= y_top
-            and _row_bounds(r)[0] >= x_lo
-            and _row_bounds(r)[2] <= x_hi
-        )
-        if hits >= 2:
-            return True
-    return False
-
-
 def reconstruct_tables_with_boxes(
     rows: list[list[TextFrag]],
     rules: PageRules = PageRules(),
@@ -1312,7 +1663,7 @@ def reconstruct_tables_with_boxes(
     if not rows:
         return [], []
     boxed_grids = _detect_boxed_grids(rules)
-    if boxed_grids and _rows_in_boxed_grid(rows, boxed_grids):
+    if boxed_grids and _collect_boxed_matches(rows, boxed_grids)[0]:
         return _reconstruct_segment_tables(rows, rules, boxed_grids=boxed_grids)
     panels = split_panel_spreads(rows, page_width=page_width)
     out: list[list[str]] = []
